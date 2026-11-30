@@ -11,7 +11,8 @@ release ([Extending devbox](extending.md)).
 There are six hooks: one when the daemon starts, three around the planning
 and implementation stages of an assignment, one at the start of each
 follow-up round (a comment, a review or a CI result), and one that adds text
-to an agent's system prompt.
+to an agent's system prompt. Inside a hook, a plugin can
+[run an agent of its own](#run-an-agent-of-your-own).
 
 ## Write a plugin
 
@@ -79,7 +80,9 @@ Every hook follows the same rules:
   stopped: it keeps running on its own thread, and what it does there still
   happens. A `ctx.say` it calls later is posted, and a file it writes later
   is written, after the task has moved on to a later stage. Start long work
-  that needs no answer with `ctx.spawn` and return.
+  that needs no answer with `ctx.spawn` and return. An agent the hook runs
+  with `ctx.run_agent` is the exception: it is stopped
+  ([below](#when-the-hooks-budget-ends)).
 - **A budget is not a promise of that much time.** The sandbox has a lifetime
   of its own, set on the control plane with `SANDBOX_TIMEOUT_SECONDS` and 30
   minutes by default, and planning and implementation have used part of it
@@ -203,6 +206,106 @@ distillation take no plugin text.
 The text is an instruction to a model, not a control. Enforce anything that
 must hold in your own code.
 
+### Run an agent of your own
+
+`ctx.run_agent` runs an agent and returns its answer. Use it for work that
+needs judgement and not only code: choosing what to test from the plan, or
+checking the finished change.
+
+```python
+from harness.plugins import AgentOutput, Plugin, PluginContext, hook
+
+
+class Suites(AgentOutput):
+    suites: list[str]
+    reason: str
+
+
+class Checks(Plugin):
+    name = "acme.checks"
+    requires_api = 1
+
+    @hook("after_planning")
+    def choose(self, ctx: PluginContext, plan: dict) -> dict:
+        answer = ctx.run_agent(
+            f"Choose the test suites for this task:\n\n{plan['task']}",
+            name="choose",
+            system_prompt="You choose test suites. Read the code; change nothing.",
+            output=Suites,
+            model_stage="planning",
+        )
+        return {"suites": answer.suites}
+```
+
+The agent is the kind the harness's own stages run. It reads and writes files
+and runs commands in the workspace, with the harness's model settings,
+retries and logs. For a task whose source shows progress messages, it posts
+progress where the task's person follows the task. It gets one prompt and
+works until it answers; the call returns then.
+
+| Argument | What it is |
+|---|---|
+| `prompt` | The agent's task. |
+| `name` | The agent's name within your plugin: lowercase letters, digits, `.`, `_` and `-`. Use a different name for each agent the plugin runs in one round. |
+| `system_prompt` | The agent's instructions. Optional. |
+| `output` | A class that extends `AgentOutput`. The agent answers with that structure, and the call returns an instance of it. Without it, the call returns the text of the agent's last message. |
+| `model_stage` | The harness stage whose model and reasoning effort the agent runs with: `orientation`, `planning`, `plan_review`, `implementation` (the default), `distillation`, `review` or `followup`. |
+| `model`, `reasoning_effort` | Each replaces that one setting of the stage. Read them from `ctx.settings` to give your plugin a model setting of its own. |
+| `resume` | `True` saves the conversation as it goes ([below](#an-agent-and-a-restart)). `False` by default. |
+| `subagents` | `False` takes away the agent's tool for handing work to agents of its own. `True` by default. |
+| `shell_env` | Variables added to the environment of the commands the agent runs. |
+
+- **`AgentOutput` is a pydantic model.** Extend it for the answer and for
+  every model nested in the answer. It gives the model provider a closed
+  schema with every field required, which a structured answer needs. Write a
+  field that may be absent as `X | None`; a default is not sent to the model.
+- **The call raises when it cannot give you an answer:** the model fails after
+  the harness's retries, the answer does not fit `output`, or an argument is
+  wrong. A hook that lets that pass is a failed hook, logged like any other.
+- **It works only in a hook that runs for a task.** In `daemon_start` it
+  raises.
+- **Nothing limits what the agent does** beyond what limits the harness's own
+  agents. "Change nothing" in a system prompt is an instruction to a model,
+  not a control.
+- **The agent gets no text from `prompt_fragments`**, yours or another
+  plugin's. The harness also does not give it the repositories' own
+  instructions (`AGENTS.md`, the knowledge directory), as it does for its
+  implementation agents. Put what the agent needs in `system_prompt` and
+  `prompt`.
+
+#### When the hook's budget ends
+
+The agent runs inside your hook, so the hook's budget is its time limit. Call
+it from `after_planning` (5 minutes) or `after_implementation` (30 minutes);
+the other hooks have seconds.
+
+When the budget ends, the agent is stopped: its next model call or tool call
+does not happen, and `ctx.run_agent` raises. A call already under way
+finishes first, so a long command the agent started runs to its end. The
+harness stops the agent, unlike the rest of an overrunning hook, because the
+agent has a shell in the workspace the next stage works in.
+
+#### An agent and a restart
+
+With `resume=True` the harness saves the agent's conversation on the task's
+volume as it goes. When the sandbox restarts in the middle of the agent's
+work, the hook is called again, and the same `ctx.run_agent` call continues
+that conversation where it stopped. The prompt is not sent a second time, so
+the agent does not start again on top of what it already did.
+
+- The conversation is found by your plugin's name, the agent's `name` and
+  the round, so keep `name` the same from one release of your plugin to the
+  next.
+- Use it in `after_planning` and `after_implementation`. Their result is
+  saved, so once the hook has returned it is not called again. In another
+  hook, every later call would continue a conversation that has already
+  ended.
+- The same holds within one hook: a second `resume=True` call under one
+  `name` continues the first call's conversation and ignores its own prompt.
+  One name is one prompt and one answer.
+- Without `resume`, a call after a restart starts from nothing. That is right
+  for an agent that only reads.
+
 ### Restarts
 
 The harness restarts an assignment where it stopped. For the two hooks that
@@ -241,6 +344,7 @@ Each hook gets a `PluginContext`, built for that call:
 | `ctx.workspace` | The workspace root, with each repo below it. |
 | `ctx.log` | A `logging.Logger` named `harness.plugins.<namespace>.<name>`. |
 | `ctx.task` | The round the hook runs for, an assignment or a follow-up: `task_key`, `inbox_id` and `run_id`. `None` in `daemon_start`. |
+| `ctx.run_agent(prompt, name=...)` | Runs an agent of the plugin's own and returns its answer ([above](#run-an-agent-of-your-own)). |
 | `ctx.say(text)` | Posts a short progress line where the task's person follows the task. It does nothing in `daemon_start`, or for a task whose source shows no progress messages, and never raises. Write it in the first person, about the work. |
 | `ctx.spawn(argv, log=..., once=...)` | Starts a detached process and returns its pid without waiting. Its output is appended to `state_dir/<log>`. With `once`, a second call under the same name starts nothing while the first process is alive, and returns `None`. A daemon that restarts in the same sandbox still finds that process, and tells it from an unrelated one that has since been given its pid. Use `once` for anything that must not run twice, such as a server on a fixed port. |
 
@@ -330,6 +434,32 @@ Everything the plugin may write goes under `root`: its state in
 `root/state/<namespace>.<name>`, its runtime files in
 `root/runtime/<namespace>.<name>`, and the
 workspace at `root/workspace`.
+
+A test never reaches a model. To test a hook that calls `ctx.run_agent`, pass
+`agents`, a function that answers in the model's place:
+
+```python
+from harness.plugins import TaskInfo
+from harness.plugins.testing import AgentRequest, registry_for
+
+
+def answer(request: AgentRequest):
+    assert request.name == "choose"
+    return {"suites": ["unit"], "reason": "a small change"}
+
+
+registry = registry_for([Checks], root=tmp_path, agents=answer)
+plugin = registry.plugins[0]
+ctx = registry.context(
+    plugin, task=TaskInfo(task_key="ABC-1", inbox_id="inbox-1", run_id="run-1")
+)
+assert plugin.hooks["after_planning"](ctx, {"task": "Fix the bug"}) == {"suites": ["unit"]}
+```
+
+The function gets each call as an `AgentRequest`, with the call's arguments
+as attributes, and returns the agent's answer: text, or for a call with
+`output` a mapping or an instance that fits it. What it raises, the call
+raises. Without `agents`, a `ctx.run_agent` call raises.
 
 ## Versions
 

@@ -7,11 +7,14 @@ Loading never raises: a plugin that cannot be loaded becomes a
 
 from __future__ import annotations
 
+import contextvars
+import dataclasses
 import inspect
 import logging
 import os
 import re
 import threading
+import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from importlib import metadata
@@ -20,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from harness.env_flags import bool_from
 from harness.paths import HARNESS_DIR, RUNTIME_DIR, WORKSPACE
+from harness.plugins._agents import AgentRequest
 from harness.plugins._api import (
     ENTRY_POINT_GROUP,
     HOOKS,
@@ -285,6 +289,9 @@ class PluginRegistry:
     state_root: Path = HARNESS_DIR / "plugins"
     runtime_root: Path = RUNTIME_DIR / "devbox-plugins"
     workspace: Path = WORKSPACE
+    # What runs a plugin's ``ctx.run_agent`` call. None is the harness's own
+    # runner; ``harness.plugins.testing`` sets one that needs no model.
+    agent_runner: Callable[[AgentRequest], Any] | None = None
 
     def context(
         self,
@@ -302,6 +309,7 @@ class PluginRegistry:
             log=_log.getChild(plugin.name),
             task=task,
             _events=events,
+            _agents=self.agent_runner,
         )
 
     def invoke(
@@ -322,12 +330,18 @@ class PluginRegistry:
         Never raises. A hook that raises is logged. A hook still running after
         its budget is logged and left behind: it keeps running on its own
         thread while the daemon moves on, and whatever it returns is dropped.
+        An agent it runs with ``ctx.run_agent`` is the exception: that stops
+        at its next step, because it has a shell in the workspace the next
+        stage works in.
         """
         spec = HOOKS[hook_name]
         outcome: list[tuple[bool, Any]] = []
+        ctx = dataclasses.replace(ctx, _deadline=time.monotonic() + spec.budget_seconds)
         thread = threading.Thread(
-            target=_call,
-            args=(plugin.hooks[hook_name], (ctx, *args), outcome, finish),
+            # In a copy of the caller's context, so a trace span the hook
+            # opens belongs to the stage that called it.
+            target=contextvars.copy_context().run,
+            args=(_call, plugin.hooks[hook_name], (ctx, *args), outcome, finish),
             name=f"plugin-{plugin.name}-{hook_name}",
             daemon=True,
         )

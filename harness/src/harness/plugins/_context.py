@@ -7,11 +7,17 @@ import os
 import re
 import subprocess
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from harness.plugins._agents import (
+    MODEL_STAGES,
+    AgentOutput,
+    AgentRequest,
+    agent_thread_id,
+)
 from harness.plugins._api import TaskInfo
 
 if TYPE_CHECKING:
@@ -135,6 +141,111 @@ class PluginContext:
     # Where ``say`` posts. None outside a round, and for a task whose source
     # shows no progress messages.
     _events: RoundEvents | None = field(default=None, repr=False)
+    # What runs a ``run_agent`` call. None is the harness's own runner; a
+    # test gives one that answers without a model.
+    _agents: Callable[[AgentRequest], Any] | None = field(default=None, repr=False)
+    # When the hook's budget ends, as a ``time.monotonic()`` value. None for
+    # a context no hook call was made with.
+    _deadline: float | None = field(default=None, repr=False)
+
+    def run_agent[T: AgentOutput](
+        self,
+        prompt: str,
+        *,
+        name: str,
+        system_prompt: str | None = None,
+        output: type[T] | None = None,
+        model_stage: str = "implementation",
+        model: str | None = None,
+        reasoning_effort: str | None = None,
+        resume: bool = False,
+        subagents: bool = True,
+        shell_env: Mapping[str, str] | None = None,
+    ) -> T | str:
+        """Run an agent of the plugin's own to its answer, and return it.
+
+        The agent is the kind the harness's stages run: it reads and writes
+        files and runs commands in the workspace, with the harness's model
+        settings, retries and logs. It gets ``prompt`` as its task and
+        ``system_prompt`` as its instructions. It works until it answers, so
+        call this from a hook with the budget for it.
+
+        ``name`` names the agent within the plugin: a plain file name, and a
+        different one for each agent the plugin runs in one round.
+
+        ``output`` is a class that extends ``AgentOutput``. The agent then
+        answers with that structure and the call returns an instance of it.
+        Without it the call returns the text of the agent's last message.
+
+        ``model_stage`` names the harness stage whose model and reasoning
+        effort the agent runs with; ``model`` and ``reasoning_effort`` each
+        replace one of the two.
+
+        ``resume`` saves the conversation as it goes. A call under the same
+        name after a restart then continues that conversation and does not
+        send ``prompt`` again. Without it, every call starts from nothing.
+
+        ``subagents=False`` takes away the agent's tool for handing work to
+        agents of its own. ``shell_env`` is added to the environment of the
+        commands the agent runs.
+
+        Works only in a hook that runs for a task, so not in daemon_start.
+        Raises when the agent fails or its answer does not fit ``output``.
+        When the hook's budget ends, the agent stops at its next step and
+        the call raises.
+        """
+        if self.task is None:
+            raise RuntimeError("run_agent: only in a hook that runs for a task")
+        if not isinstance(name, str) or not _KEY.match(name):
+            raise ValueError("run_agent: name must be a plain file name")
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError("run_agent: prompt is empty")
+        if system_prompt is not None and not isinstance(system_prompt, str):
+            raise TypeError("run_agent: system_prompt must be a string or None")
+        if output is not None and not (
+            isinstance(output, type) and issubclass(output, AgentOutput)
+        ):
+            raise TypeError(
+                "run_agent: output must be a class that extends AgentOutput"
+            )
+        if model_stage not in MODEL_STAGES:
+            raise ValueError(
+                f"run_agent: model_stage must be one of {', '.join(MODEL_STAGES)}"
+            )
+        env = dict(shell_env or {})
+        if not all(isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
+            raise TypeError("run_agent: shell_env must map strings to strings")
+
+        request = AgentRequest(
+            plugin=self.name,
+            name=name,
+            prompt=prompt,
+            system_prompt=system_prompt,
+            output=output,
+            model_stage=model_stage,
+            model=model,
+            reasoning_effort=reasoning_effort,
+            resume=bool(resume),
+            subagents=bool(subagents),
+            shell_env=env,
+            thread_id=agent_thread_id(self.name, name, self.task.inbox_id),
+            workspace=self.workspace,
+            deadline=self._deadline,
+            events=self._events,
+        )
+        if self._agents is not None:
+            answer = self._agents(request)
+        else:
+            from harness.plugins._agents import run_agent_request
+
+            answer = run_agent_request(request)
+        if output is not None:
+            return output.model_validate(answer)
+        if not isinstance(answer, str):
+            raise TypeError(
+                f"run_agent: the agent answered with {type(answer).__name__}, not text"
+            )
+        return answer
 
     def say(self, text: str) -> None:
         """Post a short progress line where the task's person follows it.
