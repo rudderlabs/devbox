@@ -10,6 +10,7 @@ is how the registry knows a hook is waiting for its agent.
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 import uuid
@@ -22,6 +23,8 @@ from harness.schemas.common import StrictOutputModel
 
 if TYPE_CHECKING:
     from harness.events import RoundEvents
+
+_log = logging.getLogger("harness.plugins")
 
 # The stages whose model settings a plugin's agent can run with:
 # ``HARNESS_<STAGE>_MODEL`` and ``HARNESS_<STAGE>_REASONING_EFFORT``.
@@ -90,9 +93,9 @@ class HookAgentClock:
     plugin's code, and stops while an agent of the plugin runs. The registry
     reads this to know when to wait and how much budget is left.
 
-    Once the registry has given up on a hook it closes the clock. A hook left
-    running can then start no agent, so none works in the workspace while a
-    later stage does.
+    When a hook call ends, the registry closes the clock, whether the hook
+    returned or was given up on. A thread the hook left running can then
+    start no agent, so none works in the workspace while a later stage does.
     """
 
     def __init__(self) -> None:
@@ -105,11 +108,12 @@ class HookAgentClock:
         self._closed = False
 
     def enter(self) -> None:
-        """An agent starts. Raises once the hook's budget is used up."""
+        """An agent starts. Raises once the hook call is over."""
         with self._lock:
             if self._closed:
                 raise RuntimeError(
-                    "run_agent: the hook's budget is used up; no agent is started"
+                    "run_agent: the hook call is over, because the hook "
+                    "returned or its budget is used up; no agent is started"
                 )
             if self._running == 0:
                 self._since = time.monotonic()
@@ -129,6 +133,11 @@ class HookAgentClock:
         with self._lock:
             running = time.monotonic() - self._since if self._running else 0.0
             return self._spent + running
+
+    def running(self) -> bool:
+        """Whether an agent of the hook is running now."""
+        with self._lock:
+            return self._running > 0
 
     def wait_until_idle(self) -> None:
         """Block until no agent of the hook is running."""
@@ -207,20 +216,43 @@ def run_agent_request(request: AgentRequest) -> Any:
             shell_env=dict(request.shell_env) or None,
         )
 
-    with trace_span(
-        "agent-exec",
-        as_type="generation",
-        model=f"deepagents-plugin-{request.plugin}",
-        input={"plugin": request.plugin, "agent": request.name},
-    ):
-        result = retry.run_agent_with_retries(
-            build_agent,
-            request.prompt,
-            label=what,
-            # With resume, a conversation found under this name is one a
-            # restart interrupted: go on with it, and do not send the prompt
-            # on top of what it already did. Without resume the name is new,
-            # so there is nothing to find and the prompt is sent.
-            resume_prior_state=request.resume,
-        )
+    try:
+        with trace_span(
+            "agent-exec",
+            as_type="generation",
+            model=f"deepagents-plugin-{request.plugin}",
+            input={"plugin": request.plugin, "agent": request.name},
+        ):
+            result = retry.run_agent_with_retries(
+                build_agent,
+                request.prompt,
+                label=what,
+                # With resume, a conversation found under this name is one a
+                # restart interrupted: go on with it, and do not send the
+                # prompt on top of what it already did. Without resume the
+                # name is new, so there is nothing to find and the prompt is
+                # sent.
+                resume_prior_state=request.resume,
+            )
+    finally:
+        if not request.resume:
+            # Its name was made for this call, so no later call can find it.
+            # It was kept only for this call's own retries.
+            _forget_conversation(request.thread_id)
     return result if request.output is not None else _final_text(result)
+
+
+def _forget_conversation(thread_id: str) -> None:
+    """Delete a saved conversation. Never raises: a conversation that stays
+    costs space on the task's volume, and nothing else."""
+    try:
+        from harness.deepagents.checkpointer import get_checkpointer
+
+        get_checkpointer().delete_thread(thread_id)
+    except Exception as exc:
+        _log.warning(
+            "could not delete the saved conversation %s: %s: %s",
+            thread_id,
+            type(exc).__name__,
+            exc,
+        )

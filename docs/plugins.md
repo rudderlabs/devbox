@@ -261,8 +261,8 @@ works until it answers; the call returns then.
   field that may be absent as `X | None`; a default is not sent to the model.
 - **The call raises when it cannot give you an answer:** the model fails after
   the harness's retries, the answer does not fit `output`, an argument is
-  wrong, or the hook's own budget was used up before the call. A hook that
-  lets that pass is a failed hook, logged like any other.
+  wrong, or the hook call was already over. A hook that lets that pass is a
+  failed hook, logged like any other.
 - **It works only in a hook that runs for a task.** In `daemon_start` it
   raises.
 - **Nothing limits what the agent does** beyond what limits the harness's own
@@ -289,9 +289,12 @@ before, between and after its agents.
 - When the hook's own time is used up while an agent is running, the harness
   still waits for that agent. Then it moves on and drops what the hook
   returns, as for any hook over its budget.
-- A hook that the harness has moved on from can start no agent:
-  `ctx.run_agent` raises. An agent has a shell in the workspace, so none may
-  start beside a later stage.
+- Once a hook call is over, your plugin can start no agent with that `ctx`:
+  `ctx.run_agent` raises. That holds for a hook the harness has moved on
+  from, and for a thread your hook started and returned without. An agent
+  has a shell in the workspace, so none may start beside a later stage.
+- An agent that such a thread already has running when your hook returns is
+  waited for too.
 - Any hook that runs for a task may call it. `after_planning` and
   `after_implementation` are where it fits best: their result is saved, so a
   restart does not run the agent again once the hook has returned.
@@ -321,8 +324,9 @@ what it already did.
 - Without `resume`, every call starts a conversation of its own, and a call
   after a restart starts from nothing. That is right for an agent that only
   reads, and for one that must look again each time it is asked.
-- Saved conversations stay on the task's volume. The harness does not remove
-  them.
+- A conversation saved without `resume` is deleted when the call returns or
+  raises, since no later call can find it. One saved with `resume=True` stays
+  on the task's volume. The harness does not remove it.
 
 ### Restarts
 

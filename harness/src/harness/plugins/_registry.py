@@ -335,7 +335,9 @@ class PluginRegistry:
         agent it started with ``ctx.run_agent``, the budget stands still and
         this call waits too, as the daemon waits for a stage's own agents: an
         agent has a shell in the workspace, so the next stage must not start
-        beside it. A hook that has been left behind can start no agent.
+        beside it. Once this call returns, no thread of the plugin's can
+        start an agent with this context: not a hook that was left behind,
+        and not a thread a hook started and returned without.
         """
         spec = HOOKS[hook_name]
         outcome: list[tuple[bool, Any]] = []
@@ -352,14 +354,23 @@ class PluginRegistry:
         started = time.monotonic()
         thread.start()
         while thread.is_alive():
+            if clock.running():
+                # The hook is waiting for its agent, and so does the daemon.
+                # Its own time stands still meanwhile, so there is no amount
+                # of budget left to wait out: wait for the agent itself.
+                clock.wait_until_idle()
+                continue
             # The hook's own time so far: all of it, less its agents' share.
             own = time.monotonic() - started - clock.spent()
             if own < spec.budget_seconds:
                 thread.join(spec.budget_seconds - own)
             elif clock.close_if_idle():
                 break
-            else:
-                clock.wait_until_idle()
+        # The hook call is over, whether the hook returned or was given up
+        # on. No thread of the plugin's may start an agent from here on, and
+        # one that a thread the hook left behind has running is waited for.
+        while not clock.close_if_idle():
+            clock.wait_until_idle()
         if thread.is_alive():
             _log.warning(
                 "plugin %s: %s is still running after %ss; continuing",

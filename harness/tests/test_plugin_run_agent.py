@@ -21,7 +21,12 @@ from unittest.mock import patch
 
 from pydantic import BaseModel, ValidationError
 
-from harness.deepagents.checkpointer import _reset_checkpointer, init_checkpointer
+import harness.plugins._agents as agents_module
+from harness.deepagents.checkpointer import (
+    _reset_checkpointer,
+    checkpoint_exists,
+    init_checkpointer,
+)
 from harness.deepagents.file_logging import setup_session_file_logging
 from harness.deepagents.registry import _reset as _reset_registry
 from harness.events import RoundEvents
@@ -95,6 +100,36 @@ class SlowAround(Plugin):
             raise
         time.sleep(SlowAround.after)
         return {"answer": answer}
+
+
+class Lingering(Plugin):
+    """Starts a thread that runs an agent, and returns without it."""
+
+    name = "acme.lingering"
+    requires_api = 1
+    # How long the thread waits before it asks for its agent.
+    delay: ClassVar[float] = 0.0
+    # Whether the hook waits for the agent to have started before it returns.
+    return_while_running: ClassVar[bool] = False
+    agent_started: ClassVar[threading.Event] = threading.Event()
+    thread_done: ClassVar[threading.Event] = threading.Event()
+    errors: ClassVar[list[BaseException]] = []
+
+    @hook("after_planning")
+    def choose(self, ctx: PluginContext, plan: dict[str, Any]) -> Any:
+        def later() -> None:
+            time.sleep(Lingering.delay)
+            try:
+                ctx.run_agent("Choose.", name="later")
+            except BaseException as exc:
+                Lingering.errors.append(exc)
+            finally:
+                Lingering.thread_done.set()
+
+        threading.Thread(target=later, daemon=True).start()
+        if Lingering.return_while_running:
+            Lingering.agent_started.wait(5)
+        return {"returned": True}
 
 
 def _plan() -> dict[str, Any]:
@@ -394,6 +429,85 @@ class RunAgentInHooksTests(RunAgentTestCase):
             plan = self.round().after_planning(_plan())
         self.assertNotIn("extensions", plan)
         self.assertIn("after_planning failed (ignored)", "\n".join(logs.output))
+
+
+class HookEndTests(RunAgentTestCase):
+    """What a hook call's end means for agents the plugin's threads run."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        Lingering.delay = 0.0
+        Lingering.return_while_running = False
+        Lingering.agent_started = threading.Event()
+        Lingering.thread_done = threading.Event()
+        Lingering.errors = []
+
+    def round(self, plugin: type[Plugin], answer: Callable[[AgentRequest], Any]):
+        registry = registry_for([plugin], root=self.root, agents=answer)
+        return round_plugins(
+            registry, task_key="ABC-1", inbox_id="inbox-1", run_id="run-1", events=None
+        )
+
+    def test_a_thread_a_hook_left_can_start_no_agent_once_it_returned(self) -> None:
+        # The hook returns at once. Its thread asks for an agent later, when
+        # the daemon may be in the next stage.
+        Lingering.delay = 0.2
+        plan = self.round(Lingering, self._answer).after_planning(_plan())
+        self.assertEqual(plan["extensions"], {"acme.lingering": {"returned": True}})
+        self.assertTrue(Lingering.thread_done.wait(5))
+        self.assertEqual(self.requests, [])
+        (error,) = Lingering.errors
+        self.assertIsInstance(error, RuntimeError)
+        self.assertIn("the hook call is over", str(error))
+
+    def test_an_agent_a_hooks_thread_has_running_is_waited_for(self) -> None:
+        # The hook returns while its thread's agent is still working. The
+        # daemon does not move on before that agent is done.
+        def answer(request: AgentRequest) -> Any:
+            Lingering.agent_started.set()
+            time.sleep(0.4)
+            return "done"
+
+        Lingering.return_while_running = True
+        plugins = self.round(Lingering, answer)
+        started = time.monotonic()
+        plan = plugins.after_planning(_plan())
+        self.assertGreaterEqual(time.monotonic() - started, 0.4)
+        self.assertEqual(plan["extensions"], {"acme.lingering": {"returned": True}})
+        self.assertTrue(Lingering.thread_done.wait(5))
+        self.assertEqual(Lingering.errors, [])
+
+    def test_the_daemon_waits_on_the_agent_and_not_on_a_timer(self) -> None:
+        # The agent starts with a third of the hook's budget left. While it
+        # runs the hook's own time stands still, so waiting out "the budget
+        # left" would wake again and again for as long as the agent works.
+        waits: list[float | None] = []
+
+        class Counting(threading.Thread):
+            def join(self, timeout: float | None = None) -> None:
+                if self.name.startswith("plugin-acme.slow-"):
+                    waits.append(timeout)
+                super().join(timeout)
+
+        def answer(request: AgentRequest) -> Any:
+            time.sleep(0.8)
+            return "done"
+
+        SlowAround.before, SlowAround.after = 0.4, 0.0
+        SlowAround.errors = []
+        plugins = self.round(SlowAround, answer)
+        spec = HookSpec(
+            params=("ctx", "plan"), budget_seconds=0.6, summary="", saves_result=True
+        )
+        with (
+            patch.dict(HOOKS, {"after_planning": spec}),
+            patch.object(threading, "Thread", Counting),
+        ):
+            plan = plugins.after_planning(_plan())
+        self.assertEqual(plan["extensions"], {"acme.slow": {"answer": "done"}})
+        # One wait for the hook's own time, and at most one more once the
+        # agent has answered. Four or more means it woke while the agent ran.
+        self.assertLessEqual(len(waits), 3, waits)
 
 
 class _Died(BaseException):
@@ -768,6 +882,62 @@ class RealAgentInHookTests(RealAgentTestCase):
             merged["extensions"], {"acme.chooser": {"report": "The change holds."}}
         )
         self.assertEqual(Chooser.errors, [])
+
+
+class SavedConversationTests(RealAgentTestCase):
+    """A conversation is kept for as long as something can find it again."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.forgotten: list[str] = []
+        self.existed: list[bool] = []
+        forget = agents_module._forget_conversation
+
+        def spy(thread_id: str) -> None:
+            self.forgotten.append(thread_id)
+            self.existed.append(checkpoint_exists(thread_id))
+            forget(thread_id)
+
+        patcher = patch.object(agents_module, "_forget_conversation", spy)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_without_resume_the_conversation_is_deleted_with_the_call(self) -> None:
+        self.assertEqual(self.ctx().run_agent("Check.", name="check"), "done")
+        (thread_id,) = self.forgotten
+        self.assertTrue(thread_id.startswith("plugin:acme.chooser:check:inbox-1:"))
+        # It was saved while the call ran, for the call's own retries.
+        self.assertEqual(self.existed, [True])
+        self.assertFalse(checkpoint_exists(thread_id))
+
+    def test_it_is_deleted_when_the_agent_fails_too(self) -> None:
+        def script(messages: list[Any]) -> Any:
+            raise RuntimeError("the model is gone")
+
+        self.script = script
+        with self.assertRaisesRegex(RuntimeError, "the model is gone"):
+            self.ctx().run_agent("Check.", name="check")
+        (thread_id,) = self.forgotten
+        self.assertFalse(checkpoint_exists(thread_id))
+
+    def test_with_resume_the_conversation_stays(self) -> None:
+        self.ctx().run_agent("Check.", name="check", resume=True)
+        self.assertEqual(self.forgotten, [])
+        self.assertTrue(checkpoint_exists("plugin:acme.chooser:check:inbox-1"))
+
+
+class ForgetFailureTests(RealAgentTestCase):
+    def test_a_conversation_that_cannot_be_deleted_does_not_fail_the_call(self) -> None:
+        with (
+            patch(
+                "harness.deepagents.checkpointer.get_checkpointer",
+                side_effect=RuntimeError("no store"),
+            ),
+            self.assertLogs("harness.plugins", level="WARNING") as logs,
+        ):
+            answer = self.ctx().run_agent("Check.", name="check")
+        self.assertEqual(answer, "done")
+        self.assertIn("could not delete the saved conversation", "\n".join(logs.output))
 
 
 if __name__ == "__main__":

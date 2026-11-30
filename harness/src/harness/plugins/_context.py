@@ -186,7 +186,8 @@ class PluginContext:
         The conversation is saved as it goes, so a retry after a model error
         continues it. With ``resume``, a call under the same name after a
         restart also continues it, and does not send ``prompt`` again.
-        Without ``resume``, every call starts a conversation of its own.
+        Without ``resume``, every call starts a conversation of its own,
+        which is deleted when the call ends.
 
         ``subagents=False`` takes away the agent's tool for handing work to
         agents of its own. ``shell_env`` is added to the environment of the
@@ -194,7 +195,8 @@ class PluginContext:
 
         Works only in a hook that runs for a task, so not in daemon_start.
         Raises when the agent fails or its answer does not fit ``output``,
-        and when the hook's own budget was used up before the call.
+        and when the hook call is already over: the hook has returned, or
+        its own budget was used up.
         """
         if self.task is None:
             raise RuntimeError("run_agent: only in a hook that runs for a task")
