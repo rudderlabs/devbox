@@ -208,7 +208,12 @@ sandbox:
 - The control plane refuses, at startup, a name it sets itself or relies on:
   `WORKSPACE`, the commit identity, the trust lists, the iron-proxy settings
   and the daemon's own paths. It also refuses a harness setting it forwards,
-  such as `HARNESS_MODEL`; set those in the chart's own keys or in `extraEnv`.
+  such as `HARNESS_MODEL`. Set those with the chart's own keys, such as
+  `llm.model`, or with the top-level `extraEnv`, which sets the control
+  plane's own variables ([Extra environment](#extra-environment)).
+- A `$` in a value reaches the sandbox as you wrote it. The chart escapes it,
+  so Kubernetes does not replace `$(NAME)` in a value with one of the control
+  plane's own variables.
 - It does not go into the pod template. The control plane sends it with each
   sandbox it creates (`SANDBOX_EXTRA_ENV`), so a change restarts the control
   plane and applies to the sandboxes created after that.
@@ -404,10 +409,17 @@ give you the parts to build it:
 
 - **A runtime class**, `sandbox.runtimeClassName`: a VM-grade runtime such as
   Kata Containers, or Sysbox.
-- **A privileged sandbox container**, `sandbox.privileged: true`. The chart
-  refuses it without a runtime class, because on plain runc a privileged
-  sandbox is root on the node. Your cluster's Pod Security settings must
-  also allow privileged pods in `devbox-sandboxes`.
+- **With a VM-grade runtime, a privileged sandbox container**,
+  `sandbox.privileged: true`. The chart refuses it without a runtime class,
+  because on plain runc a privileged sandbox is root on the node. Your
+  cluster's Pod Security settings must also allow privileged pods in
+  `devbox-sandboxes`.
+  - On Kata Containers, a privileged container is given the host's devices
+    unless the runtime's containerd configuration sets
+    `privileged_without_host_devices = true`. `kata-deploy` sets it; check a
+    node if Kata was installed another way.
+  - With Sysbox, leave `sandbox.privileged` off. Sysbox runs Docker in an
+    unprivileged container and does not support privileged pods.
 - **A harness image with `dockerd`**, and a bootstrap step that starts it
   ([Extending the harness image](harness-image.md#run-your-own-steps-when-a-sandbox-starts)).
 

@@ -113,7 +113,7 @@ docker run --rm -v "$PWD/deploy/helm/devbox:/helm-docs" jnorwood/helm-docs:v1.14
 | sandbox.maxConcurrent | int | `5` | Most sandboxes running at once. |
 | sandbox.memory | string | `"8Gi"` | Memory of each sandbox. |
 | sandbox.nodeSelector | object | `{}` | Node selector for sandbox pods. |
-| sandbox.privileged | bool | `false` | Run the sandbox container privileged, for a harness image that runs Docker inside the sandbox. Needs `sandbox.runtimeClassName` set to a VM-grade or Sysbox runtime: on plain runc a privileged sandbox is root on the node. |
+| sandbox.privileged | bool | `false` | Run the sandbox container privileged, for a harness image that runs Docker inside the sandbox on a VM-grade runtime such as Kata Containers. Needs `sandbox.runtimeClassName`: on plain runc a privileged sandbox is root on the node. Not for Sysbox, which does not support privileged pods and does not need one. |
 | sandbox.runtimeClassName | string | `""` | Runtime class for sandbox pods (for example Kata or gVisor). |
 | sandbox.tolerations | list | `[]` | Tolerations for sandbox pods. |
 | secrets.github | object | `{"existingSecret":""}` | Name your own Secret instead of the installer's `devbox-github` (key `token`). Only with integrations.githubApp.tokens external, or without the App. Every key in it reaches the control plane, iron-proxy and the snapshot builder: put only `token` (and `expires-at`) in it, never the App's private key. |

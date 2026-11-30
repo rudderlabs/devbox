@@ -100,7 +100,12 @@ spec:
             - { name: SANDBOX_RESOURCE_CPU, value: {{ .Values.sandbox.cpu | quote }} }
             - { name: SANDBOX_RESOURCE_MEMORY, value: {{ .Values.sandbox.memory | quote }} }
             {{- with .Values.sandbox.extraEnv }}
-            - { name: SANDBOX_EXTRA_ENV, value: {{ toJson . | quote }} }
+            {{- /* Every $ is doubled. Kubernetes replaces $(NAME) in an env
+            value with a variable defined above it in this list, some of them
+            from Secrets. It reads $$ as one $ and expands nothing after it.
+            So the control plane gets each value as the operator wrote it,
+            and none of its own variables reaches a sandbox through this one. */}}
+            - { name: SANDBOX_EXTRA_ENV, value: {{ toJson . | replace "$" "$$" | quote }} }
             {{- end }}
             - { name: MAX_CONCURRENT_SANDBOXES, value: {{ .Values.sandbox.maxConcurrent | quote }} }
             - { name: SANDBOX_GIT_NAME, value: {{ .Values.git.name | quote }} }

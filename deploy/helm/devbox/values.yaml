@@ -81,7 +81,7 @@ sandbox:
   extraVolumeMounts: []
   # -- Extra environment variables for every sandbox, as name: "value". For the settings of an image built on the harness image, such as a plugin's. Never a secret: a sandbox holds no real credentials. Names the control plane sets itself are refused.
   extraEnv: {}
-  # -- Run the sandbox container privileged, for a harness image that runs Docker inside the sandbox. Needs `sandbox.runtimeClassName` set to a VM-grade or Sysbox runtime: on plain runc a privileged sandbox is root on the node.
+  # -- Run the sandbox container privileged, for a harness image that runs Docker inside the sandbox on a VM-grade runtime such as Kata Containers. Needs `sandbox.runtimeClassName`: on plain runc a privileged sandbox is root on the node. Not for Sysbox, which does not support privileged pods and does not need one.
   privileged: false
 
 images:

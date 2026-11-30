@@ -18,7 +18,7 @@ selectors all assume the release namespace devbox. */ -}}
 {{- end }}
 {{- /* On plain runc a privileged container is root on the node. */ -}}
 {{- if and .Values.sandbox.privileged (not .Values.sandbox.runtimeClassName) }}
-{{- fail "sandbox.privileged needs sandbox.runtimeClassName: a VM-grade or Sysbox runtime class (on plain runc a privileged sandbox is root on the node)" }}
+{{- fail "sandbox.privileged needs sandbox.runtimeClassName: a VM-grade runtime class such as Kata Containers (on plain runc a privileged sandbox is root on the node)" }}
 {{- end }}
 {{- $gitlabGit := (.Values.gitlab.git | default dict) }}
 {{- if ne (empty $gitlabGit.name) (empty $gitlabGit.email) }}

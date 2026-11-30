@@ -24,7 +24,9 @@ and link in it exists.
   from the control plane's own environment passes through it. It refuses every
   name the control plane sets or forwards; `SandboxManager` and
   `sandboxExtraEnvNameError` must keep agreeing on those names, and a test
-  checks that they do.
+  checks that they do. The chart doubles every `$` in the value, because
+  Kubernetes would otherwise replace `$(NAME)` in it with a control-plane
+  variable; keep that escape wherever the chart writes the value.
 - Real secrets never use a forwarded name. Forwarded credential-shaped values,
   such as `HARNESS_LLM_API_KEY`, are proxy placeholders only; real credentials
   remain in the control plane or egress proxy.

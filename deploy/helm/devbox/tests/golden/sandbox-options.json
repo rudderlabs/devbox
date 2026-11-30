@@ -679,7 +679,7 @@
                 },
                 {
                   "name": "SANDBOX_EXTRA_ENV",
-                  "value": "{\"HARNESS_PLUGIN_ACME_CHECKS_MODE\":\"fast\",\"STACK_URL\":\"http://127.0.0.1:9\"}"
+                  "value": "{\"HARNESS_PLUGIN_ACME_CHECKS_MODE\":\"fast\",\"SHELL_TEXT\":\"echo $$(date) $$HOME $$$$ $$(OPENSANDBOX_API_KEY) $$$$(DATABASE_URL) end$$\",\"STACK_URL\":\"http://127.0.0.1:9\"}"
                 },
                 {
                   "name": "MAX_CONCURRENT_SANDBOXES",
