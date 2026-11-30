@@ -80,9 +80,9 @@ Every hook follows the same rules:
   stopped: it keeps running on its own thread, and what it does there still
   happens. A `ctx.say` it calls later is posted, and a file it writes later
   is written, after the task has moved on to a later stage. Start long work
-  that needs no answer with `ctx.spawn` and return. An agent the hook runs
-  with `ctx.run_agent` is the exception: it is stopped
-  ([below](#when-the-hooks-budget-ends)).
+  that needs no answer with `ctx.spawn` and return. The time a hook spends
+  waiting for an agent it runs with `ctx.run_agent` is not counted
+  ([below](#an-agents-time-and-the-hooks-budget)).
 - **A budget is not a promise of that much time.** The sandbox has a lifetime
   of its own, set on the control plane with `SANDBOX_TIMEOUT_SECONDS` and 30
   minutes by default, and planning and implementation have used part of it
@@ -251,7 +251,7 @@ works until it answers; the call returns then.
 | `output` | A class that extends `AgentOutput`. The agent answers with that structure, and the call returns an instance of it. Without it, the call returns the text of the agent's last message. |
 | `model_stage` | The harness stage whose model and reasoning effort the agent runs with: `orientation`, `planning`, `plan_review`, `implementation` (the default), `distillation`, `review` or `followup`. |
 | `model`, `reasoning_effort` | Each replaces that one setting of the stage. Read them from `ctx.settings` to give your plugin a model setting of its own. |
-| `resume` | `True` saves the conversation as it goes ([below](#an-agent-and-a-restart)). `False` by default. |
+| `resume` | `True` makes a call after a restart continue the conversation the one before it left ([below](#an-agent-and-a-restart)). `False` by default: every call starts a conversation of its own. |
 | `subagents` | `False` takes away the agent's tool for handing work to agents of its own. `True` by default. |
 | `shell_env` | Variables added to the environment of the commands the agent runs. |
 
@@ -260,8 +260,9 @@ works until it answers; the call returns then.
   schema with every field required, which a structured answer needs. Write a
   field that may be absent as `X | None`; a default is not sent to the model.
 - **The call raises when it cannot give you an answer:** the model fails after
-  the harness's retries, the answer does not fit `output`, or an argument is
-  wrong. A hook that lets that pass is a failed hook, logged like any other.
+  the harness's retries, the answer does not fit `output`, an argument is
+  wrong, or the hook's own budget was used up before the call. A hook that
+  lets that pass is a failed hook, logged like any other.
 - **It works only in a hook that runs for a task.** In `daemon_start` it
   raises.
 - **Nothing limits what the agent does** beyond what limits the harness's own
@@ -273,38 +274,55 @@ works until it answers; the call returns then.
   implementation agents. Put what the agent needs in `system_prompt` and
   `prompt`.
 
-#### When the hook's budget ends
+#### An agent's time and the hook's budget
 
-The agent runs inside your hook, so the hook's budget is its time limit. Call
-it from `after_planning` (5 minutes) or `after_implementation` (30 minutes);
-the other hooks have seconds.
+The harness waits for your agent as it waits for the agents of its own
+stages. The time a hook spends inside `ctx.run_agent` does not count against
+the hook's budget, and the next stage does not start until the agent has
+answered or failed. The budget is for your own code: what the hook does
+before, between and after its agents.
 
-When the budget ends, the agent is stopped: its next model call or tool call
-does not happen, and `ctx.run_agent` raises. A call already under way
-finishes first, so a long command the agent started runs to its end. The
-harness stops the agent, unlike the rest of an overrunning hook, because the
-agent has a shell in the workspace the next stage works in.
+- An agent has no time limit of its own. What bounds it is the sandbox's
+  lifetime (`SANDBOX_TIMEOUT_SECONDS`, 30 minutes by default), as for the
+  agents of the harness's stages. A hook whose agent may run long needs a
+  longer sandbox lifetime.
+- When the hook's own time is used up while an agent is running, the harness
+  still waits for that agent. Then it moves on and drops what the hook
+  returns, as for any hook over its budget.
+- A hook that the harness has moved on from can start no agent:
+  `ctx.run_agent` raises. An agent has a shell in the workspace, so none may
+  start beside a later stage.
+- Any hook that runs for a task may call it. `after_planning` and
+  `after_implementation` are where it fits best: their result is saved, so a
+  restart does not run the agent again once the hook has returned.
 
 #### An agent and a restart
 
-With `resume=True` the harness saves the agent's conversation on the task's
-volume as it goes. When the sandbox restarts in the middle of the agent's
-work, the hook is called again, and the same `ctx.run_agent` call continues
-that conversation where it stopped. The prompt is not sent a second time, so
-the agent does not start again on top of what it already did.
+The harness saves the agent's conversation on the task's volume as it goes.
+When a model call fails and the harness retries, the agent goes on from its
+last step and does not start its work again.
+
+With `resume=True` the conversation also outlives the call. When the sandbox
+restarts in the middle of the agent's work, the hook is called again, and the
+same `ctx.run_agent` call continues that conversation where it stopped. The
+prompt is not sent a second time, so the agent does not start again on top of
+what it already did.
 
 - The conversation is found by your plugin's name, the agent's `name` and
   the round, so keep `name` the same from one release of your plugin to the
   next.
-- Use it in `after_planning` and `after_implementation`. Their result is
-  saved, so once the hook has returned it is not called again. In another
-  hook, every later call would continue a conversation that has already
-  ended.
+- Use `resume=True` in `after_planning` and `after_implementation`. Their
+  result is saved, so once the hook has returned it is not called again. In
+  another hook, every later call would continue a conversation that has
+  already ended.
 - The same holds within one hook: a second `resume=True` call under one
   `name` continues the first call's conversation and ignores its own prompt.
-  One name is one prompt and one answer.
-- Without `resume`, a call after a restart starts from nothing. That is right
-  for an agent that only reads.
+  With `resume=True`, one name is one prompt and one answer.
+- Without `resume`, every call starts a conversation of its own, and a call
+  after a restart starts from nothing. That is right for an agent that only
+  reads, and for one that must look again each time it is asked.
+- Saved conversations stay on the task's volume. The harness does not remove
+  them.
 
 ### Restarts
 

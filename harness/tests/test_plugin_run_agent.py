@@ -23,7 +23,6 @@ from pydantic import BaseModel, ValidationError
 
 from harness.deepagents.checkpointer import _reset_checkpointer, init_checkpointer
 from harness.deepagents.file_logging import setup_session_file_logging
-from harness.deepagents.middleware.deadline import DeadlinePassed
 from harness.deepagents.registry import _reset as _reset_registry
 from harness.events import RoundEvents
 from harness.plugins import (
@@ -75,6 +74,27 @@ class Chooser(Plugin):
         except BaseException as exc:
             Chooser.errors.append(exc)
             raise
+
+
+class SlowAround(Plugin):
+    """Runs an agent, with time of its own before and after it."""
+
+    name = "acme.slow"
+    requires_api = 1
+    before: ClassVar[float] = 0.0
+    after: ClassVar[float] = 0.0
+    errors: ClassVar[list[BaseException]] = []
+
+    @hook("after_planning")
+    def choose(self, ctx: PluginContext, plan: dict[str, Any]) -> Any:
+        time.sleep(SlowAround.before)
+        try:
+            answer = ctx.run_agent("Choose.", name="choose")
+        except BaseException as exc:
+            SlowAround.errors.append(exc)
+            raise
+        time.sleep(SlowAround.after)
+        return {"answer": answer}
 
 
 def _plan() -> dict[str, Any]:
@@ -153,8 +173,22 @@ class RunAgentCallTests(RunAgentTestCase):
         self.assertFalse(request.resume)
         self.assertTrue(request.subagents)
         self.assertEqual(request.shell_env, {})
-        # Not called through a hook, so no budget ends.
-        self.assertIsNone(request.deadline)
+
+    def test_without_resume_each_call_names_a_conversation_of_its_own(self) -> None:
+        self.ctx().run_agent("Check it.", name="check")
+        self.ctx().run_agent("Check it.", name="check")
+        first, second = (request.thread_id for request in self.requests)
+        self.assertNotEqual(first, second)
+        for thread_id in (first, second):
+            self.assertTrue(thread_id.startswith("plugin:acme.chooser:check:inbox-1:"))
+
+    def test_with_resume_every_call_names_the_same_conversation(self) -> None:
+        self.ctx().run_agent("Check it.", name="check", resume=True)
+        self.ctx().run_agent("Check it.", name="check", resume=True)
+        self.assertEqual(
+            {request.thread_id for request in self.requests},
+            {"plugin:acme.chooser:check:inbox-1"},
+        )
 
     def test_an_answer_that_fits_output_comes_back_as_that_model(self) -> None:
         for answer in ({"suites": ["unit"]}, Suites(suites=["unit"])):
@@ -250,14 +284,89 @@ class RunAgentInHooksTests(RunAgentTestCase):
         self.assertEqual(request.prompt, "Choose the test suites for: Do the thing")
         self.assertIs(request.output, Suites)
 
-    def test_the_request_carries_the_end_of_the_hooks_budget(self) -> None:
-        self.answer = {"suites": []}
-        before = time.monotonic()
-        self.round().after_planning(_plan())
-        (request,) = self.requests
-        budget = HOOKS["after_planning"].budget_seconds
-        self.assertGreaterEqual(request.deadline, before + budget)
-        self.assertLessEqual(request.deadline, time.monotonic() + budget)
+    def short(self, seconds: float) -> Any:
+        """after_planning with a budget of ``seconds``."""
+        spec = HookSpec(
+            params=("ctx", "plan"),
+            budget_seconds=seconds,
+            summary="",
+            saves_result=True,
+        )
+        return patch.dict(HOOKS, {"after_planning": spec})
+
+    def test_the_daemon_waits_for_a_hooks_agent_and_keeps_its_result(self) -> None:
+        # The agent takes several times the hook's budget. The harness waits
+        # for it, as it waits for a stage's own agent.
+        def answer(request: AgentRequest) -> Any:
+            time.sleep(0.4)
+            return {"suites": ["unit"]}
+
+        registry = registry_for([Chooser], root=self.root, agents=answer)
+        plugins = round_plugins(
+            registry, task_key="ABC-1", inbox_id="inbox-1", run_id="run-1", events=None
+        )
+        with self.short(0.1):
+            started = time.monotonic()
+            plan = plugins.after_planning(_plan())
+        self.assertGreaterEqual(time.monotonic() - started, 0.4)
+        self.assertEqual(plan["extensions"], {"acme.chooser": {"suites": ["unit"]}})
+
+    def test_a_hooks_own_time_goes_on_after_a_long_agent(self) -> None:
+        # The agent takes twice the budget. The hook then needs a little time
+        # of its own, which it still has, because the agent's was not counted.
+        def answer(request: AgentRequest) -> Any:
+            time.sleep(0.8)
+            return "done"
+
+        SlowAround.before, SlowAround.after = 0.0, 0.05
+        registry = registry_for([SlowAround], root=self.root, agents=answer)
+        plugins = round_plugins(
+            registry, task_key="ABC-1", inbox_id="inbox-1", run_id="run-1", events=None
+        )
+        with self.short(0.4):
+            plan = plugins.after_planning(_plan())
+        self.assertEqual(plan["extensions"], {"acme.slow": {"answer": "done"}})
+
+    def test_the_budget_still_covers_the_plugins_own_code(self) -> None:
+        # Its agent's time is not counted, its own time is: this hook is slow
+        # after its agent has answered.
+        SlowAround.before, SlowAround.after = 0.0, 0.5
+        registry = registry_for([SlowAround], root=self.root, agents=self._answer)
+        plugins = round_plugins(
+            registry, task_key="ABC-1", inbox_id="inbox-1", run_id="run-1", events=None
+        )
+        with (
+            self.short(0.1),
+            self.assertLogs("harness.plugins", level="WARNING") as logs,
+        ):
+            plan = plugins.after_planning(_plan())
+        self.assertIn("still running", "\n".join(logs.output))
+        self.assertNotIn("extensions", plan)
+        self.assertEqual(len(self.requests), 1)
+
+    def test_a_hook_left_behind_can_start_no_agent(self) -> None:
+        # Slow before its agent: the daemon has moved on by the time it asks,
+        # and an agent must not work in the workspace beside a later stage.
+        SlowAround.before, SlowAround.after = 0.4, 0.0
+        SlowAround.errors = []
+        registry = registry_for([SlowAround], root=self.root, agents=self._answer)
+        plugins = round_plugins(
+            registry, task_key="ABC-1", inbox_id="inbox-1", run_id="run-1", events=None
+        )
+        with (
+            self.short(0.1),
+            self.assertLogs("harness.plugins", level="WARNING"),
+        ):
+            plan = plugins.after_planning(_plan())
+            for _ in range(500):
+                if SlowAround.errors:
+                    break
+                time.sleep(0.01)
+        self.assertNotIn("extensions", plan)
+        self.assertEqual(self.requests, [])
+        (error,) = SlowAround.errors
+        self.assertIsInstance(error, RuntimeError)
+        self.assertIn("budget is used up", str(error))
 
     def test_a_hook_runs_in_a_copy_of_the_callers_context(self) -> None:
         # A trace span is found through the context, so an agent's span
@@ -395,9 +504,8 @@ class RealAgentTestCase(unittest.TestCase):
         _reset_checkpointer()
         self._tmp.cleanup()
 
-    def ctx(self, *, deadline: float | None = None, events=None) -> PluginContext:
-        ctx = self.registry.context(self.registry.plugins[0], task=TASK, events=events)
-        return _replace(ctx, _deadline=deadline)
+    def ctx(self, *, events=None) -> PluginContext:
+        return self.registry.context(self.registry.plugins[0], task=TASK, events=events)
 
     def human_texts(self, messages: list[Any]) -> list[str]:
         return [m.content for m in messages if m.type == "human"]
@@ -572,7 +680,7 @@ class ResumeTests(RealAgentTestCase):
         self.ctx().run_agent("Second.", name="two", resume=True)
         self.assertEqual(self.human_texts(self.seen[-1]), ["Second."])
 
-    def test_a_name_in_use_cannot_run_twice_at_once(self) -> None:
+    def test_with_resume_a_name_in_use_cannot_run_twice_at_once(self) -> None:
         from harness.deepagents.registry import SessionConflictError
 
         started, release = threading.Event(), threading.Event()
@@ -584,55 +692,60 @@ class ResumeTests(RealAgentTestCase):
 
         self.script = script
         first = threading.Thread(
-            target=lambda: self.ctx().run_agent("Check.", name="check")
+            target=lambda: self.ctx().run_agent("Check.", name="check", resume=True)
         )
         first.start()
         self.assertTrue(started.wait(5))
         try:
             with self.assertRaises(SessionConflictError):
-                self.ctx().run_agent("Check.", name="check")
+                self.ctx().run_agent("Check.", name="check", resume=True)
         finally:
             release.set()
             first.join(5)
 
 
-class DeadlineTests(RealAgentTestCase):
-    def test_an_agent_out_of_time_does_not_start(self) -> None:
-        with self.assertRaises(DeadlinePassed):
-            self.ctx(deadline=time.monotonic() - 1).run_agent("Check.", name="check")
-        self.assertEqual(self.seen, [])
-        # It claimed nothing: the same name runs once there is time.
-        self.assertEqual(self.ctx().run_agent("Check.", name="check"), "done")
-
-    def test_an_agent_stops_at_its_next_step_when_time_runs_out(self) -> None:
-        target = self.workspace / "late.txt"
-        deadline = time.monotonic() + 0.2
+class ModelErrorTests(RealAgentTestCase):
+    def _fail_once_after_one_step(self) -> None:
+        """An agent that takes one step, then meets one model error the
+        harness retries, then answers."""
+        failed: list[bool] = []
 
         def script(messages: list[Any]) -> Any:
-            # The model answers after the deadline, asking for a write.
-            while time.monotonic() < deadline:
-                time.sleep(0.01)
-            return _tool_call(
-                "write_file", {"file_path": str(target), "content": "too late"}
-            )
+            if not any(m.type == "tool" for m in messages):
+                return _tool_call("ls", {"path": str(self.workspace)})
+            if not failed:
+                failed.append(True)
+                raise ValueError("No generations found in stream.")
+            return _text("verified")
 
         self.script = script
-        with self.assertRaisesRegex(DeadlinePassed, r"acme\.chooser: agent late"):
-            self.ctx(deadline=deadline).run_agent("Write it.", name="late")
-        self.assertFalse(target.exists())
-        self.assertEqual(len(self.seen), 1)
+        patcher = patch("harness.deepagents.retry.time.sleep")
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
-    def test_a_hook_over_its_budget_leaves_no_agent_working(self) -> None:
-        target = self.workspace / "late.txt"
-        asked = threading.Event()
+    def test_a_retry_after_a_model_error_goes_on_from_the_last_step(self) -> None:
+        for resume in (False, True):
+            with self.subTest(resume=resume):
+                self.seen.clear()
+                self._fail_once_after_one_step()
+                answer = self.ctx().run_agent(
+                    "Verify the change.", name=f"verify-{resume}".lower(), resume=resume
+                )
+                self.assertEqual(answer, "verified")
+                # One call for the step, one that failed, one that answered:
+                # the step was not asked for a second time.
+                self.assertEqual(len(self.seen), 3)
+                messages = self.seen[-1]
+                humans = self.human_texts(messages)
+                self.assertEqual(humans.count("Verify the change."), 1)
+                self.assertEqual(sum(m.type == "tool" for m in messages), 1)
 
+
+class RealAgentInHookTests(RealAgentTestCase):
+    def test_a_real_agent_is_waited_for_past_the_hooks_budget(self) -> None:
         def script(messages: list[Any]) -> Any:
-            # Answer only once the hook's budget is over.
             time.sleep(0.3)
-            asked.set()
-            return _tool_call(
-                "write_file", {"file_path": str(target), "content": "too late"}
-            )
+            return _text("The change holds.")
 
         self.script = script
         short = HookSpec(
@@ -649,21 +762,12 @@ class DeadlineTests(RealAgentTestCase):
             run_id="run-1",
             events=None,
         )
-        with (
-            patch.dict(HOOKS, {"after_implementation": short}),
-            self.assertLogs("harness.plugins", level="WARNING") as logs,
-        ):
+        with patch.dict(HOOKS, {"after_implementation": short}):
             merged = plugins.after_implementation(_plan(), {"repos": []})
-            self.assertIn("still running", "\n".join(logs.output))
-            self.assertNotIn("extensions", merged)
-            # The hook's thread is left behind; its agent ends on its own.
-            self.assertTrue(asked.wait(5))
-            for _ in range(500):
-                if Chooser.errors:
-                    break
-                time.sleep(0.01)
-        self.assertEqual([type(e) for e in Chooser.errors], [DeadlinePassed])
-        self.assertFalse(target.exists())
+        self.assertEqual(
+            merged["extensions"], {"acme.chooser": {"report": "The change holds."}}
+        )
+        self.assertEqual(Chooser.errors, [])
 
 
 if __name__ == "__main__":

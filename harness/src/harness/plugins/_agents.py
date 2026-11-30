@@ -4,11 +4,15 @@ how the harness runs it.
 ``AgentRequest`` is plain data, so a plugin's tests can answer one without a
 model. ``run_agent_request`` is the real thing: a DeepAgents session with the
 harness's model settings, retries, checkpoints and logs. It imports the model
-stack only when it is called, so loading plugins does not.
+stack only when it is called, so loading plugins does not. ``HookAgentClock``
+is how the registry knows a hook is waiting for its agent.
 """
 
 from __future__ import annotations
 
+import threading
+import time
+import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -62,16 +66,82 @@ class AgentRequest:
     # Names the agent's conversation: its checkpoints and its log file.
     thread_id: str
     workspace: Path
-    # A ``time.monotonic()`` value past which the agent takes no further
-    # step, or None for no limit.
-    deadline: float | None = None
     events: RoundEvents | None = field(default=None, repr=False)
 
 
-def agent_thread_id(plugin: str, name: str, inbox_id: str) -> str:
-    """The same for every call a plugin makes under ``name`` in one round, so
-    a call after a restart finds the conversation the one before it left."""
-    return f"plugin:{plugin}:{name}:{inbox_id}"
+def agent_thread_id(plugin: str, name: str, inbox_id: str, *, resume: bool) -> str:
+    """The name of the conversation one ``ctx.run_agent`` call uses.
+
+    With ``resume`` it is the same for every call a plugin makes under
+    ``name`` in one round, so a call after a restart finds the conversation
+    the one before it left. Without it, each call gets a name of its own: its
+    conversation is still saved, so a retry after a model error goes on from
+    where it stopped, and no later call ever finds it.
+    """
+    stable = f"plugin:{plugin}:{name}:{inbox_id}"
+    return stable if resume else f"{stable}:{uuid.uuid4().hex}"
+
+
+class HookAgentClock:
+    """The time one hook call spends inside ``ctx.run_agent``.
+
+    The harness waits for a plugin's agent as it waits for its own stages'
+    agents, so that time is not the hook's own: a hook's budget covers the
+    plugin's code, and stops while an agent of the plugin runs. The registry
+    reads this to know when to wait and how much budget is left.
+
+    Once the registry has given up on a hook it closes the clock. A hook left
+    running can then start no agent, so none works in the workspace while a
+    later stage does.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._idle = threading.Event()
+        self._idle.set()
+        self._running = 0
+        self._since = 0.0
+        self._spent = 0.0
+        self._closed = False
+
+    def enter(self) -> None:
+        """An agent starts. Raises once the hook's budget is used up."""
+        with self._lock:
+            if self._closed:
+                raise RuntimeError(
+                    "run_agent: the hook's budget is used up; no agent is started"
+                )
+            if self._running == 0:
+                self._since = time.monotonic()
+                self._idle.clear()
+            self._running += 1
+
+    def exit(self) -> None:
+        """An agent has returned or raised."""
+        with self._lock:
+            self._running -= 1
+            if self._running == 0:
+                self._spent += time.monotonic() - self._since
+                self._idle.set()
+
+    def spent(self) -> float:
+        """Seconds with at least one agent running, so far."""
+        with self._lock:
+            running = time.monotonic() - self._since if self._running else 0.0
+            return self._spent + running
+
+    def wait_until_idle(self) -> None:
+        """Block until no agent of the hook is running."""
+        self._idle.wait()
+
+    def close_if_idle(self) -> bool:
+        """Close the clock unless an agent is running. Returns whether it is
+        closed now."""
+        with self._lock:
+            if self._running:
+                return False
+            self._closed = True
+            return True
 
 
 def _final_text(messages: Any) -> str:
@@ -95,11 +165,9 @@ def run_agent_request(request: AgentRequest) -> Any:
     """Run the agent to its answer. Returns what the model gave for
     ``request.output``, or the text of its last message.
 
-    Raises what the agent raises once the harness's retries are used up, and
-    ``DeadlinePassed`` when ``request.deadline`` passes first.
+    Raises what the agent raises once the harness's retries are used up.
     """
     from harness.deepagents import retry
-    from harness.deepagents.middleware.deadline import DeadlineMiddleware
     from harness.deepagents.middleware.tool_exclusion import ToolExclusionMiddleware
     from harness.deepagents.model import (
         ModelStage,
@@ -121,18 +189,10 @@ def run_agent_request(request: AgentRequest) -> Any:
     model = build_model(model=request.model or choice.model, reasoning_effort=effort)
 
     middleware: list[Any] = []
-    deadline = None
-    if request.deadline is not None:
-        deadline = DeadlineMiddleware(deadline=request.deadline, what=what)
-        middleware.append(deadline)
     if not request.subagents:
         middleware.append(ToolExclusionMiddleware(excluded=frozenset({"task"})))
 
     def build_agent() -> DeepAgentSession[Any]:
-        if deadline is not None:
-            # Before a session exists, so an agent that is out of time claims
-            # no thread. Each retry comes here again, after its sleep.
-            deadline.check()
         return DeepAgentSession(
             events=request.events,
             model=model,
@@ -141,7 +201,9 @@ def run_agent_request(request: AgentRequest) -> Any:
             system_prompt=request.system_prompt,
             middleware=middleware or None,
             response_format=request.output,
-            durable=request.resume,
+            # Always saved: a retry after a model error then goes on from the
+            # last step, and does not start the agent's work again.
+            durable=True,
             shell_env=dict(request.shell_env) or None,
         )
 
@@ -155,8 +217,10 @@ def run_agent_request(request: AgentRequest) -> Any:
             build_agent,
             request.prompt,
             label=what,
-            # A saved conversation is one a restart interrupted: go on with
-            # it, and do not send the prompt on top of what it already did.
+            # With resume, a conversation found under this name is one a
+            # restart interrupted: go on with it, and do not send the prompt
+            # on top of what it already did. Without resume the name is new,
+            # so there is nothing to find and the prompt is sent.
             resume_prior_state=request.resume,
         )
     return result if request.output is not None else _final_text(result)

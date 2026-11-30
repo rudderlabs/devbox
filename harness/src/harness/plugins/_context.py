@@ -16,6 +16,7 @@ from harness.plugins._agents import (
     MODEL_STAGES,
     AgentOutput,
     AgentRequest,
+    HookAgentClock,
     agent_thread_id,
 )
 from harness.plugins._api import TaskInfo
@@ -144,9 +145,9 @@ class PluginContext:
     # What runs a ``run_agent`` call. None is the harness's own runner; a
     # test gives one that answers without a model.
     _agents: Callable[[AgentRequest], Any] | None = field(default=None, repr=False)
-    # When the hook's budget ends, as a ``time.monotonic()`` value. None for
+    # The hook call's record of the time it spends in ``run_agent``. None for
     # a context no hook call was made with.
-    _deadline: float | None = field(default=None, repr=False)
+    _agent_clock: HookAgentClock | None = field(default=None, repr=False)
 
     def run_agent[T: AgentOutput](
         self,
@@ -167,8 +168,9 @@ class PluginContext:
         The agent is the kind the harness's stages run: it reads and writes
         files and runs commands in the workspace, with the harness's model
         settings, retries and logs. It gets ``prompt`` as its task and
-        ``system_prompt`` as its instructions. It works until it answers, so
-        call this from a hook with the budget for it.
+        ``system_prompt`` as its instructions. It works until it answers, and
+        the harness waits for it: the time an agent takes does not count
+        against the hook's budget.
 
         ``name`` names the agent within the plugin: a plain file name, and a
         different one for each agent the plugin runs in one round.
@@ -181,18 +183,18 @@ class PluginContext:
         effort the agent runs with; ``model`` and ``reasoning_effort`` each
         replace one of the two.
 
-        ``resume`` saves the conversation as it goes. A call under the same
-        name after a restart then continues that conversation and does not
-        send ``prompt`` again. Without it, every call starts from nothing.
+        The conversation is saved as it goes, so a retry after a model error
+        continues it. With ``resume``, a call under the same name after a
+        restart also continues it, and does not send ``prompt`` again.
+        Without ``resume``, every call starts a conversation of its own.
 
         ``subagents=False`` takes away the agent's tool for handing work to
         agents of its own. ``shell_env`` is added to the environment of the
         commands the agent runs.
 
         Works only in a hook that runs for a task, so not in daemon_start.
-        Raises when the agent fails or its answer does not fit ``output``.
-        When the hook's budget ends, the agent stops at its next step and
-        the call raises.
+        Raises when the agent fails or its answer does not fit ``output``,
+        and when the hook's own budget was used up before the call.
         """
         if self.task is None:
             raise RuntimeError("run_agent: only in a hook that runs for a task")
@@ -228,17 +230,24 @@ class PluginContext:
             resume=bool(resume),
             subagents=bool(subagents),
             shell_env=env,
-            thread_id=agent_thread_id(self.name, name, self.task.inbox_id),
+            thread_id=agent_thread_id(
+                self.name, name, self.task.inbox_id, resume=bool(resume)
+            ),
             workspace=self.workspace,
-            deadline=self._deadline,
             events=self._events,
         )
-        if self._agents is not None:
-            answer = self._agents(request)
-        else:
-            from harness.plugins._agents import run_agent_request
+        if self._agent_clock is not None:
+            self._agent_clock.enter()
+        try:
+            if self._agents is not None:
+                answer = self._agents(request)
+            else:
+                from harness.plugins._agents import run_agent_request
 
-            answer = run_agent_request(request)
+                answer = run_agent_request(request)
+        finally:
+            if self._agent_clock is not None:
+                self._agent_clock.exit()
         if output is not None:
             return output.model_validate(answer)
         if not isinstance(answer, str):

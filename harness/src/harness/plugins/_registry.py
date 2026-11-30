@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from harness.env_flags import bool_from
 from harness.paths import HARNESS_DIR, RUNTIME_DIR, WORKSPACE
-from harness.plugins._agents import AgentRequest
+from harness.plugins._agents import AgentRequest, HookAgentClock
 from harness.plugins._api import (
     ENTRY_POINT_GROUP,
     HOOKS,
@@ -330,13 +330,17 @@ class PluginRegistry:
         Never raises. A hook that raises is logged. A hook still running after
         its budget is logged and left behind: it keeps running on its own
         thread while the daemon moves on, and whatever it returns is dropped.
-        An agent it runs with ``ctx.run_agent`` is the exception: that stops
-        at its next step, because it has a shell in the workspace the next
-        stage works in.
+
+        The budget is for the plugin's own code. While the hook waits for an
+        agent it started with ``ctx.run_agent``, the budget stands still and
+        this call waits too, as the daemon waits for a stage's own agents: an
+        agent has a shell in the workspace, so the next stage must not start
+        beside it. A hook that has been left behind can start no agent.
         """
         spec = HOOKS[hook_name]
         outcome: list[tuple[bool, Any]] = []
-        ctx = dataclasses.replace(ctx, _deadline=time.monotonic() + spec.budget_seconds)
+        clock = HookAgentClock()
+        ctx = dataclasses.replace(ctx, _agent_clock=clock)
         thread = threading.Thread(
             # In a copy of the caller's context, so a trace span the hook
             # opens belongs to the stage that called it.
@@ -345,8 +349,17 @@ class PluginRegistry:
             name=f"plugin-{plugin.name}-{hook_name}",
             daemon=True,
         )
+        started = time.monotonic()
         thread.start()
-        thread.join(spec.budget_seconds)
+        while thread.is_alive():
+            # The hook's own time so far: all of it, less its agents' share.
+            own = time.monotonic() - started - clock.spent()
+            if own < spec.budget_seconds:
+                thread.join(spec.budget_seconds - own)
+            elif clock.close_if_idle():
+                break
+            else:
+                clock.wait_until_idle()
         if thread.is_alive():
             _log.warning(
                 "plugin %s: %s is still running after %ss; continuing",
