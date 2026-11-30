@@ -41,14 +41,14 @@ RUN apt-get update \
 RUN python -m pip uninstall -y pip \
     && python -c "import ensurepip"
 
-# GitHub CLI v2.103.0 (pinned, checksum-verified).
+# GitHub CLI v2.106.0 (pinned, checksum-verified).
 RUN ARCH="$(dpkg --print-architecture)" \
     && case "${ARCH}" in \
-        amd64) GH_SHA="fdd768eb70f6409f80fcfa9f3a1c0adf0fc98d827ab3ce0bed2ac22762c5d786" ;; \
-        arm64) GH_SHA="7f322df34e624d14f5ec0c4acb121fd6dfa14392fdbbd1066aa8e0a05ac3721e" ;; \
+        amd64) GH_SHA="a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033" ;; \
+        arm64) GH_SHA="5e8a0c51e1a8345f36bd0b8bb88604b6a5388df16f3ab3e3b9b6d794fa223a67" ;; \
         *) echo "Unsupported architecture: ${ARCH}" >&2; exit 1 ;; \
     esac \
-    && GH_VERSION="2.103.0" \
+    && GH_VERSION="2.106.0" \
     && GH_TGZ="gh_${GH_VERSION}_linux_${ARCH}.tar.gz" \
     && curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/${GH_TGZ}" \
         -o "/tmp/${GH_TGZ}" \
