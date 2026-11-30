@@ -29,6 +29,10 @@ describe("chart validation", () => {
       "gitlab.baseUrl is set: secrets.gitlab.existingSecret is required",
     ],
     [
+      ["sandbox.privileged=true"],
+      "sandbox.privileged needs sandbox.runtimeClassName: a VM-grade or Sysbox runtime class",
+    ],
+    [
       ["gitlab.git.name=devbox"],
       "gitlab.git: name and email go together (the commit identity for GitLab repos)",
     ],

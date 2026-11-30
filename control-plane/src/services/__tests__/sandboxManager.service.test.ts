@@ -136,6 +136,7 @@ mock.module("@alibaba-group/opensandbox", () => ({
 
 const { SandboxManager, K8S_EGRESS_ENV } = await import("../sandboxManager.service");
 const { pickForwardedEnv } = await import("../../forwardedEnv");
+const { sandboxExtraEnvNameError } = await import("../../sandboxConfig");
 
 const baseOpts = {
   domain: "localhost:7000",
@@ -393,6 +394,65 @@ describe("SandboxManager", () => {
         CURL_CA_BUNDLE: "/etc/ssl/certs/ca-certificates.crt",
       });
       expect(envOf()).toEqual({ WORKSPACE: "/workspace", ...K8S_EGRESS_ENV });
+    });
+
+    it("adds the deployment's extra env to every sandbox", async () => {
+      await new SandboxManager({
+        ...baseOpts,
+        extraEnv: { HARNESS_PLUGIN_ACME_CHECKS_MODE: "fast", STACK_URL: "http://127.0.0.1:9" },
+      }).createSandboxWithPvc(taskParams);
+      expect(envOf()).toEqual({
+        WORKSPACE: "/workspace",
+        ...K8S_EGRESS_ENV,
+        HARNESS_PLUGIN_ACME_CHECKS_MODE: "fast",
+        STACK_URL: "http://127.0.0.1:9",
+      });
+    });
+
+    it("never lets extra env replace what the control plane sets", async () => {
+      // parseSandboxExtraEnv refuses these names at startup; this is the
+      // second guard, for a caller that did not go through it.
+      await new SandboxManager({
+        ...baseOpts,
+        forwardedEnv: { HARNESS_MODEL: "the-model" },
+        trustedOrgs: "acme",
+        gitIdentity: { name: "devbox", email: "devbox@example.com" },
+        extraEnv: {
+          WORKSPACE: "/elsewhere",
+          HARNESS_MODEL: "another-model",
+          HARNESS_TRUSTED_ORGS: "evil",
+          IRON_PROXY_EGRESS: "false",
+          GIT_AUTHOR_NAME: "mallory",
+          HARNESS_EXP_FOO: "false",
+        },
+      }).createSandboxWithPvc({ ...taskParams, experimentalFlags: ["FOO"] });
+      const env = envOf();
+      expect(env.WORKSPACE).toBe("/workspace");
+      expect(env.HARNESS_MODEL).toBe("the-model");
+      expect(env.HARNESS_TRUSTED_ORGS).toBe("acme");
+      expect(env.IRON_PROXY_EGRESS).toBe("true");
+      expect(env.GIT_AUTHOR_NAME).toBe("devbox");
+      expect(env.HARNESS_EXP_FOO).toBe("true");
+    });
+
+    it("sets no name of its own that extra env could also set", async () => {
+      // Every name the control plane puts on a sandbox must be one
+      // SANDBOX_EXTRA_ENV refuses, so the two can never disagree.
+      await new SandboxManager({
+        ...baseOpts,
+        forwardedEnv: { HARNESS_MODEL: "the-model", HARNESS_PLANNING_MODEL: "p" },
+        trustedOrgs: "acme",
+        trustedUsers: "frodo",
+        gitlabBaseUrl: "https://gitlab.example.com",
+        gitlabTrustedGroups: "g",
+        gitlabTrustedUsers: "u",
+        gitIdentity: { name: "devbox", email: "devbox@example.com" },
+        gitlabGitIdentity: { name: "devbox", email: "devbox@gitlab.example.com" },
+      }).createSandboxWithPvc(taskParams);
+      const free = Object.keys(envOf()).filter(
+        (name) => sandboxExtraEnvNameError(name) === undefined,
+      );
+      expect(free).toEqual([]);
     });
 
     it("adds nothing on docker, where the local image bakes it in", async () => {

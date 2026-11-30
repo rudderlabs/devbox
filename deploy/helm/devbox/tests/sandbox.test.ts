@@ -53,6 +53,29 @@ describe("sandbox template", () => {
     ]);
   });
 
+  it("runs the sandbox container privileged only when asked", async () => {
+    const container = (r: Record<string, Doc>) => template(r).spec.template.spec.containers[0];
+    expect(container(await renderWith(["base.yaml"])).securityContext).toBeUndefined();
+    expect(container(await renderWith(["base.yaml", "sandbox-options.yaml"])).securityContext).toEqual({
+      privileged: true,
+    });
+  });
+
+  it("gives the control plane the sandboxes' extra env as one JSON object", async () => {
+    const env = (r: Record<string, Doc>) =>
+      (r["Deployment/devbox/devbox-control-plane"] as Doc).spec.template.spec.containers[0].env as Array<{
+        name: string;
+        value?: string;
+      }>;
+    const named = (r: Record<string, Doc>) => env(r).filter((e) => e.name === "SANDBOX_EXTRA_ENV");
+    expect(named(await renderWith(["base.yaml"]))).toEqual([]);
+    const [entry] = named(await renderWith(["base.yaml", "sandbox-options.yaml"]));
+    expect(JSON.parse(entry?.value ?? "")).toEqual({
+      HARNESS_PLUGIN_ACME_CHECKS_MODE: "fast",
+      STACK_URL: "http://127.0.0.1:9",
+    });
+  });
+
   it("passes control-plane pull secrets to every control-plane image workload", async () => {
     const expected = [{ name: "control-plane-registry" }];
     const r = await renderWith(["base.yaml", "sandbox-options.yaml", "github-app.yaml"]);

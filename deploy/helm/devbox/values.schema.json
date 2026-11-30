@@ -175,6 +175,15 @@
         },
         "extraVolumeMounts": {
           "type": "array"
+        },
+        "extraEnv": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "privileged": {
+          "type": "boolean"
         }
       }
     },

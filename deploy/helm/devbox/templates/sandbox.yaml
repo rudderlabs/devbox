@@ -44,6 +44,9 @@ data:
             {{- end }}
           containers:
             - name: sandbox
+              {{- if .Values.sandbox.privileged }}
+              securityContext: { privileged: true }
+              {{- end }}
               volumeMounts:
                 - { name: iron-proxy-ca, mountPath: /run/iron-proxy, readOnly: true }
                 {{- with .Values.sandbox.extraVolumeMounts }}

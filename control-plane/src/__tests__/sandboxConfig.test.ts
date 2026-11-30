@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import {
   parseGitlabBaseUrl,
+  parseSandboxExtraEnv,
   parseSandboxGitIdentity,
   parseSandboxGitlabGitIdentity,
   parseSandboxRuntimeConfig,
@@ -112,5 +113,88 @@ describe("parseSandboxGitlabGitIdentity", () => {
     expect(() => parseSandboxGitlabGitIdentity({ SANDBOX_GITLAB_GIT_NAME: "devbox" })).toThrow(
       "SANDBOX_GITLAB_GIT_NAME and SANDBOX_GITLAB_GIT_EMAIL must be set together",
     );
+  });
+});
+
+describe("parseSandboxExtraEnv", () => {
+  const parse = (value: unknown) =>
+    parseSandboxExtraEnv({
+      SANDBOX_EXTRA_ENV: typeof value === "string" ? value : JSON.stringify(value),
+    });
+
+  it("is empty when unset or blank", () => {
+    expect(parseSandboxExtraEnv({})).toEqual({});
+    expect(parseSandboxExtraEnv({ SANDBOX_EXTRA_ENV: "  " })).toEqual({});
+    expect(parse({})).toEqual({});
+  });
+
+  it("returns the names and values as written", () => {
+    expect(
+      parse({
+        HARNESS_PLUGIN_ACME_CHECKS_MODE: "fast",
+        STACK_URL: "http://127.0.0.1:9",
+        EMPTY: "",
+      }),
+    ).toEqual({
+      HARNESS_PLUGIN_ACME_CHECKS_MODE: "fast",
+      STACK_URL: "http://127.0.0.1:9",
+      EMPTY: "",
+    });
+  });
+
+  it("lets a deployment turn an experimental flag on for every sandbox", () => {
+    expect(parse({ HARNESS_EXP_SOMETHING_NEW: "true" })).toEqual({
+      HARNESS_EXP_SOMETHING_NEW: "true",
+    });
+  });
+
+  it("rejects anything but a JSON object of strings", () => {
+    const shape = "SANDBOX_EXTRA_ENV must be a JSON object of string values";
+    expect(() => parse("{not json")).toThrow(new Error(`${shape} (it is not valid JSON)`));
+    for (const value of ['["A=b"]', '"A=b"', "null", "3"]) {
+      expect(() => parse(value)).toThrow(new Error(shape));
+    }
+    for (const value of [8080, true, null, ["x"], { nested: "x" }]) {
+      expect(() => parse({ PORT: value })).toThrow(
+        new Error("SANDBOX_EXTRA_ENV: the value of PORT must be a string"),
+      );
+    }
+  });
+
+  it("rejects a name that is not an environment variable name", () => {
+    for (const name of ["", "1ST", "WITH-DASH", "WITH SPACE", "A=B"]) {
+      expect(() => parse({ [name]: "x" })).toThrow(
+        new Error(`SANDBOX_EXTRA_ENV: "${name}" is not a valid environment variable name`),
+      );
+    }
+  });
+
+  it("rejects a harness setting the control plane forwards", () => {
+    for (const name of ["HARNESS_MODEL", "HARNESS_LLM_API_KEY", "HARNESS_PLANNING_MODEL"]) {
+      expect(() => parse({ [name]: "x" })).toThrow(
+        new Error(
+          `SANDBOX_EXTRA_ENV: ${name} is a harness setting the control plane forwards; set it on the control plane instead`,
+        ),
+      );
+    }
+  });
+
+  it("rejects a name the control plane sets or relies on", () => {
+    for (const name of [
+      "WORKSPACE",
+      "HARNESS_TRUSTED_ORGS",
+      "HARNESS_GITLAB_TRUSTED_USERS",
+      "GITLAB_BASE_URL",
+      "IRON_PROXY_EGRESS",
+      "SSL_CERT_FILE",
+      "GIT_AUTHOR_EMAIL",
+      "DEVBOX_DIR",
+    ]) {
+      expect(() => parse({ [name]: "x" })).toThrow(
+        new Error(
+          `SANDBOX_EXTRA_ENV: ${name} is set by the control plane and cannot be overridden`,
+        ),
+      );
+    }
   });
 });

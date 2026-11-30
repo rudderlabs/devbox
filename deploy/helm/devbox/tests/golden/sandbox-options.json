@@ -422,7 +422,7 @@
       }
     },
     "data": {
-      "batchsandbox-template.yaml": "metadata: {}\nspec:\n  replicas: 1\n  template:\n    metadata:\n      labels:\n        app.kubernetes.io/part-of: devbox\n        app.kubernetes.io/component: sandbox\n    spec:\n      restartPolicy: Never\n      enableServiceLinks: false\n      automountServiceAccountToken: false\n      dnsPolicy: None\n      dnsConfig:\n        nameservers: [\"10.96.0.20\"]\n      runtimeClassName: kata\n      tolerations:\n        - effect: NoSchedule\n          key: sandbox\n          operator: Exists\n      nodeSelector:\n        pool: sandboxes\n      imagePullSecrets:\n        - name: registry\n      volumes:\n        - name: iron-proxy-ca\n          configMap: { name: iron-proxy-ca-cert }\n        - emptyDir: {}\n          name: cache\n      containers:\n        - name: sandbox\n          volumeMounts:\n            - { name: iron-proxy-ca, mountPath: /run/iron-proxy, readOnly: true }\n            - mountPath: /cache\n              name: cache\n"
+      "batchsandbox-template.yaml": "metadata: {}\nspec:\n  replicas: 1\n  template:\n    metadata:\n      labels:\n        app.kubernetes.io/part-of: devbox\n        app.kubernetes.io/component: sandbox\n    spec:\n      restartPolicy: Never\n      enableServiceLinks: false\n      automountServiceAccountToken: false\n      dnsPolicy: None\n      dnsConfig:\n        nameservers: [\"10.96.0.20\"]\n      runtimeClassName: kata\n      tolerations:\n        - effect: NoSchedule\n          key: sandbox\n          operator: Exists\n      nodeSelector:\n        pool: sandboxes\n      imagePullSecrets:\n        - name: registry\n      volumes:\n        - name: iron-proxy-ca\n          configMap: { name: iron-proxy-ca-cert }\n        - emptyDir: {}\n          name: cache\n      containers:\n        - name: sandbox\n          securityContext: { privileged: true }\n          volumeMounts:\n            - { name: iron-proxy-ca, mountPath: /run/iron-proxy, readOnly: true }\n            - mountPath: /cache\n              name: cache\n"
     }
   },
   "ConfigMap/devbox/opensandbox-server-config": {
@@ -676,6 +676,10 @@
                 {
                   "name": "SANDBOX_RESOURCE_MEMORY",
                   "value": "8Gi"
+                },
+                {
+                  "name": "SANDBOX_EXTRA_ENV",
+                  "value": "{\"HARNESS_PLUGIN_ACME_CHECKS_MODE\":\"fast\",\"STACK_URL\":\"http://127.0.0.1:9\"}"
                 },
                 {
                   "name": "MAX_CONCURRENT_SANDBOXES",
