@@ -1054,9 +1054,15 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
                 # sections to the pull request bodies, for example the result
                 # of a check that has to describe the reviewed code. Their
                 # results are saved, so a restart does not call them again.
-                impl_data = _with_commit_plugins(
-                    inbox_id, plan_data, impl_data, plugins
-                )
+                # Not when no repository has a change left to commit: there is
+                # nothing to check, and after a restart that follows the
+                # commit, no pull request body left to add to.
+                if plugins is not None and _repo_names_with_implementation_changes(
+                    plan_data
+                ):
+                    impl_data = _with_commit_plugins(
+                        inbox_id, plan_data, impl_data, plugins
+                    )
 
                 # Commit + PR — reconciliation makes re-entry idempotent; pr_opened
                 # is emitted only for repos not already recorded.

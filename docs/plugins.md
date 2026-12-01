@@ -66,7 +66,7 @@ plugin as a complete package.
 | `after_planning` | `ctx`, `plan` | 5 minutes | Once per assignment, after the plan is written. |
 | `before_implementation` | `ctx`, `plan` | 30 seconds | Each time the daemon is about to run or resume an assignment's implementation. A restart in the middle of implementation runs it again. It does not run once the implementation is complete. |
 | `after_implementation` | `ctx`, `plan`, `implementation` | 30 minutes | Once per assignment, after every repository's implementation is complete. Before the review, except after a failed first try ([Restarts](#restarts)). |
-| `before_commit` | `ctx`, `plan`, `implementation` | 30 minutes | Once per assignment, after the review and distillation, just before the change is committed ([below](#check-the-change-that-is-committed)), except after a failed first try ([Restarts](#restarts)). |
+| `before_commit` | `ctx`, `plan`, `implementation` | 30 minutes | Once per assignment, after the review and distillation, just before the change is committed ([below](#check-the-change-that-is-committed)), except after a failed first try ([Restarts](#restarts)). It does not run when no repository has a change to commit. |
 | `followup_start` | `ctx`, `kind` | 30 seconds | Each time the daemon is about to run or resume a follow-up round, before its agent runs. `kind` is the round's inbox kind: `comment`, `review` or `ci_result`. It does not run for a round whose agent has already finished. |
 | `prompt_fragments` | `ctx`, `stage` | 10 seconds | Each time the daemon is about to start the agents of a stage. Returns text for their system prompt ([below](#add-text-to-an-agents-system-prompt)). |
 
@@ -189,6 +189,12 @@ def recheck(self, ctx, plan, implementation):
 - Do not leave files in a repository's checkout. The commit takes everything
   in the working tree, and that includes what a hook still running past its
   budget writes while the commit is made.
+- The same holds for anything the hook starts, an agent included. The review
+  is over, so a change it makes to the code is committed without one. Have it
+  check and not edit, and compare the working tree before and after if you
+  need to be sure.
+- It does not run when no repository has a change to commit, the knowledge
+  files that distillation writes aside. There is nothing to check then.
 - It may not return data. No later hook is given the implementation, so
   nothing would read it. Keep what you need under `ctx.state_dir`.
 - It cannot stop the commit. A hook that raises or runs out of budget is
@@ -276,9 +282,10 @@ return a result:
   harness reuses an open pull request without changing its body.
 - The same holds for `before_commit`. When it raised or ran out of budget,
   the change was committed without its sections. If the daemon then restarts
-  before the assignment is finished, the hook is called again. By then some
-  or all of the repositories may already be committed, and a section it
-  returns reaches only the pull requests that are not open yet.
+  before the assignment is finished, the hook is called again, as long as a
+  repository still has a change to commit. By then some of the repositories
+  may already be committed, and a section it returns reaches only the pull
+  requests that are not open yet.
 - Sections are appended in the order their hooks succeed. That is
   `after_implementation` first, unless it failed on the first try and
   succeeded only after a restart that `before_commit` had already passed.

@@ -79,8 +79,9 @@ HOOKS: dict[str, HookSpec] = {
         summary=(
             "Once per assignment, after the review and distillation, just "
             "before the change is committed, unless a first try failed and "
-            "the daemon restarted later. May return sections for the pull "
-            "request bodies, and no data."
+            "the daemon restarted later. Not when no repository has a change "
+            "to commit. May return sections for the pull request bodies, and "
+            "no data."
         ),
         saves_result=True,
         pr_sections=True,

@@ -820,6 +820,16 @@ class TestAssignmentWiring(StageTestCase):
             body, "Body of the change.\n\n## Checked again\n\nStill works.\n"
         )
 
+    def test_before_commit_is_skipped_when_no_repository_has_a_change(self) -> None:
+        # Nothing to check: the review took the change back, or a restart
+        # came after everything was committed.
+        Recorder.commit_result = _section()
+        commit = self._process(impl_reusable=True, changed=[])
+        self.assertEqual([name for name, _ in Recorder.calls], ["commit"])
+        self.assertEqual(
+            commit.call_args.args[2]["repos"][0]["pr_body"], "Body of the change.\n"
+        )
+
     def test_before_commit_runs_when_the_commit_is_skipped(self) -> None:
         with patch.dict("os.environ", {"HARNESS_SKIP_COMMIT": "true"}):
             self._process(impl_reusable=True, real_commit=True)
@@ -832,17 +842,20 @@ class TestAssignmentWiring(StageTestCase):
         *,
         later_stages_done: bool = False,
         real_commit: bool = False,
+        changed: list[str] | None = None,
     ):
         """Run one assignment with the stages replaced. Returns the commit
         stage's mock, or None with ``real_commit``.
 
         ``later_stages_done`` leaves a review and a distillation result of
         this assignment on disk, as a pass that got past both would.
+        ``changed`` names the repositories with a change to commit: all of
+        them unless given.
         """
+        changed_names = ["repo-a"] if changed is None else changed
 
-        def distillation(_plan_data) -> list[str]:
+        def distillation(*_args, **_kwargs) -> None:
             Recorder.calls.append(("distillation", None))
-            return []
 
         def commit_stage(_task_key, _inbox_id, _impl_data):
             Recorder.calls.append(("commit", None))
@@ -884,7 +897,9 @@ class TestAssignmentWiring(StageTestCase):
                         assignment_module, "run_commit_stage", side_effect=commit_stage
                     )
                 )
-            stack.enter_context(self._stages_replaced(plan, reviewed, distillation))
+            stack.enter_context(
+                self._stages_replaced(plan, reviewed, distillation, changed_names)
+            )
             process_one_inbox_file(file, state)
         for stage in (self._planning, self._implementation):
             plugins = stage.call_args.kwargs["plugins"]
@@ -894,7 +909,7 @@ class TestAssignmentWiring(StageTestCase):
         return commit
 
     @contextlib.contextmanager
-    def _stages_replaced(self, plan, reviewed, distillation):
+    def _stages_replaced(self, plan, reviewed, distillation, changed_names):
         with (
             patch.object(assignment_module, "setup_workspace"),
             patch.object(
@@ -911,7 +926,10 @@ class TestAssignmentWiring(StageTestCase):
             patch.object(
                 assignment_module,
                 "_repo_names_with_implementation_changes",
-                side_effect=distillation,
+                return_value=changed_names,
+            ),
+            patch.object(
+                assignment_module, "run_distillation_stage", side_effect=distillation
             ),
             patch("harness.implementation.implementation_started", return_value=False),
         ):
