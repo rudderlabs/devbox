@@ -48,9 +48,12 @@ describe("snapshot builder install hook", () => {
 
   // The builder names snapshots with the prefix and the control plane restores
   // only names that start with it, so the two must never differ.
+  // `--set key=null` removes the key, which is what `helm upgrade
+  // --reuse-values` leaves an install from before this value with.
   it.each([
     [[], "repos-"],
     [["snapshotBuilder.namePrefix=team-a-repos-"], "team-a-repos-"],
+    [["snapshotBuilder.namePrefix=null"], "repos-"],
   ] as [string[], string][])("gives the builder and the control plane one snapshot name prefix (%p)", async (set, prefix) => {
     const docs = await renderWith(["base.yaml"], set);
     const prefixOf = (podSpec: { containers: { env: { name: string; value?: string }[] }[] } | undefined) =>

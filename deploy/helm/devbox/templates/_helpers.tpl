@@ -11,6 +11,14 @@ app.kubernetes.io/part-of: devbox
 app.kubernetes.io/component: {{ . }}
 {{- end }}
 
+{{/* The start of every repo snapshot's name, for the builder that names them
+and the control plane that restores from them. `helm upgrade --reuse-values`
+keeps the old release's values, which have no namePrefix, so a missing value
+is the default and not an empty prefix. */}}
+{{- define "devbox.snapshotNamePrefix" -}}
+{{- (.Values.snapshotBuilder | default dict).namePrefix | default "repos-" -}}
+{{- end }}
+
 {{/* Sandboxes, task PVCs and repo snapshots live here. */}}
 {{- define "devbox.sandboxNamespace" -}}devbox-sandboxes{{- end }}
 
@@ -128,7 +136,7 @@ spec:
         - { name: SCRATCH_PVC, value: devbox-repos-scratch }
         - { name: SNAPSHOT_CLASS, value: {{ .Values.storage.volumeSnapshotClass | quote }} }
         - { name: KEEP, value: {{ .Values.snapshotBuilder.keep | quote }} }
-        - { name: SNAPSHOT_NAME_PREFIX, value: {{ .Values.snapshotBuilder.namePrefix | quote }} }
+        - { name: SNAPSHOT_NAME_PREFIX, value: {{ include "devbox.snapshotNamePrefix" . | quote }} }
       securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
       volumeMounts:
         - { name: repos, mountPath: /repos }
