@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, mock } from "bun:test";
 import type { PvcPod } from "../../clients/k8s";
-import { PvcNotFoundError, SandboxCreateError, SandboxFilesTimeoutError } from "../../errors";
+import {
+  PvcNotFoundError,
+  SandboxCreateError,
+  SandboxFilesTimeoutError,
+  SandboxLabelsMissingError,
+} from "../../errors";
 import type { HarnessEvent } from "../../types/harnessEvent";
 
 // k8s client — track calls so we can assert tear-down behavior.
@@ -16,7 +21,12 @@ const isK8sNotFoundError = (err: unknown): boolean =>
   (err as { code?: number }).code === 404;
 
 const pvcExists = mock(() => Promise.resolve(true));
-type PvcPodStub = { sandboxId: string | null; phase?: string; deleting?: boolean };
+type PvcPodStub = {
+  sandboxId: string | null;
+  phase?: string;
+  deleting?: boolean;
+  labels?: Record<string, string>;
+};
 const listPodsUsingPvc = mock((_opts: { namespace: string; pvcName: string }) =>
   Promise.resolve([] as PvcPodStub[]),
 );
@@ -297,8 +307,16 @@ describe("SandboxManager", () => {
         "app.kubernetes.io/part-of": "devbox",
         "app.kubernetes.io/component": "sandbox",
       };
+      const labelled = [{ sandboxId: "sbx-1", phase: "Pending", labels: sandboxLabels }];
       const mgr = new SandboxManager({ ...baseOpts, sandboxLabels });
+      // The new sandbox's pod, for the label check.
+      listPodsUsingPvc.mockImplementation(() => Promise.resolve(labelled));
       await mgr.createSandboxWithPvc(taskParams);
+      // On the task's volume: nothing to adopt, then the new sandbox's pod.
+      listPodsUsingPvc.mockReset();
+      listPodsUsingPvc
+        .mockImplementationOnce(() => Promise.resolve([]))
+        .mockImplementation(() => Promise.resolve(labelled));
       await mgr.createSandboxFromExistingPvc({
         taskId: "task-1",
         externalId: "issue-1",
@@ -310,9 +328,243 @@ describe("SandboxManager", () => {
     });
 
     it("keeps its own tags over a label of the same name", async () => {
-      const mgr = new SandboxManager({ ...baseOpts, sandboxLabels: { source: "elsewhere" } });
+      // The Docker runtime: the labels are sent, and there is no pod to check.
+      const mgr = new SandboxManager({
+        ...baseOpts,
+        sandboxRuntime: "docker" as const,
+        sandboxLabels: { source: "elsewhere" },
+      });
       await mgr.createSandboxWithPvc(taskParams);
       expect(metadataOf().source).toBe("linear");
+    });
+  });
+
+  describe("sandbox pod label check", () => {
+    const sandboxLabels = {
+      "app.kubernetes.io/part-of": "devbox",
+      "app.kubernetes.io/component": "sandbox",
+    };
+    // Short waits: a pod that never shows up costs 30 ms here, not 30 s.
+    const opts = {
+      ...baseOpts,
+      sandboxLabels,
+      labelCheckTimeoutMs: 30,
+      labelCheckIntervalMs: 5,
+    };
+    const recreate = {
+      taskId: "task-1",
+      externalId: "issue-1",
+      source: "linear",
+      pvcName: "pvc-1",
+    };
+    const pod = (labels: Record<string, string>, more: Partial<PvcPodStub> = {}): PvcPodStub => ({
+      sandboxId: "sbx-1",
+      phase: "Pending",
+      labels,
+      ...more,
+    });
+    // The sandbox Sandbox.create returns, with a kill the test can see.
+    const kill = mock(() => Promise.resolve());
+    const createKillable = () =>
+      sandboxCreate.mockImplementation(() =>
+        Promise.resolve({
+          id: "sbx-1",
+          close: () => Promise.resolve(),
+          kill,
+          commands: { run: commandRun },
+          files: {
+            readBytes,
+            readFile: () => Promise.resolve(""),
+            writeFiles: () => Promise.resolve(),
+          },
+        }),
+      );
+    beforeEach(() => {
+      kill.mockReset();
+      kill.mockImplementation(() => Promise.resolve());
+      createKillable();
+    });
+    const missingBoth =
+      "its pod does not carry the label(s) app.kubernetes.io/part-of=devbox, app.kubernetes.io/component=sandbox";
+
+    it("looks nothing up when no labels are configured", async () => {
+      const mgr = new SandboxManager(baseOpts);
+      await mgr.createSandboxWithPvc(taskParams);
+      expect(listPodsUsingPvc).not.toHaveBeenCalled();
+      expect(kill).not.toHaveBeenCalled();
+    });
+
+    it("looks nothing up on the Docker runtime", async () => {
+      const mgr = new SandboxManager({ ...opts, sandboxRuntime: "docker" as const });
+      await mgr.createSandboxWithPvc(taskParams);
+      expect(listPodsUsingPvc).not.toHaveBeenCalled();
+      expect(kill).not.toHaveBeenCalled();
+    });
+
+    it("passes a new sandbox whose pod carries every label, found by its volume", async () => {
+      listPodsUsingPvc.mockImplementation(() =>
+        Promise.resolve([pod({ ...sandboxLabels, "example.com/other": "x" })]),
+      );
+      const result = await new SandboxManager(opts).createSandboxWithPvc(taskParams);
+      expect(result.sandboxId).toBe("sbx-1");
+      expect(listPodsUsingPvc).toHaveBeenCalledTimes(1);
+      expect(listPodsUsingPvc).toHaveBeenCalledWith({
+        namespace: "opensandbox",
+        pvcName: result.pvcName,
+      });
+      expect(kill).not.toHaveBeenCalled();
+      expect(deletePvc).not.toHaveBeenCalled();
+    });
+
+    it("waits for the pod to be listed", async () => {
+      listPodsUsingPvc
+        .mockImplementationOnce(() => Promise.resolve([]))
+        // Another sandbox's pod, and this one's while it is being deleted.
+        .mockImplementationOnce(() =>
+          Promise.resolve([
+            pod(sandboxLabels, { sandboxId: "other" }),
+            pod(sandboxLabels, { deleting: true }),
+          ]),
+        )
+        .mockImplementation(() => Promise.resolve([pod(sandboxLabels)]));
+      await new SandboxManager(opts).createSandboxWithPvc(taskParams);
+      expect(listPodsUsingPvc).toHaveBeenCalledTimes(3);
+      expect(kill).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["no labels at all", {}, missingBoth],
+      [
+        "one label missing",
+        { "app.kubernetes.io/part-of": "devbox" },
+        "its pod does not carry the label(s) app.kubernetes.io/component=sandbox.",
+      ],
+      [
+        "a label with another value",
+        { ...sandboxLabels, "app.kubernetes.io/part-of": "something-else" },
+        "its pod does not carry the label(s) app.kubernetes.io/part-of=devbox.",
+      ],
+    ])(
+      "kills a new sandbox with %s, deletes its volume and does not ask for a retry",
+      async (_name, labels, message) => {
+        listPodsUsingPvc.mockImplementation(() => Promise.resolve([pod(labels)]));
+        const mgr = new SandboxManager(opts);
+
+        const err = await mgr.createSandboxWithPvc(taskParams).catch((e) => e);
+
+        expect(err).toBeInstanceOf(SandboxLabelsMissingError);
+        expect(err.message).toContain(message);
+        expect(err.message).toContain(
+          "The OpenSandbox server did not put the sandbox's metadata on its pod as labels",
+        );
+        expect(kill).toHaveBeenCalledTimes(1);
+        // The volume minted for this sandbox goes too.
+        expect(deletePvc).toHaveBeenCalledTimes(1);
+        // Found at the first listing: no waiting when the answer is there.
+        expect(listPodsUsingPvc).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it("fails closed when the pod is never listed: kills, and asks for a retry", async () => {
+      listPodsUsingPvc.mockImplementation(() => Promise.resolve([]));
+      const mgr = new SandboxManager(opts);
+
+      const err = await mgr.createSandboxWithPvc(taskParams).catch((e) => e);
+
+      expect(err).toBeInstanceOf(SandboxCreateError);
+      expect(err.message).toContain("no pod of sandbox sbx-1 was listed on volume");
+      expect(err.message).toContain("so its labels could not be checked");
+      expect((listPodsUsingPvc.mock.calls as unknown[]).length).toBeGreaterThan(1);
+      expect(kill).toHaveBeenCalledTimes(1);
+      expect(deletePvc).toHaveBeenCalledTimes(1);
+    });
+
+    it("fails closed when the pods cannot be listed: kills, and asks for a retry", async () => {
+      listPodsUsingPvc.mockImplementation(() => Promise.reject(new Error("pods is forbidden")));
+      const mgr = new SandboxManager(opts);
+
+      const err = await mgr.createSandboxWithPvc(taskParams).catch((e) => e);
+
+      expect(err).toBeInstanceOf(SandboxCreateError);
+      expect(err.message).toContain("pods is forbidden");
+      expect(kill).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the label error when the kill fails too", async () => {
+      listPodsUsingPvc.mockImplementation(() => Promise.resolve([pod({})]));
+      kill.mockImplementation(() => Promise.reject(new Error("server unreachable")));
+      const mgr = new SandboxManager(opts);
+
+      const err = await mgr.createSandboxWithPvc(taskParams).catch((e) => e);
+
+      expect(err).toBeInstanceOf(SandboxLabelsMissingError);
+      expect(err.message).toContain(missingBoth);
+      expect(kill).toHaveBeenCalledTimes(1);
+    });
+
+    it("checks a sandbox recreated on the task's volume, and keeps the volume when it fails", async () => {
+      // Nothing to adopt, then the new sandbox's pod without the labels.
+      listPodsUsingPvc
+        .mockImplementationOnce(() => Promise.resolve([]))
+        .mockImplementation(() => Promise.resolve([pod({})]));
+      const mgr = new SandboxManager(opts);
+
+      const err = await mgr.createSandboxFromExistingPvc(recreate).catch((e) => e);
+
+      expect(err).toBeInstanceOf(SandboxLabelsMissingError);
+      expect(sandboxCreate).toHaveBeenCalledTimes(1);
+      expect(kill).toHaveBeenCalledTimes(1);
+      // The task's work is on that volume.
+      expect(deletePvc).not.toHaveBeenCalled();
+    });
+
+    it("passes a recreated sandbox whose pod carries the labels", async () => {
+      listPodsUsingPvc
+        .mockImplementationOnce(() => Promise.resolve([]))
+        .mockImplementation(() => Promise.resolve([pod(sandboxLabels)]));
+      const id = await new SandboxManager(opts).createSandboxFromExistingPvc(recreate);
+      expect(id).toBe("sbx-1");
+      expect(kill).not.toHaveBeenCalled();
+    });
+
+    it("adopts a sandbox on the volume only when its pod carries the labels", async () => {
+      listPodsUsingPvc.mockImplementation(() =>
+        Promise.resolve([pod(sandboxLabels, { sandboxId: "leftover", phase: "Running" })]),
+      );
+      const id = await new SandboxManager(opts).createSandboxFromExistingPvc(recreate);
+      expect(id).toBe("leftover");
+      expect(sandboxCreate).not.toHaveBeenCalled();
+      expect(sdkManagerInstance.killSandbox).not.toHaveBeenCalled();
+      // The listing that found it carried its labels: no second one.
+      expect(listPodsUsingPvc).toHaveBeenCalledTimes(1);
+    });
+
+    it("kills a sandbox it would have adopted when its pod lacks the labels, and creates no other", async () => {
+      listPodsUsingPvc.mockImplementation(() =>
+        Promise.resolve([pod({}, { sandboxId: "leftover", phase: "Running" })]),
+      );
+      const mgr = new SandboxManager(opts);
+
+      const err = await mgr.createSandboxFromExistingPvc(recreate).catch((e) => e);
+
+      expect(err).toBeInstanceOf(SandboxLabelsMissingError);
+      expect(err.message).toContain("sandbox leftover of task task-1 was stopped");
+      expect(sdkManagerInstance.killSandbox).toHaveBeenCalledWith("leftover");
+      expect(sandboxCreate).not.toHaveBeenCalled();
+      expect(deletePvc).not.toHaveBeenCalled();
+    });
+
+    it("keeps the label error when killing the adopted sandbox fails", async () => {
+      listPodsUsingPvc.mockImplementation(() =>
+        Promise.resolve([pod({}, { sandboxId: "leftover", phase: "Running" })]),
+      );
+      sdkManagerInstance.killSandbox.mockImplementation(() =>
+        Promise.reject(new Error("server unreachable")),
+      );
+      const err = await new SandboxManager(opts)
+        .createSandboxFromExistingPvc(recreate)
+        .catch((e) => e);
+      expect(err).toBeInstanceOf(SandboxLabelsMissingError);
     });
   });
 

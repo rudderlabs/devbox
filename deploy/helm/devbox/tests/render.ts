@@ -38,11 +38,13 @@ export const CASE_NAMESPACES: Record<string, string> = {
   "existing-opensandbox": "agents",
 };
 
+// `chart` renders a copy of the chart, for a test that changes its files.
 export async function helmTemplate(
   args: string[],
   namespace = "devbox",
+  chart = CHART,
 ): Promise<{ code: number; stdout: string; stderr: string }> {
-  const proc = Bun.spawn([HELM, "template", "devbox", CHART, "--namespace", namespace, ...args], {
+  const proc = Bun.spawn([HELM, "template", "devbox", chart, "--namespace", namespace, ...args], {
     stdout: "pipe",
     stderr: "pipe",
   });

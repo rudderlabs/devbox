@@ -42,6 +42,8 @@ const LABEL_NAME = "[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?";
 const LABEL_PREFIX = "[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*";
 const LABEL_KEY = new RegExp(`^(${LABEL_PREFIX}/)?${LABEL_NAME}$`);
 const LABEL_VALUE = /^([A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?)?$/;
+// opensandbox.io/ and any prefix under it.
+const OPENSANDBOX_LABEL = /^([a-z0-9.-]+\.)?opensandbox\.io\//;
 // What the control plane sets on every sandbox itself.
 export const SANDBOX_METADATA_KEYS = ["task_id", "external_id", "source"] as const;
 
@@ -71,9 +73,12 @@ export function parseSandboxLabels(
     if (key.length > 317 || !LABEL_KEY.test(key)) {
       throw new Error(`SANDBOX_LABELS: "${key}" is not a label name`);
     }
-    // OpenSandbox keeps this prefix for its own labels and refuses the sandbox.
-    if (key.startsWith("opensandbox.io/")) {
-      throw new Error(`SANDBOX_LABELS: "${key}" uses OpenSandbox's own prefix`);
+    // OpenSandbox's own labels. Its server refuses a sandbox with one under
+    // opensandbox.io/, and its controller sets the ones under
+    // batch-sandbox.sandbox.opensandbox.io/ on every pod itself, so a value
+    // given here would never be the one on the pod.
+    if (OPENSANDBOX_LABEL.test(key)) {
+      throw new Error(`SANDBOX_LABELS: "${key}" uses a prefix OpenSandbox sets itself`);
     }
     if ((SANDBOX_METADATA_KEYS as readonly string[]).includes(key)) {
       throw new Error(`SANDBOX_LABELS: "${key}" is set by the control plane on every sandbox`);

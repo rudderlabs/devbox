@@ -16,7 +16,7 @@ metadata:
   name: devbox-sandbox-template
   namespace: {{ .Release.Namespace }}
   labels: {{- include "devbox.labels" . | nindent 4 }}
-  {{- if not .Values.opensandbox.enabled }}
+  {{- if not (include "devbox.bundledOpenSandbox" .) }}
   annotations:
     devbox.io/reference-only: "true"
   {{- end }}
@@ -26,7 +26,7 @@ data:
     spec:
       replicas: 1
       template:
-        {{- if .Values.opensandbox.enabled }}
+        {{- if include "devbox.bundledOpenSandbox" . }}
         metadata:
           labels: {{- include "devbox.sandboxPodLabels" . | nindent 12 }}
         {{- end }}

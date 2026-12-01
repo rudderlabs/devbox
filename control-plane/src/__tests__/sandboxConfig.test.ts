@@ -167,10 +167,17 @@ describe("parseSandboxLabels", () => {
     },
   );
 
-  it("rejects OpenSandbox's own prefix, which the server would refuse per sandbox", () => {
-    expect(() => parse('{"opensandbox.io/id":"x"}')).toThrow(
-      new Error('SANDBOX_LABELS: "opensandbox.io/id" uses OpenSandbox\'s own prefix'),
-    );
+  it.each(["opensandbox.io/id", "batch-sandbox.sandbox.opensandbox.io/pod-index"])(
+    "rejects %s, a label OpenSandbox sets itself",
+    (key) => {
+      expect(() => parse(JSON.stringify({ [key]: "x" }))).toThrow(
+        new Error(`SANDBOX_LABELS: "${key}" uses a prefix OpenSandbox sets itself`),
+      );
+    },
+  );
+
+  it("accepts a prefix that only ends like OpenSandbox's", () => {
+    expect(parse('{"notopensandbox.io/tier":"x"}')).toEqual({ "notopensandbox.io/tier": "x" });
   });
 
   it.each(["task_id", "external_id", "source"])(

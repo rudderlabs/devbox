@@ -1,7 +1,7 @@
 import type { SandboxInfo } from "@alibaba-group/opensandbox";
 import { config } from "../config";
 import type { Task } from "../db/schema";
-import { PvcNotFoundError, SandboxCreateError } from "../errors";
+import { PvcNotFoundError, SandboxCreateError, SandboxLabelsMissingError } from "../errors";
 import type { Outbound } from "../integrations/outbound";
 import { logger } from "../logger";
 import type { InboxRepository, InboxRow } from "../repositories/inbox.repository";
@@ -909,6 +909,18 @@ export class TaskProcessorService {
         .catch((e) => logErr(`releaseLease after workspace-missing failed for task ${task.id}`, e));
       return;
     }
+    if (err instanceof SandboxLabelsMissingError) {
+      // The sandbox's pod did not carry devbox's labels, and SandboxManager has
+      // killed it. This is a fault of the deployment, not a blip: the
+      // OpenSandbox server would treat the next sandbox the same way, and every
+      // further try would start another pod that devbox's NetworkPolicies do
+      // not select. So it fails at once and spends no retry.
+      logErr(`provisioning failed for task ${task.id}: not retried`, err);
+      await this.failTask(task, SANDBOX_LABELS_MESSAGE).catch((e) =>
+        logErr(`failTask itself failed for task ${task.id}`, e),
+      );
+      return;
+    }
     if (err instanceof SandboxCreateError) {
       // Provisioning failed before a sandbox id was persisted (create, the PVC
       // probe / pod lookup in front of it, or the setSandboxId write). A transient
@@ -992,6 +1004,8 @@ function retryCountOf(metadata: unknown): number {
 // those go to the structured server logs at each call site.
 
 const PROVISION_FAILED_MESSAGE = "Task failed — check control-plane logs for details.";
+const SANDBOX_LABELS_MESSAGE =
+  "Sandbox was stopped because it could not be isolated (infrastructure issue); check control-plane logs for details.";
 const FILES_UNAVAILABLE_MESSAGE =
   "Sandbox became unreachable (its file API was unavailable too long).";
 const CROSSED_BINDING_MESSAGE =

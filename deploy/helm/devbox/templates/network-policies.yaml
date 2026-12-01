@@ -19,7 +19,7 @@ spec:
   policyTypes: [Ingress, Egress]
   ingress:
     - from:
-        {{- if .Values.opensandbox.enabled }}
+        {{- if include "devbox.bundledOpenSandbox" . }}
         - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Release.Namespace }} } }
           podSelector: { matchLabels: { app.kubernetes.io/component: opensandbox-server } }
         {{- else }}
@@ -50,7 +50,7 @@ spec:
   ingress:
     - from:
         - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ include "devbox.sandboxNamespace" . }} } }
-          {{- if .Values.opensandbox.enabled }}
+          {{- if include "devbox.bundledOpenSandbox" . }}
           podSelector: { matchLabels: { app.kubernetes.io/component: sandbox } }
           {{- else }}
           podSelector:
@@ -61,7 +61,7 @@ spec:
         - { protocol: TCP, port: 5353 }
         - { protocol: TCP, port: 8080 }
         - { protocol: TCP, port: 8443 }
-{{- if .Values.opensandbox.enabled }}
+{{- if include "devbox.bundledOpenSandbox" . }}
 ---
 # The server's /sandboxes/{id}/proxy/{port} endpoint skips the API key, so
 # only the control plane may reach it. An existing server is not devbox's to
@@ -104,7 +104,7 @@ metadata:
   namespace: {{ include "devbox.sandboxNamespace" . }}
   labels: {{- include "devbox.labels" . | nindent 4 }}
 spec:
-  {{- if .Values.opensandbox.enabled }}
+  {{- if include "devbox.bundledOpenSandbox" . }}
   podSelector: { matchLabels: { app.kubernetes.io/component: snapshot-builder } }
   {{- else }}
   podSelector:

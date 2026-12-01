@@ -13,6 +13,22 @@ This is a GitOps install ([README.md](README.md#install-with-gitops)).
 `bun run k8s:install` installs only the bundled OpenSandbox and refuses a
 target file that turns it off.
 
+## Two ways to use it
+
+What a cluster takes only one of is the controller and the CRDs. It can run
+more than one OpenSandbox server under them, each with its own sandbox
+namespace and pod template. So there are two routes, and the first is the one
+to choose unless you have a reason not to:
+
+| | A server and a namespace for devbox alone (recommended) | A shared server and namespace |
+|---|---|---|
+| What you run | A second OpenSandbox server under the cluster's existing controller and CRDs, with a sandbox namespace nothing else uses. | Nothing new. devbox uses the server and the namespace the cluster's other workloads use. |
+| The pod template | That server's one template is devbox's ([below](#the-pod-template)). | The template is shared, so devbox's settings need an admission policy. |
+| Who else is in the sandbox namespace | Nobody. | Every other user of the server, and whatever else creates pods there. |
+| What you have to trust | Who may reach that server. | Everything that can create a pod in the namespace or a sandbox through the server ([below](#what-others-there-can-do-to-devbox)). |
+
+The rest of this page applies to both, and says where they differ.
+
 ## What becomes yours
 
 With the bundled OpenSandbox, devbox controls the three things its sandbox
@@ -27,8 +43,14 @@ Read this table before you choose.
 
 What devbox still enforces itself is the network boundary of its own
 sandboxes: they can reach only iron-proxy, and only your server can reach
-them. That holds whatever the server's pod template says
-([below](#how-devboxs-sandboxes-are-told-apart)).
+them. That does not depend on the server's pod template. It depends on the
+server putting devbox's labels on each sandbox's pod, which the control plane
+checks ([below](#how-devboxs-sandboxes-are-told-apart)).
+
+The boundary keeps devbox's sandboxes in. It does not keep others in a shared
+namespace out of what devbox has there: read
+[What others there can do to devbox](#what-others-there-can-do-to-devbox)
+before you share one.
 
 ## Values
 
@@ -128,9 +150,33 @@ namespace that carry both labels.
 
 Because the labels do not come from the template, a devbox sandbox is inside
 this boundary even when the template gives it nothing. A sandbox without the
-template settings below cannot resolve a name and its task fails. It does not
-run with open egress. As with the bundled OpenSandbox, this needs a CNI that
-enforces NetworkPolicy.
+template settings below cannot resolve a name and its task fails. As with the
+bundled OpenSandbox, this needs a CNI that enforces NetworkPolicy.
+
+### The control plane checks the labels
+
+All of this rests on the server copying a sandbox's metadata onto its pod.
+OpenSandbox's Kubernetes runtime does that, but its API does not promise it,
+so the control plane does not take it on trust:
+
+- After it creates a sandbox, it reads the sandbox's pod, which it finds by
+  the volume the pod mounts and not by a label, and checks that every label
+  is on it.
+- A pod without one of them is outside the policies. The control plane kills
+  that sandbox and fails the task at once, without a retry: the server would
+  do the same to the next one. The control plane's log names the missing
+  labels and says the server did not put the sandbox's metadata on its pod.
+- If the pod is not listed within 30 seconds, or the pods cannot be listed,
+  it kills the sandbox too and the task is tried again within its usual
+  retries.
+- A sandbox it finds already running on a task's volume, and would reuse, has
+  to pass the same check.
+- No task is given to a sandbox before the check. The task's file is written
+  into the sandbox only afterwards.
+
+The check bounds the time a pod without the labels can run. It does not make
+that time zero: such a pod exists, with an idle harness and only the
+placeholder tokens, from the moment it starts until the check kills it.
 
 Check the labels on a running sandbox:
 
@@ -163,16 +209,17 @@ the template. The control plane sends them with each sandbox.
 
 A template applies to every sandbox of its server. Putting the DNS setting in
 a shared server's template would send its other users' lookups to devbox's
-iron-proxy, which refuses them. There are two ways to give the settings to
-devbox's sandboxes only:
+iron-proxy, which refuses them. How devbox's sandboxes get the settings is
+the difference between the [two routes](#two-ways-to-use-it):
 
-- **A server for devbox alone.** A second OpenSandbox server under your
-  existing controller, with its own sandbox namespace and this template. Its
-  cluster-wide role and binding need names of their own. Point `address` at
-  it.
-- **An admission policy.** Keep the shared server, and have a mutating
-  admission policy add the settings to pods that carry devbox's labels.
-  `sandbox.podLabels` adds a label of your choosing for it.
+- **A server for devbox alone (recommended).** A second OpenSandbox server
+  under your existing controller, with its own sandbox namespace and this
+  template as its own. Install it as a release of its own, so that its
+  cluster-wide role and binding get names of their own. Point `address` and
+  `sandboxNamespace` at it.
+- **A shared server, with an admission policy.** Keep the shared server, and
+  have a mutating admission policy add the settings to pods that carry
+  devbox's labels. `sandbox.podLabels` adds a label of your choosing for it.
 
 The rendered ConfigMap carries no labels with an existing OpenSandbox, so that
 a template copied from it does not mark other sandboxes as devbox's.
@@ -200,6 +247,39 @@ up devbox's.
 The sandbox namespace's own policies still apply to devbox's pods. If it has
 a default-deny policy for ingress, allow the server's pods to reach the
 sandboxes as before.
+
+### What others there can do to devbox
+
+Nothing in the chart protects devbox from the other users of a shared
+sandbox namespace. If you share one, you trust everything that can create a
+pod in it, and everything that can create a sandbox through the shared
+server:
+
+- **devbox's two labels identify a pod. They do not authenticate it.**
+  iron-proxy admits any pod in the sandbox namespace that carries both.
+  Anyone who can create a pod there with those labels, or a sandbox through
+  the shared server with them as its metadata, gets a pod that can send
+  requests through iron-proxy. iron-proxy completes such a request with the
+  real GitHub or GitLab token, or the model key, in place of the placeholder,
+  which is the same string in every install. That pod is not given the
+  tokens, but within the allowlist it can use them: push to your
+  repositories and call the model.
+- **The snapshot builder's service account can read the token Secrets.**
+  `devbox-snapshot-builder` lives in the sandbox namespace, because that is
+  where it takes snapshots. A Role in the release namespace lets it read the
+  GitHub token Secret, and the GitLab token Secret and the CA bundle when
+  those are configured. Any pod created in the sandbox namespace can name
+  that service account and read them.
+- **Any pod there can mount devbox's volumes.** That is the scratch volume
+  `devbox-repos-scratch` and every task's workspace. Reading one gives the
+  source of your private repositories. Writing to the scratch volume changes
+  what every later task starts from, since the next snapshot is taken from
+  it. A sandbox created through the shared server can name one of these
+  volumes too.
+
+This is why a server and a namespace for devbox alone is the recommended
+route. There, the only thing that creates pods in the sandbox namespace is
+devbox's own server.
 
 ## Who can reach the server
 

@@ -23,7 +23,7 @@ rules:
   - apiGroups: [""]
     resources: [secrets]
     resourceNames:
-      {{- if .Values.opensandbox.enabled }}
+      {{- if include "devbox.bundledOpenSandbox" . }}
       - devbox-opensandbox
       {{- end }}
       - devbox-postgres
@@ -115,7 +115,7 @@ spec:
           env:
             - { name: RELEASE_NAMESPACE, value: {{ .Release.Namespace | quote }} }
             - { name: SANDBOX_NAMESPACE, value: {{ $sandboxNs | quote }} }
-            {{- if not .Values.opensandbox.enabled }}
+            {{- if not (include "devbox.bundledOpenSandbox" .) }}
             # No API key to generate for a server devbox does not run, and a CA
             # ConfigMap name that cannot be another workload's in the shared namespace.
             - { name: BUNDLED_OPENSANDBOX, value: "false" }

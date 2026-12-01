@@ -1,5 +1,5 @@
 devbox is installed in namespace {{ .Release.Namespace }}; sandboxes run in {{ include "devbox.sandboxNamespace" . }}.
-{{- if not .Values.opensandbox.enabled }}
+{{- if not (include "devbox.bundledOpenSandbox" .) }}
 
 devbox uses the OpenSandbox server at {{ .Values.existingOpenSandbox.address }} and installed none of its own.
 That server's pod template is not devbox's. What devbox's sandbox pods need from it:

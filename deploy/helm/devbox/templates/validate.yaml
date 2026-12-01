@@ -3,7 +3,7 @@ Fails rendering with a clear message when a required value is missing.
 Renders nothing.
 */ -}}
 {{- $existing := .Values.existingOpenSandbox | default dict }}
-{{- if .Values.opensandbox.enabled }}
+{{- if include "devbox.bundledOpenSandbox" . }}
 {{- /* The OpenSandbox subchart's namespaceOverride and its server's config
 name the namespaces devbox and devbox-sandboxes. */ -}}
 {{- if ne .Release.Namespace "devbox" }}
@@ -35,11 +35,12 @@ name the namespaces devbox and devbox-sandboxes. */ -}}
 {{- fail "existingOpenSandbox.sandboxNamespace: sandboxes cannot run in the release namespace, which holds the real tokens" }}
 {{- end }}
 {{- end }}
-{{- /* OpenSandbox refuses a sandbox whose labels use its own prefix, and the
-other names are devbox's: the two it selects sandboxes by, and the three the
-control plane sets on every sandbox. */ -}}
+{{- /* OpenSandbox's server refuses a sandbox with a label under
+opensandbox.io/, and its controller sets the ones under a subdomain of it on
+every pod itself. The other names are devbox's: the two it selects sandboxes
+by, and the three the control plane sets on every sandbox. */ -}}
 {{- range $key, $value := .Values.sandbox.podLabels }}
-{{- if or (hasPrefix "opensandbox.io/" $key) (has $key (list "app.kubernetes.io/part-of" "app.kubernetes.io/component" "task_id" "external_id" "source")) }}
+{{- if or (regexMatch "^([a-z0-9.-]+\\.)?opensandbox\\.io/" $key) (has $key (list "app.kubernetes.io/part-of" "app.kubernetes.io/component" "task_id" "external_id" "source")) }}
 {{- fail (printf "sandbox.podLabels: %q is set by devbox or OpenSandbox; use another name" $key) }}
 {{- end }}
 {{- end }}

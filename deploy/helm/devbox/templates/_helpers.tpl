@@ -11,18 +11,28 @@ app.kubernetes.io/part-of: devbox
 app.kubernetes.io/component: {{ . }}
 {{- end }}
 
+{{/* "true" when the chart installs its bundled OpenSandbox: unless
+opensandbox.enabled is explicitly false. A missing key counts as true. A
+release upgraded with `helm upgrade --reuse-values` keeps the values it was
+installed with, which predate the key, and Helm's own dependency condition
+installs the subchart when the key is missing, so the templates must agree. */}}
+{{- define "devbox.bundledOpenSandbox" -}}
+{{- $opensandbox := .Values.opensandbox | default dict -}}
+{{- if not (and (hasKey $opensandbox "enabled") (eq (toString $opensandbox.enabled) "false")) }}true{{ end -}}
+{{- end }}
+
 {{/* Sandboxes, task PVCs and repo snapshots live here. With the bundled
 OpenSandbox the name is fixed (its server's config in values.yaml names it);
 with an existing one it is the namespace that server creates sandboxes in. */}}
 {{- define "devbox.sandboxNamespace" -}}
-{{- if .Values.opensandbox.enabled -}}devbox-sandboxes{{- else -}}{{ .Values.existingOpenSandbox.sandboxNamespace }}{{- end -}}
+{{- if include "devbox.bundledOpenSandbox" . -}}devbox-sandboxes{{- else -}}{{ .Values.existingOpenSandbox.sandboxNamespace }}{{- end -}}
 {{- end }}
 
 {{/* The ConfigMap in the sandbox namespace that holds iron-proxy's public CA
 certificate. A namespace shared with other workloads may already hold one of
 the plain name, so there it carries devbox's prefix. */}}
 {{- define "devbox.caConfigMap" -}}
-{{- if .Values.opensandbox.enabled -}}iron-proxy-ca-cert{{- else -}}devbox-iron-proxy-ca-cert{{- end -}}
+{{- if include "devbox.bundledOpenSandbox" . -}}iron-proxy-ca-cert{{- else -}}devbox-iron-proxy-ca-cert{{- end -}}
 {{- end }}
 
 {{/* The labels of every sandbox pod, as YAML: the two devbox selects its

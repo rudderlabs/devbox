@@ -3,8 +3,10 @@
 // deployment's, and devbox's policies in the shared sandbox namespace select
 // only devbox's own pods.
 import { describe, expect, it } from "bun:test";
+import { cp, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Doc, helmTemplate, parseManifests, type Rendered, renderWith } from "./render";
+import { CASES, CHART, type Doc, helmTemplate, parseManifests, type Rendered, renderWith } from "./render";
 
 const VALUES = join(import.meta.dir, "values");
 const FILES = ["base.yaml", "existing-opensandbox.yaml"];
@@ -60,6 +62,13 @@ describe("an existing OpenSandbox", () => {
       secretKeyRef: { name: "sandbox-server-key", key: "api-key" },
     });
     expect(envValue(r, "PVC_NAMESPACE")?.value).toBe(SANDBOX_NS);
+  });
+
+  it("quotes the API key Secret's name, so one made of digits stays a string", async () => {
+    const r = await render([], ['existingOpenSandbox.apiKeySecret="20261201"']);
+    expect(envValue(r, "OPENSANDBOX_API_KEY")?.valueFrom).toEqual({
+      secretKeyRef: { name: "20261201", key: "api-key" },
+    });
   });
 
   it("sends no API key to a server that has none", async () => {
@@ -249,6 +258,44 @@ describe("the bundled OpenSandbox", () => {
     );
   });
 
+  // `helm upgrade --reuse-values` renders the new templates with the values
+  // the release was installed with, the old chart's defaults included, so the
+  // keys this mode added are missing: Helm does not add the new chart's
+  // defaults. `helm template` always adds them, so the test renders a copy of
+  // the chart whose values.yaml has the three keys taken out.
+  it("renders the same manifests when its values predate opensandbox.enabled", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "devbox-old-values-"));
+    try {
+      const copy = join(dir, "chart");
+      await cp(CHART, copy, { recursive: true });
+      const values = Bun.YAML.parse(await Bun.file(join(CHART, "values.yaml")).text()) as Doc;
+      // The keys are there to take out, or this test would prove nothing.
+      expect(values.opensandbox.enabled).toBe(true);
+      expect(values.existingOpenSandbox).toBeDefined();
+      expect(values.sandbox.podLabels).toEqual({});
+      delete values.opensandbox.enabled;
+      delete values.existingOpenSandbox;
+      delete values.sandbox.podLabels;
+      // JSON is YAML.
+      await Bun.write(join(copy, "values.yaml"), JSON.stringify(values, null, 2));
+
+      for (const name of ["defaults", "sandbox-options", "github-app"]) {
+        const args = (CASES[name] as string[]).flatMap((f) => ["-f", join(VALUES, f)]);
+        const old = await helmTemplate(args, "devbox", copy);
+        const current = await helmTemplate(args);
+        expect(old.stderr).not.toContain("Error");
+        expect(old.code).toBe(0);
+        const manifests = parseManifests(old.stdout);
+        // The bundled OpenSandbox is installed, CRDs and server included.
+        expect(Object.keys(manifests)).toContain("Deployment/devbox/opensandbox-server");
+        expect(Object.values(manifests).some((doc) => doc.kind === "CustomResourceDefinition")).toBe(true);
+        expect(manifests).toEqual(parseManifests(current.stdout));
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("gets sandbox.podLabels from the pod template, not from the control plane", async () => {
     const r = await renderWith(["base.yaml"], [], ['sandbox.podLabels={"example.com/egress":"proxied"}']);
     const template = Bun.YAML.parse(
@@ -271,6 +318,7 @@ describe("sandbox.podLabels", () => {
     "app.kubernetes.io/part-of",
     "app.kubernetes.io/component",
     "opensandbox.io/id",
+    "batch-sandbox.sandbox.opensandbox.io/pod-index",
     "task_id",
     "external_id",
     "source",
