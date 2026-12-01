@@ -128,6 +128,7 @@ spec:
         - { name: SCRATCH_PVC, value: devbox-repos-scratch }
         - { name: SNAPSHOT_CLASS, value: {{ .Values.storage.volumeSnapshotClass | quote }} }
         - { name: KEEP, value: {{ .Values.snapshotBuilder.keep | quote }} }
+        - { name: SNAPSHOT_NAME_PREFIX, value: {{ .Values.snapshotBuilder.namePrefix | quote }} }
       securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
       volumeMounts:
         - { name: repos, mountPath: /repos }

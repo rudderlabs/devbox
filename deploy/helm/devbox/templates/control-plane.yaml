@@ -96,6 +96,8 @@ spec:
             - { name: PVC_NAMESPACE, value: {{ $sandboxNs | quote }} }
             - { name: PVC_STORAGE_CLASS, value: {{ .Values.storage.storageClass | quote }} }
             - { name: PVC_STORAGE_SIZE, value: {{ .Values.workspace.size | quote }} }
+            # The same value the snapshot builder names its snapshots with.
+            - { name: SNAPSHOT_NAME_PREFIX, value: {{ .Values.snapshotBuilder.namePrefix | quote }} }
             - { name: SANDBOX_IMAGE, value: {{ include "devbox.harnessImage" . | quote }} }
             - { name: SANDBOX_RESOURCE_CPU, value: {{ .Values.sandbox.cpu | quote }} }
             - { name: SANDBOX_RESOURCE_MEMORY, value: {{ .Values.sandbox.memory | quote }} }
