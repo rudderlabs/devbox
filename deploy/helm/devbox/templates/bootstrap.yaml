@@ -23,7 +23,9 @@ rules:
   - apiGroups: [""]
     resources: [secrets]
     resourceNames:
+      {{- if .Values.opensandbox.enabled }}
       - devbox-opensandbox
+      {{- end }}
       - devbox-postgres
       - devbox-iron-proxy-ca
       {{- if include "devbox.githubMinter" . }}
@@ -55,7 +57,7 @@ rules:
     verbs: [create]
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [iron-proxy-ca-cert]
+    resourceNames: [{{ include "devbox.caConfigMap" . }}]
     verbs: [get, patch]
   # RBAC cannot limit create by name.
   - apiGroups: [""]
@@ -113,6 +115,12 @@ spec:
           env:
             - { name: RELEASE_NAMESPACE, value: {{ .Release.Namespace | quote }} }
             - { name: SANDBOX_NAMESPACE, value: {{ $sandboxNs | quote }} }
+            {{- if not .Values.opensandbox.enabled }}
+            # No API key to generate for a server devbox does not run, and a CA
+            # ConfigMap name that cannot be another workload's in the shared namespace.
+            - { name: BUNDLED_OPENSANDBOX, value: "false" }
+            - { name: CA_CONFIGMAP, value: {{ include "devbox.caConfigMap" . | quote }} }
+            {{- end }}
             - { name: POSTGRES_ENABLED, value: {{ .Values.postgresql.enabled | quote }} }
             - { name: SCRATCH_PVC, value: devbox-repos-scratch }
             - { name: STORAGE_CLASS, value: {{ .Values.storage.storageClass | quote }} }

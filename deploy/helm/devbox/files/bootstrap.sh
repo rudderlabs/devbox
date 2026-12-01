@@ -1,6 +1,7 @@
 #!/bin/sh
 # Creates the chart's generated secrets when they are missing:
-# the OpenSandbox API key, the Postgres password, the iron-proxy CA and, with
+# the OpenSandbox API key (for the bundled OpenSandbox only), the Postgres
+# password, the iron-proxy CA and, with
 # the GitHub token minter, an empty token Secret for it to fill, and
 # copies the CA's public certificate into a ConfigMap in the sandbox
 # namespace. Never replaces an existing value, so every install and upgrade
@@ -17,11 +18,14 @@ trap 'rm -rf "$WORK"' EXIT
 SCRATCH_PVC="${SCRATCH_PVC:?}"
 STORAGE_CLASS="${STORAGE_CLASS:?}"
 WORKSPACE_SIZE="${WORKSPACE_SIZE:?}"
+# With an existing OpenSandbox the sandbox namespace is shared, so the chart
+# passes a name of devbox's own.
+CA_CONFIGMAP="${CA_CONFIGMAP:-iron-proxy-ca-cert}"
 
 missing() { ! "$KUBECTL" get secret "$1" -n "$NS" -o name >/dev/null 2>&1; }
 random_hex() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 
-if missing devbox-opensandbox; then
+if [ "${BUNDLED_OPENSANDBOX:-true}" = true ] && missing devbox-opensandbox; then
   random_hex >"$WORK/api-key"
   "$KUBECTL" create secret generic devbox-opensandbox -n "$NS" --from-file="api-key=$WORK/api-key"
   echo "created secret devbox-opensandbox"
@@ -60,7 +64,7 @@ fi
 # run, so a deleted or stale ConfigMap heals without a new CA. The private
 # key never leaves the release namespace.
 "$KUBECTL" get secret devbox-iron-proxy-ca -n "$NS" -o 'jsonpath={.data.tls\.crt}' | base64 -d >"$WORK/ca.crt"
-"$KUBECTL" create configmap iron-proxy-ca-cert -n "$SANDBOX_NS" \
+"$KUBECTL" create configmap "$CA_CONFIGMAP" -n "$SANDBOX_NS" \
   --from-file="ca.crt=$WORK/ca.crt" --dry-run=client -o json | "$KUBECTL" apply -f -
 echo "CA certificate published to $SANDBOX_NS"
 

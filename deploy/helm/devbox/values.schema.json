@@ -175,6 +175,9 @@
         },
         "extraVolumeMounts": {
           "type": "array"
+        },
+        "podLabels": {
+          "$ref": "#/definitions/labels"
         }
       }
     },
@@ -477,11 +480,49 @@
     "extraManifests": {
       "type": "array"
     },
+    "existingOpenSandbox": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "apiKeySecret": {
+          "type": "string"
+        },
+        "sandboxNamespace": {
+          "type": "string"
+        },
+        "serverNamespace": {
+          "type": "string"
+        },
+        "serverPodLabels": {
+          "$ref": "#/definitions/labels"
+        }
+      }
+    },
     "opensandbox": {
-      "type": "object"
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
     }
   },
   "definitions": {
+    "labels": {
+      "type": "object",
+      "propertyNames": {
+        "maxLength": 317,
+        "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "maxLength": 63,
+        "pattern": "^([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?$"
+      }
+    },
     "reasoningEffort": {
       "enum": [
         "",

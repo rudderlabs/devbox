@@ -5,11 +5,17 @@ Everything here is a chart value. With the installer, put values under
 values file.
 The [values reference](../../deploy/helm/devbox/README.md) lists them all.
 
-Some parts are fixed on purpose. OpenSandbox is always the bundled one: the
-sandbox pod template that sends DNS to iron-proxy, mounts its CA, sets the
+Some parts are fixed on purpose. OpenSandbox is the bundled one by default:
+the sandbox pod template that sends DNS to iron-proxy, mounts its CA, sets the
 NetworkPolicy label and drops the service account token lives in that
-server's config, and an external OpenSandbox would run sandboxes with open
-egress. The namespaces are fixed too, `devbox` and `devbox-sandboxes`.
+server's config. The namespaces are fixed with it, `devbox` and
+`devbox-sandboxes`.
+
+A cluster that already runs OpenSandbox cannot take the bundled one as well.
+For that case `opensandbox.enabled: false` uses the existing server, in
+namespaces you name. Its pod template and the namespace it shares are then
+yours to secure: read
+[existing-opensandbox.md](existing-opensandbox.md) before you choose it.
 
 ## External database
 

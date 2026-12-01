@@ -1,4 +1,11 @@
 devbox is installed in namespace {{ .Release.Namespace }}; sandboxes run in {{ include "devbox.sandboxNamespace" . }}.
+{{- if not .Values.opensandbox.enabled }}
+
+devbox uses the OpenSandbox server at {{ .Values.existingOpenSandbox.address }} and installed none of its own.
+That server's pod template is not devbox's. What devbox's sandbox pods need from it:
+  kubectl -n {{ .Release.Namespace }} get configmap devbox-sandbox-template -o 'jsonpath={.data.batchsandbox-template\.yaml}'
+See docs/kubernetes/existing-opensandbox.md.
+{{- end }}
 {{- $ing := .Values.ingress }}
 {{- if or $ing.webhooks.enabled $ing.api.enabled }}
 

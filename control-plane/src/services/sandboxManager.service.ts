@@ -81,6 +81,10 @@ export type SandboxManagerOptions = {
   // The commit identity for repos on the GitLab instance; the harness applies
   // it per repo (HARNESS_GITLAB_GIT_NAME / _EMAIL).
   gitlabGitIdentity?: GitIdentity;
+  // Labels for every sandbox (SANDBOX_LABELS), sent with the control plane's
+  // own tags as the sandbox's metadata. OpenSandbox's Kubernetes runtime
+  // copies metadata onto the sandbox's pod as labels.
+  sandboxLabels?: Record<string, string>;
   // Where each task's workspace volume is minted from (see config.ts):
   // k8s → PVC from the latest ready VolumeSnapshot in `pvcNamespace`, resolved
   // at creation time so each task gets the freshest repos; docker → Docker
@@ -131,6 +135,7 @@ export class SandboxManager {
   private readonly reconcileFilesTimeoutMs: number;
   private readonly gitIdentity: GitIdentity | undefined;
   private readonly gitlabGitIdentity: GitIdentity | undefined;
+  private readonly sandboxLabels: Record<string, string>;
   private readonly sandboxRuntime: "k8s" | "docker";
   private readonly reposBaseVolume: string;
   private readonly docker: DockerVolumeClient;
@@ -166,6 +171,7 @@ export class SandboxManager {
     this.reconcileFilesTimeoutMs = opts.reconcileFilesTimeoutMs;
     this.gitIdentity = opts.gitIdentity;
     this.gitlabGitIdentity = opts.gitlabGitIdentity;
+    this.sandboxLabels = opts.sandboxLabels ?? {};
     this.sandboxRuntime = opts.sandboxRuntime;
     this.reposBaseVolume = opts.reposBaseVolume;
     this.docker = opts.docker ?? dockerClient;
@@ -503,13 +509,15 @@ export class SandboxManager {
   }
 
   // Server-side metadata tags — visible via listSandboxInfos. Shared by both
-  // create paths.
+  // create paths. The deployment's labels come first, so the control plane's
+  // own three tags can never be replaced by them.
   private buildSandboxMetadata(params: {
     taskId: string;
     externalId: string;
     source: string;
   }): Record<string, string> {
     return {
+      ...this.sandboxLabels,
       task_id: params.taskId,
       external_id: params.externalId,
       source: params.source,

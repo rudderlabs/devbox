@@ -79,6 +79,10 @@ sandbox:
   extraVolumes: []
   # -- Extra mounts for the sandbox container.
   extraVolumeMounts: []
+  # -- Extra labels on every sandbox pod, for example one your admission
+  # policies select by. devbox's own two labels and the names OpenSandbox and
+  # the control plane set are refused.
+  podLabels: {}
 
 images:
   # -- Control-plane image repository. Required; the default is the published image.
@@ -285,10 +289,34 @@ extraEnv: []
 # -- Extra manifests, rendered with tpl.
 extraManifests: []
 
+# -- An OpenSandbox that is already installed in the cluster, used when
+# `opensandbox.enabled` is false. Read docs/kubernetes/existing-opensandbox.md
+# first: its sandbox pod template and the namespace it shares become yours to
+# secure.
+existingOpenSandbox:
+  # -- Required. The server's address as the control plane reaches it:
+  # `<host>:<port>`, plain HTTP, for example `opensandbox-server.sandbox-system:80`.
+  address: ""
+  # -- Name of a Secret in the release namespace (key `api-key`) that holds
+  # the server's API key. Empty when the server takes requests without a key.
+  apiKeySecret: ""
+  # -- Required. The namespace that server creates sandboxes in. It must exist.
+  # devbox neither creates nor deletes it, and it cannot be the release namespace.
+  sandboxNamespace: ""
+  # -- Required. The namespace the server's pods run in.
+  serverNamespace: ""
+  # -- Required. Labels that select the server's pods there. Only they may open
+  # connections to devbox's sandboxes.
+  serverPodLabels: {}
+
 # -- The vendored OpenSandbox chart. Change with care: the sandbox template and
 # its namespace are part of devbox's security model.
 # @default -- see values.yaml
 opensandbox:
+  # -- Installs the bundled OpenSandbox: its controller, CRDs, cluster roles
+  # and server. `false` installs none of it and uses `existingOpenSandbox`,
+  # for a cluster that already runs OpenSandbox. A cluster takes only one.
+  enabled: true
   opensandbox-controller:
     namespaceOverride: devbox
     controller:

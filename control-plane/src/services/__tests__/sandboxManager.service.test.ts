@@ -276,6 +276,46 @@ describe("SandboxManager", () => {
     });
   });
 
+  describe("sandbox metadata", () => {
+    const metadataOf = (call = 0): Record<string, string> => {
+      const calls = sandboxCreate.mock.calls as unknown as Array<
+        [{ metadata: Record<string, string> }]
+      >;
+      const args = calls[call];
+      if (!args) throw new Error("expected sandbox create call");
+      return args[0].metadata;
+    };
+    const own = { task_id: "task-1", external_id: "issue-1", source: "linear" };
+
+    it("is the control plane's three tags when no labels are configured", async () => {
+      await new SandboxManager(baseOpts).createSandboxWithPvc(taskParams);
+      expect(metadataOf()).toEqual(own);
+    });
+
+    it("adds the configured labels on a new sandbox and on one recreated from its volume", async () => {
+      const sandboxLabels = {
+        "app.kubernetes.io/part-of": "devbox",
+        "app.kubernetes.io/component": "sandbox",
+      };
+      const mgr = new SandboxManager({ ...baseOpts, sandboxLabels });
+      await mgr.createSandboxWithPvc(taskParams);
+      await mgr.createSandboxFromExistingPvc({
+        taskId: "task-1",
+        externalId: "issue-1",
+        source: "linear",
+        pvcName: "devbox-pvc-task-1-abcd",
+      });
+      expect(metadataOf(0)).toEqual({ ...sandboxLabels, ...own });
+      expect(metadataOf(1)).toEqual({ ...sandboxLabels, ...own });
+    });
+
+    it("keeps its own tags over a label of the same name", async () => {
+      const mgr = new SandboxManager({ ...baseOpts, sandboxLabels: { source: "elsewhere" } });
+      await mgr.createSandboxWithPvc(taskParams);
+      expect(metadataOf().source).toBe("linear");
+    });
+  });
+
   describe("createSandboxWithPvc — trusted orgs/users env propagation", () => {
     const envOf = (): Record<string, string> => {
       const calls = sandboxCreate.mock.calls as unknown as Array<[{ env: Record<string, string> }]>;

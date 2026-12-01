@@ -36,6 +36,56 @@ export function parseSandboxRuntimeConfig(
   };
 }
 
+// Kubernetes label syntax: an optional DNS-subdomain prefix and a name, and a
+// value of up to 63 characters.
+const LABEL_NAME = "[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?";
+const LABEL_PREFIX = "[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*";
+const LABEL_KEY = new RegExp(`^(${LABEL_PREFIX}/)?${LABEL_NAME}$`);
+const LABEL_VALUE = /^([A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?)?$/;
+// What the control plane sets on every sandbox itself.
+export const SANDBOX_METADATA_KEYS = ["task_id", "external_id", "source"] as const;
+
+// Labels for every sandbox the control plane creates, as a JSON object
+// (SANDBOX_LABELS). They travel as the sandbox's OpenSandbox metadata, which
+// its Kubernetes runtime copies onto the sandbox's pod as labels. A
+// deployment whose OpenSandbox server has a pod template of its own (the
+// chart's existingOpenSandbox) marks devbox's pods this way, for the
+// NetworkPolicies that select them. Undefined when unset. A value OpenSandbox
+// would refuse fails boot here, not the first task.
+export function parseSandboxLabels(
+  env: Record<string, string | undefined>,
+): Record<string, string> | undefined {
+  const raw = env.SANDBOX_LABELS?.trim();
+  if (!raw) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("SANDBOX_LABELS must be a JSON object of label names to values");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("SANDBOX_LABELS must be a JSON object of label names to values");
+  }
+  const labels: Record<string, string> = {};
+  for (const [key, value] of Object.entries(parsed)) {
+    if (key.length > 317 || !LABEL_KEY.test(key)) {
+      throw new Error(`SANDBOX_LABELS: "${key}" is not a label name`);
+    }
+    // OpenSandbox keeps this prefix for its own labels and refuses the sandbox.
+    if (key.startsWith("opensandbox.io/")) {
+      throw new Error(`SANDBOX_LABELS: "${key}" uses OpenSandbox's own prefix`);
+    }
+    if ((SANDBOX_METADATA_KEYS as readonly string[]).includes(key)) {
+      throw new Error(`SANDBOX_LABELS: "${key}" is set by the control plane on every sandbox`);
+    }
+    if (typeof value !== "string" || !LABEL_VALUE.test(value)) {
+      throw new Error(`SANDBOX_LABELS: the value of "${key}" is not a label value`);
+    }
+    labels[key] = value;
+  }
+  return Object.keys(labels).length > 0 ? labels : undefined;
+}
+
 export type GitIdentity = { name: string; email: string };
 
 // The commit identity sandboxes use (GIT_AUTHOR_* / GIT_COMMITTER_*). The

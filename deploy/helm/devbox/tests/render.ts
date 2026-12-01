@@ -29,6 +29,13 @@ export const CASES: Record<string, string[]> = {
   "github-app-external": ["base.yaml", "github-app-external.yaml"],
   "llm-stages": ["base.yaml", "llm-stages.yaml"],
   gitlab: ["base.yaml", "gitlab.yaml"],
+  "existing-opensandbox": ["base.yaml", "existing-opensandbox.yaml"],
+};
+
+// The release namespace of a golden case that is not installed in `devbox`.
+// Only an existing OpenSandbox allows another one.
+export const CASE_NAMESPACES: Record<string, string> = {
+  "existing-opensandbox": "agents",
 };
 
 export async function helmTemplate(
@@ -71,13 +78,14 @@ export async function renderWith(
   files: string[],
   set: string[] = [],
   setJson: string[] = [],
+  namespace = "devbox",
 ): Promise<Rendered> {
   const args = [
     ...files.flatMap((f) => ["-f", join(VALUES, f)]),
     ...set.flatMap((s) => ["--set", s]),
     ...setJson.flatMap((s) => ["--set-json", s]),
   ];
-  const r = await helmTemplate(args);
+  const r = await helmTemplate(args, namespace);
   if (r.code !== 0) throw new Error(`helm template failed: ${r.stderr}`);
   return parseManifests(r.stdout);
 }
@@ -85,7 +93,7 @@ export async function renderWith(
 export async function renderCase(name: string): Promise<Rendered> {
   const files = CASES[name];
   if (!files) throw new Error(`no golden case ${name}`);
-  return renderWith(files);
+  return renderWith(files, [], [], CASE_NAMESPACES[name]);
 }
 
 // What setup leaves for an App it registered but could not install yet.

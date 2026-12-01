@@ -11,8 +11,30 @@ app.kubernetes.io/part-of: devbox
 app.kubernetes.io/component: {{ . }}
 {{- end }}
 
-{{/* Sandboxes, task PVCs and repo snapshots live here. */}}
-{{- define "devbox.sandboxNamespace" -}}devbox-sandboxes{{- end }}
+{{/* Sandboxes, task PVCs and repo snapshots live here. With the bundled
+OpenSandbox the name is fixed (its server's config in values.yaml names it);
+with an existing one it is the namespace that server creates sandboxes in. */}}
+{{- define "devbox.sandboxNamespace" -}}
+{{- if .Values.opensandbox.enabled -}}devbox-sandboxes{{- else -}}{{ .Values.existingOpenSandbox.sandboxNamespace }}{{- end -}}
+{{- end }}
+
+{{/* The ConfigMap in the sandbox namespace that holds iron-proxy's public CA
+certificate. A namespace shared with other workloads may already hold one of
+the plain name, so there it carries devbox's prefix. */}}
+{{- define "devbox.caConfigMap" -}}
+{{- if .Values.opensandbox.enabled -}}iron-proxy-ca-cert{{- else -}}devbox-iron-proxy-ca-cert{{- end -}}
+{{- end }}
+
+{{/* The labels of every sandbox pod, as YAML: the two devbox selects its
+sandboxes by, then sandbox.podLabels. The bundled OpenSandbox gets them from
+the pod template; an existing one from the control plane, with each sandbox it
+creates (SANDBOX_LABELS). */}}
+{{- define "devbox.sandboxPodLabels" -}}
+{{ include "devbox.selectorLabels" "sandbox" }}
+{{- with .Values.sandbox.podLabels }}
+{{ toYaml . }}
+{{- end }}
+{{- end }}
 
 {{- define "devbox.tag" -}}{{ .Values.images.tag | default .Chart.AppVersion }}{{- end }}
 {{- define "devbox.controlPlaneImage" -}}{{ printf "%s:%s" (required "images.controlPlane is required: the control-plane image repository" .Values.images.controlPlane) (include "devbox.tag" .) }}{{- end }}
