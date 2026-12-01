@@ -183,4 +183,5 @@ On Kubernetes the rules are in the chart,
 `deploy/helm/devbox/tests/iron-proxy.test.ts` keeps them equal to the Compose
 renderer's. No alias is needed there: sandboxes send every DNS lookup to
 iron-proxy. `ironProxy.extraAllowlist` adds allowlist rules without a code
-change; a secret rule still needs one.
+change, and `ironProxy.registries` adds the allowlist and secret rules for a
+private image registry. Any other secret rule still needs a code change.

@@ -100,6 +100,14 @@ data:
             - host: {{ $llmHost | quote }}
               methods: [POST]
               paths: [{{ include "devbox.llmPath" . | quote }}]
+            {{- range .Values.ironProxy.registries }}
+            # An image registry, read-only: a pull is GET and HEAD under /v2/
+            # (a pattern ending in /* matches every path below it). A push
+            # needs POST, PUT or PATCH, which no rule here allows.
+            - host: {{ .host | quote }}
+              methods: [GET, HEAD]
+              paths: ["/v2/*"]
+            {{- end }}
             {{- with .Values.ironProxy.extraAllowlist }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -128,5 +136,15 @@ data:
               match_headers: [Authorization, api-key, x-api-key]
               rules:
                 - host: {{ $llmHost | quote }}
+            {{- range $i, $registry := .Values.ironProxy.registries }}
+            # An image registry's password. Docker sends the placeholder as
+            # the password of a Basic Authorization header; iron-proxy decodes
+            # the header, swaps the placeholder and encodes it again.
+            - source: { type: file, path: /var/run/devbox/registries/{{ $i }}/password, ttl: 60s }
+              proxy_value: proxy-registry-dummy-token
+              match_headers: [Authorization]
+              rules:
+                - host: {{ $registry.host | quote }}
+            {{- end }}
     log:
       level: info

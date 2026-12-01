@@ -47,6 +47,14 @@ ironProxy:
   clusterIP: ""
   # -- Extra allowlist rules ({host, methods, paths}), appended as-is.
   extraAllowlist: []
+  # -- Private image registries a sandbox may pull from: `[{host, existingSecret, key}]`. `host`
+  # is the registry's host name. `existingSecret` names a Secret in the release namespace, and
+  # `key` (default `password`) is the key in it that holds the registry password or token, with
+  # no trailing newline. The sandbox logs in with its real user name and the placeholder
+  # `proxy-registry-dummy-token` as the password; iron-proxy swaps in the real one on requests to
+  # that host. Each entry allows `GET` and `HEAD` under `/v2/` on the host, so images can be
+  # pulled and not pushed. You keep the Secret fresh. See docs/kubernetes/harness-image.md.
+  registries: []
   # -- Name of a Secret (key `ca.crt`, a PEM bundle) whose CAs iron-proxy trusts for its own
   # upstream connections, in addition to the system roots: for a GitLab instance with a private
   # CA. Sandboxes need nothing: they see iron-proxy's own certificate. Changing it rolls the pods.

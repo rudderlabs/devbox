@@ -1,0 +1,4 @@
+ironProxy:
+  registries:
+    - { host: registry.example.com, existingSecret: registry-credentials }
+    - { host: images.example.org, existingSecret: other-registry, key: token }

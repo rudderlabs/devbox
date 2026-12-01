@@ -60,6 +60,66 @@ Tools are not the only thing an image can add. A [harness plugin](../plugins.md)
 is a Python package the image installs next to the harness; the harness calls
 it when its daemon starts.
 
+## Pull from a private registry inside a sandbox
+
+A tool in the sandbox that pulls container images, such as Docker in a harness
+image that includes it, can pull from a private registry without the
+registry's password ever being in the sandbox. Name the registry in
+`ironProxy.registries`, with a Secret in the `devbox` namespace that holds the
+password:
+
+```yaml
+ironProxy:
+  registries:
+    - host: registry.example.com
+      existingSecret: registry-credentials
+      key: password        # the default
+```
+
+```bash
+kubectl -n devbox create secret generic registry-credentials \
+  --from-literal=password=<password-or-token>
+```
+
+In the sandbox, log in with the registry's real user name and the placeholder
+`proxy-registry-dummy-token` as the password:
+
+```bash
+printf %s proxy-registry-dummy-token \
+  | docker login registry.example.com --username <user> --password-stdin
+```
+
+Docker sends the placeholder as the password of a Basic `Authorization`
+header. iron-proxy swaps it for the Secret's value on requests to that host,
+and to no other. Without the placeholder, a request goes out as it came.
+
+- **Pulls only.** Each entry allows `GET` and `HEAD` under `/v2/` on its host.
+  iron-proxy refuses a push, which needs `POST`, `PUT` or `PATCH`.
+- **Scope the credential.** Anything in the sandbox, the agent included, can
+  pull whatever this credential can read on that registry. Give it read
+  access to the repositories a sandbox needs, and no more.
+- **The exact value.** iron-proxy sends the key's bytes as they are, so a
+  trailing newline makes the password wrong. `--from-literal` adds none.
+- **You create the Secret and keep it fresh.** The chart only names it. Create
+  it before you add the entry: a new iron-proxy pod cannot start without it.
+  For a registry whose tokens expire, rewrite the Secret on your own schedule.
+  iron-proxy reads the mounted file again every minute, so a new value needs
+  no restart.
+- **Layer downloads from another host.** Some registries redirect a layer
+  download to a storage host. Add that host to `ironProxy.extraAllowlist`,
+  with `GET` and `HEAD` only. The password is swapped only on the registry's
+  own host.
+- **The host, exactly.** A host name in lower case, on port 443: no scheme,
+  port, path or wildcard. One host has one credential.
+- **The certificate.** The sandbox sees iron-proxy's certificate for the
+  registry, as for every host, so the client has to trust
+  [the CA the sandbox is given](#the-compatibility-contract).
+
+This covers a registry that takes the Basic header itself: a self-hosted
+registry with a password file does, and so does Amazon ECR, with the user
+`AWS` and an authorization token as the password. A registry that sends
+clients to a separate token service first is not covered.
+
 ## The compatibility contract
 
 An image works as a harness image if it keeps what the base image provides:

@@ -91,6 +91,7 @@ docker run --rm -v "$PWD/deploy/helm/devbox:/helm-docs" jnorwood/helm-docs:v1.14
 | ironProxy.extraAllowlist | list | `[]` | Extra allowlist rules ({host, methods, paths}), appended as-is. |
 | ironProxy.image.repository | string | `"ironsh/iron-proxy"` |  |
 | ironProxy.image.tag | string | `"0.45.0"` |  |
+| ironProxy.registries | list | `[]` | Private image registries a sandbox may pull from: `[{host, existingSecret, key}]`. `host` is the registry's host name. `existingSecret` names a Secret in the release namespace, and `key` (default `password`) is the key in it that holds the registry password or token, with no trailing newline. The sandbox logs in with its real user name and the placeholder `proxy-registry-dummy-token` as the password; iron-proxy swaps in the real one on requests to that host. Each entry allows `GET` and `HEAD` under `/v2/` on the host, so images can be pulled and not pushed. You keep the Secret fresh. See docs/kubernetes/harness-image.md. |
 | ironProxy.replicas | int | `1` | More than one adds a PodDisruptionBudget. |
 | ironProxy.resources.limits.memory | string | `"512Mi"` |  |
 | ironProxy.resources.requests.cpu | string | `"100m"` |  |

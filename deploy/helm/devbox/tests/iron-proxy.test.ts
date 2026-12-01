@@ -340,3 +340,95 @@ describe("iron-proxy config with a GitLab instance", () => {
     expect("SANDBOX_GITLAB_GIT_NAME" in envOf(unset["Deployment/devbox/devbox-control-plane"] as Doc)).toBe(false);
   });
 });
+
+describe("iron-proxy config with private image registries", () => {
+  const REGISTRIES = `ironProxy.registries=${JSON.stringify([
+    { host: "registry.example.com", existingSecret: "registry-credentials" },
+    { host: "images.example.org", existingSecret: "other-registry", key: "token" },
+  ])}`;
+
+  it("allows pulls from each registry and nothing else there", async () => {
+    const { config } = await chartConfig("https://llm.example.com/v1", [REGISTRIES]);
+    const rules = config.transforms[0].config.rules as Doc[];
+    for (const host of ["registry.example.com", "images.example.org"]) {
+      // Read-only: a push needs POST, PUT or PATCH.
+      expect(rules.filter((r) => r.host === host)).toEqual([
+        { host, methods: ["GET", "HEAD"], paths: ["/v2/*"] },
+      ]);
+    }
+  });
+
+  it("keeps extraAllowlist rules last, after the registries", async () => {
+    const extra = { host: "storage.example.com", methods: ["GET", "HEAD"], paths: ["/*"] };
+    const { config } = await chartConfig("https://llm.example.com/v1", [
+      REGISTRIES,
+      `ironProxy.extraAllowlist=${JSON.stringify([extra])}`,
+    ]);
+    const rules = config.transforms[0].config.rules as Doc[];
+    expect(rules.at(-1)).toEqual(extra);
+    expect(rules.at(-2)).toEqual({ host: "images.example.org", methods: ["GET", "HEAD"], paths: ["/v2/*"] });
+  });
+
+  it("swaps each registry's password on the Authorization header for that host only", async () => {
+    const { config } = await chartConfig("https://llm.example.com/v1", [REGISTRIES]);
+    const secrets = config.transforms[1].config.secrets as Doc[];
+    // After the chart's own secrets, in the order given.
+    expect(secrets.map((s) => s.source.path)).toEqual([
+      "/var/run/devbox/github/token",
+      "/var/run/devbox/llm/api-key",
+      "/var/run/devbox/registries/0/password",
+      "/var/run/devbox/registries/1/password",
+    ]);
+    expect(secrets.slice(2)).toEqual([
+      {
+        source: { type: "file", path: "/var/run/devbox/registries/0/password", ttl: "60s" },
+        proxy_value: "proxy-registry-dummy-token",
+        match_headers: ["Authorization"],
+        rules: [{ host: "registry.example.com" }],
+      },
+      {
+        source: { type: "file", path: "/var/run/devbox/registries/1/password", ttl: "60s" },
+        proxy_value: "proxy-registry-dummy-token",
+        match_headers: ["Authorization"],
+        rules: [{ host: "images.example.org" }],
+      },
+    ]);
+  });
+
+  it("mounts one key of each registry's Secret, and holds no credential itself", async () => {
+    const { rendered } = await chartConfig("https://llm.example.com/v1", [REGISTRIES]);
+    const spec = (rendered["Deployment/devbox/devbox-iron-proxy"] as Doc).spec.template.spec;
+    expect(spec.volumes.slice(-2)).toEqual([
+      {
+        name: "registry-0",
+        secret: {
+          secretName: "registry-credentials",
+          defaultMode: MODE_0440,
+          items: [{ key: "password", path: "password" }],
+        },
+      },
+      {
+        name: "registry-1",
+        secret: { secretName: "other-registry", defaultMode: MODE_0440, items: [{ key: "token", path: "password" }] },
+      },
+    ]);
+    expect(spec.containers[0].volumeMounts.slice(-2)).toEqual([
+      { name: "registry-0", mountPath: "/var/run/devbox/registries/0", readOnly: true },
+      { name: "registry-1", mountPath: "/var/run/devbox/registries/1", readOnly: true },
+    ]);
+    // The chart names the Secrets and creates none.
+    for (const name of ["registry-credentials", "other-registry"]) {
+      expect(rendered[`Secret/devbox/${name}`]).toBeUndefined();
+    }
+  });
+
+  it("rolls the pods when the list changes, and adds nothing without it", async () => {
+    const checksum = (r: Rendered) =>
+      r["Deployment/devbox/devbox-iron-proxy"]?.spec.template.metadata.annotations["checksum/config"];
+    const plain = await chartConfig("https://llm.example.com/v1");
+    const withRegistries = await chartConfig("https://llm.example.com/v1", [REGISTRIES]);
+    expect(checksum(plain.rendered)).not.toBe(checksum(withRegistries.rendered));
+    expect(JSON.stringify(plain.config)).not.toContain("registr");
+    expect(JSON.stringify(plain.rendered["Deployment/devbox/devbox-iron-proxy"])).not.toContain("registr");
+  });
+});

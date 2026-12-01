@@ -16,6 +16,22 @@ selectors all assume the release namespace devbox. */ -}}
 {{- if not .Values.ironProxy.clusterIP }}
 {{- fail "ironProxy.clusterIP is required: a free address in the Service range (bun run k8s:install picks one; see docs/kubernetes/README.md)" }}
 {{- end }}
+{{- $registryHosts := dict }}
+{{- range $i, $registry := .Values.ironProxy.registries }}
+{{- $host := $registry.host | default "" }}
+{{- /* An exact host: iron-proxy intercepts only port 443, and a wildcard would
+send the password to every host it matches. */ -}}
+{{- if not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$" $host) }}
+{{- fail (printf "ironProxy.registries[%d].host: must be the registry's host name in lower case, such as registry.example.com, with no scheme, port, path or wildcard (iron-proxy intercepts only port 443), got %q" $i $host) }}
+{{- end }}
+{{- if hasKey $registryHosts $host }}
+{{- fail (printf "ironProxy.registries[%d].host: %s is listed twice; a host has one credential" $i $host) }}
+{{- end }}
+{{- $_ := set $registryHosts $host true }}
+{{- if not $registry.existingSecret }}
+{{- fail (printf "ironProxy.registries[%d].existingSecret is required: a Secret in the release namespace that holds the password for %s" $i $host) }}
+{{- end }}
+{{- end }}
 {{- $gitlabGit := (.Values.gitlab.git | default dict) }}
 {{- if ne (empty $gitlabGit.name) (empty $gitlabGit.email) }}
 {{- fail "gitlab.git: name and email go together (the commit identity for GitLab repos)" }}

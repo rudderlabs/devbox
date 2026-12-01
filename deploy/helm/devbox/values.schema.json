@@ -129,6 +129,25 @@
             ]
           }
         },
+        "registries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "host": {
+                "type": "string"
+              },
+              "existingSecret": {
+                "type": "string"
+              },
+              "key": {
+                "type": "string",
+                "pattern": "^[-._a-zA-Z0-9]+$"
+              }
+            }
+          }
+        },
         "caBundle": {
           "type": "string"
         },

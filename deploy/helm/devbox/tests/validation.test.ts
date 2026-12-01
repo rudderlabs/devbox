@@ -100,6 +100,35 @@ describe("chart validation", () => {
       ["gitlab.baseUrl=https://gitlab.example.com", "secrets.gitlab.existingSecret=s", "repos[1].url=https://other.example.com/acme/api.git"],
       "repos[1].url: must be https://github.com/<owner>/<repo>.git or https://gitlab.example.com/<group>/<project>.git",
     ],
+    // A registry host is exact: anything else would aim the password elsewhere.
+    ...[
+      "https://registry.example.com",
+      "registry.example.com:5000",
+      "registry.example.com/team",
+      "*.example.com",
+      "Registry.example.com",
+      "registry",
+    ].map((host): [string[], string] => [
+      [`ironProxy.registries[0].host=${host}`, "ironProxy.registries[0].existingSecret=s"],
+      `ironProxy.registries[0].host: must be the registry's host name in lower case, such as registry.example.com, with no scheme, port, path or wildcard (iron-proxy intercepts only port 443), got "${host}"`,
+    ]),
+    [
+      ["ironProxy.registries[0].existingSecret=s"],
+      'ironProxy.registries[0].host: must be the registry\'s host name in lower case',
+    ],
+    [
+      ["ironProxy.registries[0].host=registry.example.com"],
+      "ironProxy.registries[0].existingSecret is required: a Secret in the release namespace that holds the password for registry.example.com",
+    ],
+    [
+      [
+        "ironProxy.registries[0].host=registry.example.com",
+        "ironProxy.registries[0].existingSecret=a",
+        "ironProxy.registries[1].host=registry.example.com",
+        "ironProxy.registries[1].existingSecret=b",
+      ],
+      "ironProxy.registries[1].host: registry.example.com is listed twice; a host has one credential",
+    ],
   ])("refuses %j", async (set, message) => {
     expect(await failure(set)).toContain(message);
   });
@@ -114,6 +143,20 @@ describe("chart validation", () => {
 
   it("refuses an unknown top-level value (a typo)", async () => {
     expect(await failure(["storageClass=gp3"])).toContain("storageClass");
+  });
+
+  it.each([
+    // A misspelt key would otherwise be dropped, and the entry rendered without it.
+    ["ironProxy.registries[0].secret=s", "secret"],
+    ["ironProxy.registries[0].key=pass word", "key"],
+  ])("refuses a registry entry with %s through the schema", async (set, key) => {
+    const stderr = await failure([
+      "ironProxy.registries[0].host=registry.example.com",
+      "ironProxy.registries[0].existingSecret=s",
+      set,
+    ]);
+    expect(stderr).toContain("values don't meet the specifications of the schema");
+    expect(stderr).toContain(key);
   });
 
   it.each([

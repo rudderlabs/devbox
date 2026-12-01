@@ -78,6 +78,9 @@ spec:
             {{- if .Values.ironProxy.caBundle }}
             - { name: ca-bundle, mountPath: /etc/devbox/ca, readOnly: true }
             {{- end }}
+            {{- range $i, $registry := .Values.ironProxy.registries }}
+            - { name: registry-{{ $i }}, mountPath: /var/run/devbox/registries/{{ $i }}, readOnly: true }
+            {{- end }}
       volumes:
         - name: config
           configMap: { name: devbox-iron-proxy-config }
@@ -106,6 +109,14 @@ spec:
             secretName: {{ . }}
             defaultMode: 0440
             items: [{ key: ca.crt, path: ca.crt }]
+        {{- end }}
+        {{- range $i, $registry := .Values.ironProxy.registries }}
+        # One key of the user's Secret, under a fixed file name.
+        - name: registry-{{ $i }}
+          secret:
+            secretName: {{ $registry.existingSecret | quote }}
+            defaultMode: 0440
+            items: [{ key: {{ $registry.key | default "password" | quote }}, path: password }]
         {{- end }}
 
 {{- if gt (int .Values.ironProxy.replicas) 1 }}
