@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 import tempfile
@@ -76,6 +77,7 @@ class Recorder(Plugin):
     calls: ClassVar[list[tuple[str, Any]]] = []
     planning_result: ClassVar[Any] = None
     implementation_result: ClassVar[Any] = None
+    commit_result: ClassVar[Any] = None
 
     @hook("after_planning")
     def planned(self, ctx: PluginContext, plan: dict[str, Any]) -> Any:
@@ -96,6 +98,16 @@ class Recorder(Plugin):
         Recorder.calls.append(("after_implementation", plan.get("extensions")))
         ctx.say("  Checking the change  ")
         return Recorder.implementation_result
+
+    @hook("before_commit")
+    def committing(
+        self, ctx: PluginContext, plan: dict[str, Any], implementation: dict[str, Any]
+    ) -> Any:
+        # The pull request body the hook was shown.
+        Recorder.calls.append(("before_commit", implementation["repos"][0]["pr_body"]))
+        if isinstance(Recorder.commit_result, BaseException):
+            raise Recorder.commit_result
+        return Recorder.commit_result
 
 
 class FollowUps(Plugin):
@@ -125,6 +137,7 @@ class StageTestCase(unittest.TestCase):
         Recorder.calls = []
         Recorder.planning_result = None
         Recorder.implementation_result = None
+        Recorder.commit_result = None
         self.registry = registry_for([Recorder, Second], root=self.root)
 
     def tearDown(self) -> None:
@@ -471,6 +484,133 @@ class TestImplementationHooks(StageTestCase):
         self.assertEqual(self.called("after_implementation"), 1)
 
 
+def _section(title: str = "Checked again", body: str = "Still works.") -> HookResult:
+    return HookResult(pr_sections=[PrSection(repo="repo-a", title=title, body=body)])
+
+
+class TestBeforeCommit(StageTestCase):
+    def test_a_section_is_added_to_the_pull_request_body(self) -> None:
+        Recorder.commit_result = _section()
+        impl = _impl()
+        merged = self.round().before_commit(_plan(), impl)
+        self.assertEqual(
+            merged["repos"][0]["pr_body"],
+            "Body of the change.\n\n## Checked again\n\nStill works.\n",
+        )
+        self.assertNotIn("extensions", merged)
+        # The harness's implementation is untouched.
+        self.assertEqual(impl, _impl())
+
+    def test_the_hook_sees_the_implementation_it_is_given(self) -> None:
+        impl = _impl()
+        impl["repos"][0]["pr_body"] = "Body after the review.\n"
+        self.round().before_commit(_plan(), impl)
+        self.assertEqual(
+            Recorder.calls, [("before_commit", "Body after the review.\n")]
+        )
+
+    def test_nothing_returned_leaves_the_implementation_equal(self) -> None:
+        self.assertEqual(self.round().before_commit(_plan(), _impl()), _impl())
+
+    def test_its_section_follows_the_one_from_after_implementation(self) -> None:
+        Recorder.implementation_result = HookResult(
+            data={"passed": True},
+            pr_sections=[PrSection(repo="repo-a", title="Checked", body="It works.")],
+        )
+        Recorder.commit_result = _section()
+        impl = self.round().after_implementation(_plan(), _impl())
+        merged = self.round().before_commit(_plan(), impl)
+        self.assertEqual(
+            merged["repos"][0]["pr_body"],
+            "Body of the change.\n\n## Checked\n\nIt works.\n"
+            "\n## Checked again\n\nStill works.\n",
+        )
+        # Data kept by an earlier hook stays as it was.
+        self.assertEqual(merged["extensions"], {"acme.recorder": {"passed": True}})
+
+    def test_data_is_refused_and_the_whole_result_dropped(self) -> None:
+        bad = {
+            "a mapping": {"passed": True},
+            "data beside a section": HookResult(
+                data={"passed": True}, pr_sections=_section().pr_sections
+            ),
+        }
+        for label, value in bad.items():
+            with self.subTest(label):
+                Recorder.commit_result = value
+                with self.assertLogs("harness.plugins", level="ERROR") as logs:
+                    merged = self.round(label).before_commit(_plan(), _impl())
+                self.assertEqual(merged, _impl())
+                self.assertIn("before_commit result dropped", logs.output[0])
+                self.assertIn("may not return data", logs.output[0])
+
+    def test_a_saved_result_is_reused_and_the_hook_not_called_again(self) -> None:
+        Recorder.commit_result = _section()
+        first = self.round().before_commit(_plan(), _impl())
+        Recorder.commit_result = _section(title="Another")
+        # A restarted daemon: a new registry over the same state directory.
+        self.registry = registry_for([Recorder, Second], root=self.root)
+        second = self.round().before_commit(_plan(), first)
+        self.assertEqual(self.called("before_commit"), 1)
+        self.assertEqual(second, first)
+
+    def test_a_raising_hook_saves_nothing_and_runs_again(self) -> None:
+        Recorder.commit_result = RuntimeError("boom")
+        with self.assertLogs("harness.plugins", level="ERROR"):
+            merged = self.round().before_commit(_plan(), _impl())
+        self.assertEqual(merged, _impl())
+        Recorder.commit_result = _section()
+        merged = self.round().before_commit(_plan(), merged)
+        self.assertEqual(self.called("before_commit"), 2)
+        self.assertIn("## Checked again", merged["repos"][0]["pr_body"])
+
+    def test_another_assignment_calls_the_hook_again(self) -> None:
+        self.round("inbox-1").before_commit(_plan(), _impl())
+        self.round("inbox-2").before_commit(_plan(), _impl())
+        self.assertEqual(self.called("before_commit"), 2)
+
+    def test_a_section_already_in_the_body_is_not_added_again(self) -> None:
+        # What makes replaying a saved result safe also means a section
+        # equal to an earlier one adds nothing.
+        same = PrSection(repo="repo-a", title="Checks", body="Passed.")
+        Recorder.implementation_result = HookResult(pr_sections=[same])
+        Recorder.commit_result = HookResult(pr_sections=[same])
+        impl = self.round().after_implementation(_plan(), _impl())
+        merged = self.round().before_commit(_plan(), impl)
+        self.assertEqual(merged, impl)
+        self.assertEqual(merged["repos"][0]["pr_body"].count("## Checks"), 1)
+
+    def test_a_hook_over_its_budget_adds_nothing_and_saves_nothing(self) -> None:
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def slow_sections():
+            release.wait(30)
+            yield PrSection(repo="repo-a", title="Checked again", body="Still works.")
+
+        Recorder.commit_result = HookResult(pr_sections=slow_sections())
+        short = HookSpec(
+            params=("ctx", "plan", "implementation"),
+            budget_seconds=0.05,
+            summary="",
+            saves_result=True,
+            pr_sections=True,
+        )
+        started = time.monotonic()
+        with (
+            patch.dict(HOOKS, {"before_commit": short}),
+            self.assertLogs("harness.plugins", level="WARNING") as logs,
+        ):
+            merged = self.round().before_commit(_plan(), _impl())
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertEqual(merged, _impl())
+        self.assertIn("still running", logs.output[0])
+        # Nothing was saved, so the next pass calls the hook again.
+        Recorder.commit_result = _section()
+        self.round().before_commit(_plan(), _impl())
+        self.assertEqual(self.called("before_commit"), 2)
+
+
 class TestRoundPlugins(StageTestCase):
     def test_none_without_a_registry_or_without_plugins(self) -> None:
         kwargs = {"task_key": "K", "inbox_id": "i", "run_id": "r", "events": None}
@@ -590,7 +730,124 @@ class TestAssignmentWiring(StageTestCase):
                 self.assertEqual(self.impl_json.read_text(encoding="utf-8"), on_disk)
                 self.assertIn("after_implementation results not kept", logs.output[-1])
 
-    def _process(self, impl_reusable: bool) -> None:
+    def test_a_before_commit_section_is_written_to_the_implementation(self) -> None:
+        Recorder.commit_result = _section()
+        self.impl_json.write_text(json.dumps(_impl()), encoding="utf-8")
+        impl = assignment_module._with_commit_plugins(
+            "inbox-1", _plan(), _impl(), self.round()
+        )
+        self.assertIn("## Checked again", impl["repos"][0]["pr_body"])
+        self.assertEqual(json.loads(self.impl_json.read_text()), impl)
+
+    def test_before_commit_without_a_section_does_not_rewrite_the_file(self) -> None:
+        self.impl_json.write_text(json.dumps(_impl()), encoding="utf-8")
+        before = self.impl_json.stat().st_mtime_ns
+        impl = assignment_module._with_commit_plugins(
+            "inbox-1", _plan(), _impl(), self.round()
+        )
+        self.assertEqual(impl, _impl())
+        self.assertEqual(self.impl_json.stat().st_mtime_ns, before)
+
+    def test_a_before_commit_section_that_cannot_be_kept_is_left_out(self) -> None:
+        Recorder.commit_result = _section()
+        on_disk = json.dumps(_impl())
+        failures = {
+            "write": patch.object(
+                assignment_module, "write_json", side_effect=OSError("disk full")
+            ),
+            "validate": patch.object(
+                assignment_module,
+                "validate_implementation",
+                side_effect=ValueError("bad implementation"),
+            ),
+            "merge": patch.object(
+                RoundPlugins, "before_commit", side_effect=RuntimeError("boom")
+            ),
+        }
+        for label, failure in failures.items():
+            with self.subTest(label):
+                self.impl_json.write_text(on_disk, encoding="utf-8")
+                with failure, self.assertLogs("harness.plugins", "ERROR") as logs:
+                    impl = assignment_module._with_commit_plugins(
+                        "inbox-1", _plan(), _impl(), self.round(label)
+                    )
+                self.assertEqual(impl, _impl())
+                self.assertEqual(self.impl_json.read_text(encoding="utf-8"), on_disk)
+                self.assertIn("before_commit results not kept", logs.output[-1])
+
+    def test_before_commit_runs_after_the_review_and_before_the_commit(self) -> None:
+        Recorder.commit_result = _section()
+        reviewed = _impl()
+        reviewed["repos"][0]["pr_body"] = "Body after the review.\n"
+        commit = self._process(impl_reusable=True, reviewed=reviewed)
+        self.assertEqual(
+            [name for name, _ in Recorder.calls],
+            ["distillation", "before_commit", "commit"],
+        )
+        # The hook saw the review's implementation, and the commit stage got
+        # the hook's section.
+        self.assertEqual(Recorder.calls[1][1], "Body after the review.\n")
+        committed = commit.call_args.args[2]
+        self.assertEqual(
+            committed["repos"][0]["pr_body"],
+            "Body after the review.\n\n## Checked again\n\nStill works.\n",
+        )
+        self.assertEqual(json.loads(self.impl_json.read_text()), committed)
+
+    def test_a_restart_after_the_review_and_distillation_still_calls_before_commit(
+        self,
+    ) -> None:
+        # The first pass got as far as distillation and its hook saved
+        # nothing: it failed, or the daemon died before it returned.
+        Recorder.commit_result = _section()
+        commit = self._process(impl_reusable=True, later_stages_done=True)
+        self.assertEqual(
+            [name for name, _ in Recorder.calls], ["before_commit", "commit"]
+        )
+        self.assertIn(
+            "## Checked again", commit.call_args.args[2]["repos"][0]["pr_body"]
+        )
+
+    def test_a_restart_reuses_the_saved_before_commit_result(self) -> None:
+        Recorder.commit_result = _section()
+        self.round().before_commit(_plan(), _impl())
+        Recorder.calls = []
+        Recorder.commit_result = _section(title="Another")
+        commit = self._process(impl_reusable=True, later_stages_done=True)
+        self.assertEqual([name for name, _ in Recorder.calls], ["commit"])
+        body = commit.call_args.args[2]["repos"][0]["pr_body"]
+        self.assertEqual(
+            body, "Body of the change.\n\n## Checked again\n\nStill works.\n"
+        )
+
+    def test_before_commit_runs_when_the_commit_is_skipped(self) -> None:
+        with patch.dict("os.environ", {"HARNESS_SKIP_COMMIT": "true"}):
+            self._process(impl_reusable=True, real_commit=True)
+        self.assertEqual(self.called("before_commit"), 1)
+
+    def _process(
+        self,
+        impl_reusable: bool,
+        reviewed: dict[str, Any] | None = None,
+        *,
+        later_stages_done: bool = False,
+        real_commit: bool = False,
+    ):
+        """Run one assignment with the stages replaced. Returns the commit
+        stage's mock, or None with ``real_commit``.
+
+        ``later_stages_done`` leaves a review and a distillation result of
+        this assignment on disk, as a pass that got past both would.
+        """
+
+        def distillation(_plan_data) -> list[str]:
+            Recorder.calls.append(("distillation", None))
+            return []
+
+        def commit_stage(_task_key, _inbox_id, _impl_data):
+            Recorder.calls.append(("commit", None))
+            return "completed", []
+
         inbox = self.root / "inbox"
         inbox.mkdir()
         state = DaemonState(
@@ -611,6 +868,33 @@ class TestAssignmentWiring(StageTestCase):
         if impl_reusable:
             self.impl_json.write_text(json.dumps(_impl()), encoding="utf-8")
         plan = {**_plan(), "repos": [{"name": "repo-a", "path": "/tmp/repo-a"}]}
+        with contextlib.ExitStack() as stack:
+            if later_stages_done:
+                for name in ("REVIEW_JSON", "DISTILLATION_JSON"):
+                    done = self.root / f"{name.lower()}.json"
+                    done.write_text(json.dumps({"inbox_id": "inbox-1"}), "utf-8")
+                    stack.enter_context(patch.object(assignment_module, name, done))
+                stack.enter_context(
+                    patch.object(assignment_module, "validate_self_review")
+                )
+            commit = None
+            if not real_commit:
+                commit = stack.enter_context(
+                    patch.object(
+                        assignment_module, "run_commit_stage", side_effect=commit_stage
+                    )
+                )
+            stack.enter_context(self._stages_replaced(plan, reviewed, distillation))
+            process_one_inbox_file(file, state)
+        for stage in (self._planning, self._implementation):
+            plugins = stage.call_args.kwargs["plugins"]
+            self.assertIsInstance(plugins, RoundPlugins)
+            self.assertEqual(plugins.task.inbox_id, "inbox-1")
+            self.assertEqual(plugins.task.task_key, "ABC-1")
+        return commit
+
+    @contextlib.contextmanager
+    def _stages_replaced(self, plan, reviewed, distillation):
         with (
             patch.object(assignment_module, "setup_workspace"),
             patch.object(
@@ -620,24 +904,19 @@ class TestAssignmentWiring(StageTestCase):
                 assignment_module, "_run_implementation_stage", return_value=_impl()
             ) as implementation,
             patch.object(
-                assignment_module, "run_self_review_loop", return_value=({}, _impl())
+                assignment_module,
+                "run_self_review_loop",
+                return_value=({}, reviewed or _impl()),
             ),
             patch.object(
                 assignment_module,
                 "_repo_names_with_implementation_changes",
-                return_value=[],
-            ),
-            patch.object(
-                assignment_module, "run_commit_stage", return_value=("completed", [])
+                side_effect=distillation,
             ),
             patch("harness.implementation.implementation_started", return_value=False),
         ):
-            process_one_inbox_file(file, state)
-        for stage in (planning, implementation):
-            plugins = stage.call_args.kwargs["plugins"]
-            self.assertIsInstance(plugins, RoundPlugins)
-            self.assertEqual(plugins.task.inbox_id, "inbox-1")
-            self.assertEqual(plugins.task.task_key, "ABC-1")
+            self._planning, self._implementation = planning, implementation
+            yield
 
     def test_before_implementation_runs_when_implementation_is_pending(self) -> None:
         self._process(impl_reusable=False)

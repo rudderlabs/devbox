@@ -615,6 +615,33 @@ def _with_implementation_plugins(
     return impl_data
 
 
+def _with_commit_plugins(
+    inbox_id: str,
+    plan_data: Mapping[str, Any],
+    impl_data: dict[str, Any],
+    plugins: RoundPlugins | None,
+) -> dict[str, Any]:
+    """Run the plugins' before_commit hooks and keep the pull request sections
+    they return. The change is as it will be committed: the review's fixes
+    and distillation are done."""
+    if plugins is None:
+        return impl_data
+    try:
+        merged = plugins.before_commit(plan_data, impl_data)
+        if merged != impl_data:
+            return _finalize_implementation_artifact(inbox_id, merged)
+    except Exception as exc:
+        # As after implementation: the commit goes on with the pull request
+        # bodies from before the hooks.
+        _plugins_log.error(
+            "before_commit results not kept, going on with the "
+            "implementation as it was: %s: %s",
+            type(exc).__name__,
+            exc,
+        )
+    return impl_data
+
+
 @traced_stage("implementation")
 def _run_implementation_stage(
     task_key: str,
@@ -1022,6 +1049,14 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
                             events=events,
                             inbox_id=inbox_id,
                         )
+
+                # Plugins see the change as it will be committed and may add
+                # sections to the pull request bodies, for example the result
+                # of a check that has to describe the reviewed code. Their
+                # results are saved, so a restart does not call them again.
+                impl_data = _with_commit_plugins(
+                    inbox_id, plan_data, impl_data, plugins
+                )
 
                 # Commit + PR — reconciliation makes re-entry idempotent; pr_opened
                 # is emitted only for repos not already recorded.
