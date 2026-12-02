@@ -72,16 +72,24 @@ class AgentRequest:
     events: RoundEvents | None = field(default=None, repr=False)
 
 
-def agent_thread_id(plugin: str, name: str, inbox_id: str, *, resume: bool) -> str:
+def agent_thread_id(
+    plugin: str, name: str, inbox_id: str, *, resume: bool, hook: str | None = None
+) -> str:
     """The name of the conversation one ``ctx.run_agent`` call uses.
 
     With ``resume`` it is the same for every call a plugin makes under
-    ``name`` in one round, so a call after a restart finds the conversation
-    the one before it left. Without it, each call gets a name of its own: its
-    conversation is still saved, so a retry after a model error goes on from
-    where it stopped, and no later call ever finds it.
+    ``name`` from one hook in one round, so a call after a restart finds the
+    conversation the one before it left. Without it, each call gets a name of
+    its own: its conversation is still saved, so a retry after a model error
+    goes on from where it stopped, and no later call ever finds it.
+
+    ``hook`` is the hook the call is made from. It is part of the name, so
+    two hooks that use one ``name`` in a round never share a conversation: a
+    later hook would otherwise continue the earlier hook's finished one and
+    never send its own prompt. None is a context no hook call was made with.
     """
-    stable = f"plugin:{plugin}:{name}:{inbox_id}"
+    scope = f"{hook}:{name}" if hook else name
+    stable = f"plugin:{plugin}:{scope}:{inbox_id}"
     return stable if resume else f"{stable}:{uuid.uuid4().hex}"
 
 

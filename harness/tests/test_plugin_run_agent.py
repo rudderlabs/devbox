@@ -225,6 +225,21 @@ class RunAgentCallTests(RunAgentTestCase):
             {"plugin:acme.chooser:check:inbox-1"},
         )
 
+    def test_the_hook_is_part_of_the_conversation_name(self) -> None:
+        self.ctx(_hook="after_implementation").run_agent(
+            "Check it.", name="check", resume=True
+        )
+        self.ctx(_hook="before_commit").run_agent(
+            "Check it.", name="check", resume=True
+        )
+        self.assertEqual(
+            [request.thread_id for request in self.requests],
+            [
+                "plugin:acme.chooser:after_implementation:check:inbox-1",
+                "plugin:acme.chooser:before_commit:check:inbox-1",
+            ],
+        )
+
     def test_an_answer_that_fits_output_comes_back_as_that_model(self) -> None:
         for answer in ({"suites": ["unit"]}, Suites(suites=["unit"])):
             with self.subTest(answer=type(answer).__name__):
@@ -307,6 +322,15 @@ class RunAgentInHooksTests(RunAgentTestCase):
         registry = registry_for([Chooser], root=self.root, agents=self._answer)
         return round_plugins(
             registry, task_key="ABC-1", inbox_id="inbox-1", run_id="run-1", events=None
+        )
+
+    def test_a_hooks_agent_is_named_after_the_hook(self) -> None:
+        self.answer = {"suites": ["unit"]}
+        self.round().after_planning(_plan())
+        (request,) = self.requests
+        self.assertTrue(
+            request.thread_id.startswith("plugin:acme.chooser:after_planning:"),
+            request.thread_id,
         )
 
     def test_a_hook_returns_what_its_agent_answered(self) -> None:
@@ -774,6 +798,40 @@ class ResumeTests(RealAgentTestCase):
         self.assertEqual(humans.count("Verify the change."), 1)
         self.assertIn("restarted", humans[-1])
         self.assertTrue(any(m.type == "tool" for m in messages))
+
+    def test_a_later_hook_does_not_continue_an_earlier_hooks_conversation(self) -> None:
+        # Two hooks of one plugin use one name with resume in one round. The
+        # second must send its own prompt, not go on from the first's answer.
+        self.script = lambda messages: _text("verified")
+        first = _replace(self.ctx(), _hook="after_implementation")
+        self.assertEqual(
+            first.run_agent("Verify the change.", name="verify", resume=True),
+            "verified",
+        )
+
+        self.script = lambda messages: _text("verified again")
+        second = _replace(self.ctx(), _hook="before_commit")
+        answer = second.run_agent(
+            "Verify what is committed.", name="verify", resume=True
+        )
+
+        self.assertEqual(answer, "verified again")
+        self.assertEqual(self.human_texts(self.seen[-1]), ["Verify what is committed."])
+
+    def test_resume_after_a_restart_still_works_within_one_hook(self) -> None:
+        self._die_after_one_step()
+        ctx = _replace(self.ctx(), _hook="after_implementation")
+        with self.assertRaises(_Died):
+            ctx.run_agent("Verify the change.", name="verify", resume=True)
+
+        self.script = lambda messages: _text("verified")
+        ctx = _replace(self.ctx(), _hook="after_implementation")
+        answer = ctx.run_agent("Verify the change.", name="verify", resume=True)
+
+        self.assertEqual(answer, "verified")
+        humans = self.human_texts(self.seen[-1])
+        self.assertEqual(humans.count("Verify the change."), 1)
+        self.assertIn("restarted", humans[-1])
 
     def test_without_resume_a_second_call_starts_from_nothing(self) -> None:
         self._die_after_one_step()

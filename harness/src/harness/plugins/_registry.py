@@ -342,7 +342,7 @@ class PluginRegistry:
         spec = HOOKS[hook_name]
         outcome: list[tuple[bool, Any]] = []
         clock = HookAgentClock()
-        ctx = dataclasses.replace(ctx, _agent_clock=clock)
+        ctx = dataclasses.replace(ctx, _agent_clock=clock, _hook=hook_name)
         thread = threading.Thread(
             # In a copy of the caller's context, so a trace span the hook
             # opens belongs to the stage that called it.

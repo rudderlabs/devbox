@@ -311,9 +311,11 @@ same `ctx.run_agent` call continues that conversation where it stopped. The
 prompt is not sent a second time, so the agent does not start again on top of
 what it already did.
 
-- The conversation is found by your plugin's name, the agent's `name` and
-  the round, so keep `name` the same from one release of your plugin to the
-  next.
+- The conversation is found by your plugin's name, the hook the call is made
+  from, the agent's `name` and the round, so keep `name` the same from one
+  release of your plugin to the next.
+- Two hooks never share a conversation, even under one `name`: a later hook
+  starts its own and sends its own prompt.
 - Use `resume=True` in `after_planning` and `after_implementation`. Their
   result is saved, so once the hook has returned it is not called again. In
   another hook, every later call would continue a conversation that has

@@ -148,6 +148,10 @@ class PluginContext:
     # The hook call's record of the time it spends in ``run_agent``. None for
     # a context no hook call was made with.
     _agent_clock: HookAgentClock | None = field(default=None, repr=False)
+    # The hook this context was handed to. Part of the name of a
+    # ``run_agent`` conversation. None for a context no hook call was made
+    # with.
+    _hook: str | None = field(default=None, repr=False)
 
     def run_agent[T: AgentOutput](
         self,
@@ -233,7 +237,11 @@ class PluginContext:
             subagents=bool(subagents),
             shell_env=env,
             thread_id=agent_thread_id(
-                self.name, name, self.task.inbox_id, resume=bool(resume)
+                self.name,
+                name,
+                self.task.inbox_id,
+                resume=bool(resume),
+                hook=self._hook,
             ),
             workspace=self.workspace,
             events=self._events,
