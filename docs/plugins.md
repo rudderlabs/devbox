@@ -8,10 +8,10 @@ Plugins are the supported way to extend the harness. `harness.plugins` is the
 only part of the harness with a stable interface; the rest can change in any
 release ([Extending devbox](extending.md)).
 
-There are six hooks: one when the daemon starts, three around the planning
-and implementation stages of an assignment, one at the start of each
-follow-up round (a comment, a review or a CI result), and one that adds text
-to an agent's system prompt. Inside a hook, a plugin can
+There are seven hooks: one when the daemon starts, three around the planning
+and implementation stages of an assignment, one just before the change is
+committed, one at the start of each follow-up round (a comment, a review or a
+CI result), and one that adds text to an agent's system prompt. Inside a hook, a plugin can
 [run an agent of its own](#run-an-agent-of-your-own).
 
 ## Write a plugin
@@ -67,6 +67,7 @@ plugin as a complete package.
 | `after_planning` | `ctx`, `plan` | 5 minutes | Once per assignment, after the plan is written. |
 | `before_implementation` | `ctx`, `plan` | 30 seconds | Each time the daemon is about to run or resume an assignment's implementation. A restart in the middle of implementation runs it again. It does not run once the implementation is complete. |
 | `after_implementation` | `ctx`, `plan`, `implementation` | 30 minutes | Once per assignment, after every repository's implementation is complete. Before the review, except after a failed first try ([Restarts](#restarts)). |
+| `before_commit` | `ctx`, `plan`, `implementation` | 30 minutes | Once per assignment, after the review and distillation, just before the change is committed ([below](#check-the-change-that-is-committed)), except after a failed first try ([Restarts](#restarts)). It does not run when no repository has a change to commit. |
 | `followup_start` | `ctx`, `kind` | 30 seconds | Each time the daemon is about to run or resume a follow-up round, before its agent runs. `kind` is the round's inbox kind: `comment`, `review` or `ci_result`. It does not run for a round whose agent has already finished. |
 | `prompt_fragments` | `ctx`, `stage` | 10 seconds | Each time the daemon is about to start the agents of a stage. Returns text for their system prompt ([below](#add-text-to-an-agents-system-prompt)). |
 
@@ -86,13 +87,15 @@ Every hook follows the same rules:
 - **A budget is not a promise of that much time.** The sandbox has a lifetime
   of its own, set on the control plane with `SANDBOX_TIMEOUT_SECONDS` and 30
   minutes by default, and planning and implementation have used part of it
-  by the time `after_implementation` runs. A hook that needs most of its
-  budget needs a longer sandbox lifetime.
+  by the time `after_implementation` runs, and the review more of it by the
+  time `before_commit` runs. A hook that needs most of its budget needs a
+  longer sandbox lifetime.
 - **Plugins run one after another**, in `HARNESS_PLUGINS` order, or by name
   when it is unset.
 
 In a follow-up round the agent makes its change, commits and pushes within one
-session, so there is no hook between the change and the push.
+session, so there is no hook between the change and the push. `before_commit`
+runs for an assignment only.
 
 ### What a stage hook gets
 
@@ -104,8 +107,15 @@ change.
 
 ### What a stage hook may return
 
-`after_planning` and `after_implementation` may return data, and
-`after_implementation` may also return sections for the pull request bodies:
+Three hooks may return a result:
+
+| Hook | Data | Pull request sections |
+|---|---|---|
+| `after_planning` | yes | no |
+| `after_implementation` | yes | yes |
+| `before_commit` | no | yes |
+
+For example:
 
 ```python
 from harness.plugins import HookResult, Plugin, PrSection, hook
@@ -141,7 +151,7 @@ class Checks(Plugin):
 - Returning `None` adds nothing.
 
 A result the hook may not return (data that is not JSON, a section with an
-empty title) is logged and dropped as a whole. The harness reads the result
+empty title, data from `before_commit`) is logged and dropped as a whole. The harness reads the result
 on the hook's own thread and within its budget, so a mapping or a sequence
 type of your own is read there. `NaN` and the infinities are
 not JSON, so data that holds one is dropped too.
@@ -149,6 +159,69 @@ not JSON, so data that holds one is dropped too.
 If the harness cannot keep the plugins' results, for example because the
 stage's file cannot be written again, it logs that and the task goes on with
 the stage's file as it was before the hooks ran.
+
+### Check the change that is committed
+
+`after_implementation` runs before the harness's own review, and the review
+may change the code. What that hook put in the pull request body then
+describes code that is no longer what gets committed. `before_commit` runs
+after the review and distillation, when the working tree of each repository
+is what the commit will hold.
+
+```python
+@hook("before_commit")
+def recheck(self, ctx, plan, implementation):
+    return HookResult(
+        pr_sections=[
+            PrSection(repo=repo["name"], title="Checks after review", body="Passed.")
+            for repo in implementation["repos"]
+        ]
+    )
+```
+
+- `implementation` is the implementation after the review, with the pull
+  request bodies as they stand, sections from `after_implementation`
+  included.
+- Its sections are appended after the ones already there. Nothing is
+  replaced: to say that an earlier section no longer holds, say it in the new
+  one.
+- A section whose title and text are already in the body is not added a
+  second time. That is what makes a restart safe, and it also means a section
+  equal to one from `after_implementation` adds nothing. Give the later one a
+  title of its own.
+- Do not leave files in a repository's checkout. The commit takes everything
+  in the working tree, and that includes what a hook still running past its
+  budget writes while the commit is made.
+- The same holds for a thread the hook starts and returns without: what it
+  writes after the hook is over can still be committed. An agent the hook
+  runs with `ctx.run_agent` is different. The commit waits for it, and no
+  agent can start once the hook call is over
+  ([An agent's time and the hook's budget](#an-agents-time-and-the-hooks-budget)).
+- The review is over, so a change the hook or its agent makes to the code is
+  committed without one. Have an agent check and not edit, and compare the
+  working tree before and after if you need to be sure.
+- It does not run when no repository has a change to commit, the knowledge
+  files that distillation writes aside. There is nothing to check then.
+- It may not return data. No later hook is given the implementation, so
+  nothing would read it. Keep what you need under `ctx.state_dir`.
+- It cannot stop the commit. A hook that raises or runs out of budget is
+  logged, and the change is committed without its sections.
+- The commit waits for it: for up to its budget for the hook's own code, and
+  for as long as an agent it runs with `ctx.run_agent` takes, since an
+  agent's time does not count against the budget
+  ([An agent's time and the hook's budget](#an-agents-time-and-the-hooks-budget)).
+  What bounds the agent is the sandbox's lifetime, and the stages before the
+  commit have already used part of it. The person following the task sees
+  nothing in that time unless the hook calls `ctx.say`.
+- An agent here does not continue the one from `after_implementation`, even
+  under the same `name` with `resume=True`. The hook is part of what a
+  conversation is found by, so this hook's agent starts its own and is sent
+  its own prompt ([An agent and a restart](#an-agent-and-a-restart)).
+- It runs when review is off (`HARNESS_REVIEW_ENABLED=false`), and when the
+  commit itself is skipped for a dry run (`HARNESS_SKIP_COMMIT=true`).
+- It is told nothing about what the review changed. To skip work when the
+  review changed nothing, record the state you checked in
+  `after_implementation`, under `ctx.state_dir`, and compare.
 
 ### Add text to an agent's system prompt
 
@@ -295,9 +368,10 @@ before, between and after its agents.
   has a shell in the workspace, so none may start beside a later stage.
 - An agent that such a thread already has running when your hook returns is
   waited for too.
-- Any hook that runs for a task may call it. `after_planning` and
-  `after_implementation` are where it fits best: their result is saved, so a
-  restart does not run the agent again once the hook has returned.
+- Any hook that runs for a task may call it. `after_planning`,
+  `after_implementation` and `before_commit` are where it fits best: their
+  result is saved, so a restart does not run the agent again once the hook
+  has returned.
 
 #### An agent and a restart
 
@@ -316,10 +390,10 @@ what it already did.
   release of your plugin to the next.
 - Two hooks never share a conversation, even under one `name`: a later hook
   starts its own and sends its own prompt.
-- Use `resume=True` in `after_planning` and `after_implementation`. Their
-  result is saved, so once the hook has returned it is not called again. In
-  another hook, every later call would continue a conversation that has
-  already ended.
+- Use `resume=True` in `after_planning`, `after_implementation` and
+  `before_commit`. Their result is saved, so once the hook has returned it is
+  not called again. In another hook, every later call would continue a
+  conversation that has already ended.
 - The same holds within one hook: a second `resume=True` call under one
   `name` continues the first call's conversation and ignores its own prompt.
   With `resume=True`, one name is one prompt and one answer.
@@ -332,7 +406,7 @@ what it already did.
 
 ### Restarts
 
-The harness restarts an assignment where it stopped. For the two hooks that
+The harness restarts an assignment where it stopped. For the three hooks that
 return a result:
 
 - The result is saved on the task's volume before it is used,
@@ -347,6 +421,15 @@ return a result:
   request is open. Data it returns then is still kept. A pull request section
   it returns then does not reach a pull request that is already open: the
   harness reuses an open pull request without changing its body.
+- The same holds for `before_commit`. When it raised or ran out of budget,
+  the change was committed without its sections. If the daemon then restarts
+  before the assignment is finished, the hook is called again, as long as a
+  repository still has a change to commit. By then some of the repositories
+  may already be committed, and a section it returns reaches only the pull
+  requests that are not open yet.
+- Sections are appended in the order their hooks succeed. That is
+  `after_implementation` first, unless it failed on the first try and
+  succeeded only after a restart that `before_commit` had already passed.
 - Saved results stay on the task's volume, under
   `.harness/plugins/_results/<namespace>.<name>/`, outside the plugin's own directory.
   They are small and the harness does not

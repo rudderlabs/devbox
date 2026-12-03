@@ -9,6 +9,7 @@ inference is replaced.
 from __future__ import annotations
 
 import contextvars
+import dataclasses
 import os
 import tempfile
 import threading
@@ -33,7 +34,6 @@ from harness.events import RoundEvents
 from harness.plugins import (
     HOOKS,
     AgentOutput,
-    HookSpec,
     Plugin,
     PluginContext,
     TaskInfo,
@@ -345,12 +345,7 @@ class RunAgentInHooksTests(RunAgentTestCase):
 
     def short(self, seconds: float) -> Any:
         """after_planning with a budget of ``seconds``."""
-        spec = HookSpec(
-            params=("ctx", "plan"),
-            budget_seconds=seconds,
-            summary="",
-            saves_result=True,
-        )
+        spec = dataclasses.replace(HOOKS["after_planning"], budget_seconds=seconds)
         return patch.dict(HOOKS, {"after_planning": spec})
 
     def test_the_daemon_waits_for_a_hooks_agent_and_keeps_its_result(self) -> None:
@@ -520,9 +515,7 @@ class HookEndTests(RunAgentTestCase):
         SlowAround.before, SlowAround.after = 0.4, 0.0
         SlowAround.errors = []
         plugins = self.round(SlowAround, answer)
-        spec = HookSpec(
-            params=("ctx", "plan"), budget_seconds=0.6, summary="", saves_result=True
-        )
+        spec = dataclasses.replace(HOOKS["after_planning"], budget_seconds=0.6)
         with (
             patch.dict(HOOKS, {"after_planning": spec}),
             patch.object(threading, "Thread", Counting),
@@ -920,13 +913,7 @@ class RealAgentInHookTests(RealAgentTestCase):
             return _text("The change holds.")
 
         self.script = script
-        short = HookSpec(
-            params=("ctx", "plan", "implementation"),
-            budget_seconds=0.1,
-            summary="",
-            saves_result=True,
-            pr_sections=True,
-        )
+        short = dataclasses.replace(HOOKS["after_implementation"], budget_seconds=0.1)
         plugins = round_plugins(
             self.registry,
             task_key="ABC-1",

@@ -28,10 +28,12 @@ class HookSpec:
     # How long the harness waits for one plugin's hook before it moves on.
     budget_seconds: float
     summary: str
-    # The hook may return data. The harness saves what it returns per inbox
-    # id, and on a restart reuses the saved result instead of calling again.
+    # The harness saves what the hook returns per inbox id, and on a restart
+    # reuses the saved result instead of calling the hook again.
     saves_result: bool = False
-    # The hook may also return sections for the pull request bodies.
+    # The hook may return data, which the harness keeps in the stage's file.
+    data: bool = False
+    # The hook may return sections for the pull request bodies.
     pr_sections: bool = False
 
 
@@ -49,6 +51,7 @@ HOOKS: dict[str, HookSpec] = {
         budget_seconds=300.0,
         summary="Once per assignment, after the plan is written.",
         saves_result=True,
+        data=True,
     ),
     "before_implementation": HookSpec(
         params=("ctx", "plan"),
@@ -65,6 +68,20 @@ HOOKS: dict[str, HookSpec] = {
             "Once per assignment, after every repository's implementation is "
             "complete. Before the review, unless a first try failed and the "
             "daemon restarted later."
+        ),
+        saves_result=True,
+        data=True,
+        pr_sections=True,
+    ),
+    "before_commit": HookSpec(
+        params=("ctx", "plan", "implementation"),
+        budget_seconds=1800.0,
+        summary=(
+            "Once per assignment, after the review and distillation, just "
+            "before the change is committed, unless a first try failed and "
+            "the daemon restarted later. Not when no repository has a change "
+            "to commit. May return sections for the pull request bodies, and "
+            "no data."
         ),
         saves_result=True,
         pr_sections=True,
@@ -133,6 +150,9 @@ class HookResult:
     ``extensions.<plugin name>`` in the stage's artifact. Returning a plain
     mapping is the same as ``HookResult(data=mapping)``, and returning
     ``None`` the same as an empty ``HookResult``.
+
+    Not every hook may return both: ``HOOKS`` says which hook may return
+    data and which may return pull request sections.
     """
 
     data: Mapping[str, Any] | None = None

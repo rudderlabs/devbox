@@ -103,6 +103,8 @@ def _normalize(hook_name: str, value: Any) -> HookResult:
     if value is None:
         return HookResult()
     result = value if isinstance(value, HookResult) else HookResult(data=value)
+    if result.data is not None and not spec.data:
+        raise TypeError(f"{hook_name} may not return data")
     if result.data is not None and not isinstance(result.data, Mapping):
         raise TypeError("data must be a mapping or None")
     given = tuple(result.pr_sections)
@@ -250,9 +252,17 @@ class RoundPlugins:
         plugins' data and pull request sections."""
         results = self._results("after_implementation", plan, implementation)
         merged = _with_extensions(implementation, results)
-        for name, result in results.items():
-            for section in result.pr_sections:
-                _append_pr_section(merged, name, section)
+        _append_pr_sections(merged, results)
+        return merged
+
+    def before_commit(
+        self, plan: Mapping[str, Any], implementation: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Run before_commit. Returns the implementation with the plugins'
+        pull request sections."""
+        results = self._results("before_commit", plan, implementation)
+        merged = copy.deepcopy(dict(implementation))
+        _append_pr_sections(merged, results)
         return merged
 
     def _handlers(self, hook_name: str) -> list[LoadedPlugin]:
@@ -346,6 +356,14 @@ def _with_extensions(
             **data,
         }
     return merged
+
+
+def _append_pr_sections(
+    implementation: dict[str, Any], results: Mapping[str, HookResult]
+) -> None:
+    for name, result in results.items():
+        for section in result.pr_sections:
+            _append_pr_section(implementation, name, section)
 
 
 def _append_pr_section(
