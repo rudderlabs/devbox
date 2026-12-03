@@ -45,4 +45,21 @@ describe("snapshot builder install hook", () => {
     expect(docs["CronJob/devbox-sandboxes/devbox-snapshot-builder"]?.spec.jobTemplate.spec.ttlSecondsAfterFinished).toBe(600);
     expect(docs["Job/devbox-sandboxes/devbox-snapshot-builder-install"]?.spec.ttlSecondsAfterFinished).toBe(600);
   });
+
+  // The builder names snapshots with the prefix and the control plane restores
+  // only names that start with it, so the two must never differ.
+  // `--set key=null` removes the key, which is what `helm upgrade
+  // --reuse-values` leaves an install from before this value with.
+  it.each([
+    [[], "repos-"],
+    [["snapshotBuilder.namePrefix=team-a-repos-"], "team-a-repos-"],
+    [["snapshotBuilder.namePrefix=null"], "repos-"],
+  ] as [string[], string][])("gives the builder and the control plane one snapshot name prefix (%p)", async (set, prefix) => {
+    const docs = await renderWith(["base.yaml"], set);
+    const prefixOf = (podSpec: { containers: { env: { name: string; value?: string }[] }[] } | undefined) =>
+      podSpec?.containers[0].env.find((e) => e.name === "SNAPSHOT_NAME_PREFIX")?.value;
+    expect(prefixOf(docs["CronJob/devbox-sandboxes/devbox-snapshot-builder"]?.spec.jobTemplate.spec.template.spec)).toBe(prefix);
+    expect(prefixOf(docs["Job/devbox-sandboxes/devbox-snapshot-builder-install"]?.spec.template.spec)).toBe(prefix);
+    expect(prefixOf(docs["Deployment/devbox/devbox-control-plane"]?.spec.template.spec)).toBe(prefix);
+  });
 });

@@ -403,3 +403,19 @@ describe("chart validation", () => {
     );
   });
 });
+
+describe("snapshotBuilder.namePrefix", () => {
+  // The prefix becomes part of a VolumeSnapshot's name, in front of a timestamp.
+  it.each(["", "Repos-", "-repos", "repos_", "repos.", "a".repeat(41)])(
+    "rejects %p through the schema",
+    async (prefix) => {
+      const stderr = await failure([`snapshotBuilder.namePrefix=${prefix}`]);
+      expect(stderr).toContain("values don't meet the specifications of the schema");
+      expect(stderr).toContain("namePrefix");
+    },
+  );
+
+  it.each(["repos-", "team-a-repos-", "r2", "a".repeat(40)])("accepts %p", async (prefix) => {
+    await renderWith(["base.yaml"], [`snapshotBuilder.namePrefix=${prefix}`]);
+  });
+});
