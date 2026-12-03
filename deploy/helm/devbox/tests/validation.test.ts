@@ -30,7 +30,7 @@ describe("chart validation", () => {
     ],
     [
       ["sandbox.privileged=true"],
-      "sandbox.privileged needs sandbox.runtimeClassName: a VM-grade runtime class such as Kata Containers",
+      "sandbox.privileged needs sandbox.runtimeClassName, and the class must be a VM-grade runtime such as Kata Containers",
     ],
     [
       ["gitlab.git.name=devbox"],

@@ -197,4 +197,41 @@ describe("parseSandboxExtraEnv", () => {
       );
     }
   });
+
+  it("rejects the tokens git sends from a sandbox", () => {
+    for (const name of [
+      "GITHUB_TOKEN",
+      "GITHUB_PROXY_TOKEN",
+      "GITLAB_TOKEN",
+      "GITLAB_PROXY_TOKEN",
+    ]) {
+      expect(() => parse({ [name]: "x" })).toThrow(
+        new Error(
+          `SANDBOX_EXTRA_ENV: ${name} is the token git sends from a sandbox; iron-proxy swaps in the real one, and a sandbox must not hold it`,
+        ),
+      );
+    }
+  });
+
+  it("rejects every name with the harness's own prefix", () => {
+    for (const name of [
+      "DEVBOX_BOOTSTRAP_DIR",
+      "DEVBOX_SCRIPTS_DIR",
+      "DEVBOX_PROMPTS_DIR",
+      "DEVBOX_SHARED_SKILLS_DIR",
+      "DEVBOX_RUNTIME_DIR",
+      "DEVBOX_ADDED_LATER",
+    ]) {
+      expect(() => parse({ [name]: "/workspace/x" })).toThrow(
+        new Error(
+          `SANDBOX_EXTRA_ENV: ${name} starts with DEVBOX_, which is for the harness's own settings`,
+        ),
+      );
+    }
+  });
+
+  it("accepts a name that only resembles a refused one", () => {
+    const env = { MY_DEVBOX_DIR: "/opt/x", GITHUB_TOKEN_HINT: "none", devbox_lower: "x" };
+    expect(parse(env)).toEqual(env);
+  });
 });

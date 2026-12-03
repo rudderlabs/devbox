@@ -75,6 +75,21 @@ class BootstrapStepsTests(unittest.TestCase):
         self.assertEqual(self.ran(), ["first", "second", "third"])
         self.assertIn(f"bootstrap: running {self.steps}/10-first.sh", result.stderr)
 
+    def test_the_order_does_not_depend_on_the_locale(self) -> None:
+        # In en_US.UTF-8 "a-lower" sorts before "B-upper". In the C locale,
+        # which the script uses, capitals come first.
+        self.step("a-lower.sh", self.logs("a-lower"))
+        self.step("B-upper.sh", self.logs("B-upper"))
+        self.step("9-nine.sh", self.logs("9-nine"))
+        self.step("10-ten.sh", self.logs("10-ten"))
+        for locale in ("en_US.UTF-8", "C.UTF-8", "C"):
+            self.log.unlink(missing_ok=True)
+            result = self.run_bootstrap(LC_ALL=locale, LANG=locale)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                self.ran(), ["10-ten", "9-nine", "B-upper", "a-lower"], locale
+            )
+
     def test_a_step_runs_whether_or_not_it_is_executable(self) -> None:
         self.step("10-plain.sh", self.logs("plain"), executable=False)
         self.step("20-exec.sh", self.logs("exec"), executable=True)

@@ -73,6 +73,9 @@ redis-server --daemonize yes --logfile /var/log/redis.log
   name order. It runs them after its own setup, so the iron-proxy CA is
   trusted and `git` is set up, and before the harness daemon starts. A file
   does not need the executable bit. Other files are ignored.
+- Start each name with two digits, such as `10-` and `20-`. The names are
+  sorted byte by byte (the C locale), whatever the image's locale is, so
+  `10-x.sh` runs before `9-x.sh`, and `B.sh` before `a.sh`.
 - A step runs each time a sandbox starts, which includes a sandbox that is
   recreated from its volume. `/workspace` is the task's volume and keeps what
   an earlier start wrote there; the rest of the file system is new each time.

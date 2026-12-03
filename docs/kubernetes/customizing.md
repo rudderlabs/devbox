@@ -211,6 +211,11 @@ sandbox:
   such as `HARNESS_MODEL`. Set those with the chart's own keys, such as
   `llm.model`, or with the top-level `extraEnv`, which sets the control
   plane's own variables ([Extra environment](#extra-environment)).
+- It also refuses the tokens git sends from a sandbox (`GITHUB_TOKEN`,
+  `GITHUB_PROXY_TOKEN`, `GITLAB_TOKEN`, `GITLAB_PROXY_TOKEN`) and every name
+  that starts with `DEVBOX_`. A token set here would be a live credential in
+  the sandbox. The `DEVBOX_` names are the harness's own paths, such as where
+  it looks for start-up steps.
 - A `$` in a value reaches the sandbox as you wrote it. The chart escapes it,
   so Kubernetes does not replace `$(NAME)` in a value with one of the control
   plane's own variables.
@@ -411,7 +416,10 @@ give you the parts to build it:
   Kata Containers, or Sysbox.
 - **With a VM-grade runtime, a privileged sandbox container**,
   `sandbox.privileged: true`. The chart refuses it without a runtime class,
-  because on plain runc a privileged sandbox is root on the node. Your
+  because on plain runc a privileged sandbox is root on the node. It checks
+  only that a class is named, not what the class is: a class that runs runc,
+  crun or another runtime sharing the node's kernel passes the check and is
+  just as unsafe, so the install notes repeat the warning. Your
   cluster's Pod Security settings must also allow privileged pods in
   `devbox-sandboxes`.
   - On Kata Containers, a privileged container is given the host's devices
