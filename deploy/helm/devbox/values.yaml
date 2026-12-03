@@ -255,6 +255,13 @@ snapshotBuilder:
   suspend: false
   # -- Number of repo snapshots kept.
   keep: 3
+  # -- Start of every repo snapshot's name; the builder adds a UTC timestamp.
+  # The control plane restores workspaces only from snapshots with this
+  # prefix, and the builder prunes only those. Change it when something else
+  # in the sandbox namespace makes or reads VolumeSnapshots named `repos-…`.
+  # Pick one that no other prefix used there begins with, and that begins
+  # with none of them.
+  namePrefix: "repos-"
 
 ingress:
   webhooks:
