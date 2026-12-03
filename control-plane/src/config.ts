@@ -8,6 +8,7 @@ import {
   parseSandboxExtraEnv,
   parseSandboxGitIdentity,
   parseSandboxGitlabGitIdentity,
+  parseSandboxLabels,
   parseSandboxRuntimeConfig,
 } from "./sandboxConfig";
 
@@ -156,6 +157,9 @@ export const config = {
     // Commit identity for sandboxes; see sandboxConfig.ts.
     gitIdentity: parseSandboxGitIdentity(process.env),
     gitlabGitIdentity: parseSandboxGitlabGitIdentity(process.env),
+    // Labels for every sandbox, for an OpenSandbox server whose pod template
+    // is not devbox's; see sandboxConfig.ts.
+    sandboxLabels: parseSandboxLabels(process.env),
     // Only the reviewed HARNESS_* names in forwardedEnv.ts cross into the
     // sandbox. New harness settings require an explicit contract update, so
     // platform-injected variables and stray control-plane values stay out. Real

@@ -265,6 +265,8 @@ export type PvcPod = {
   sandboxId: string | null;
   phase: string | undefined;
   deleting: boolean;
+  // The pod's labels. Kubernetes only: the Docker runtime has none to check.
+  labels?: Record<string, string>;
 };
 
 // Pods in `namespace` that mount `pvcName`. Ground truth for "what is on this
@@ -294,5 +296,6 @@ export async function listPodsUsingPvc(opts: {
         (p.metadata?.name?.endsWith("-0") ? p.metadata.name.slice(0, -2) : null),
       phase: p.status?.phase,
       deleting: p.metadata?.deletionTimestamp !== undefined,
+      labels: p.metadata?.labels ?? {},
     }));
 }

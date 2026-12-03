@@ -59,6 +59,7 @@ import {
   checkNoOtherOpenSandbox,
   checkStorage,
   checkTools,
+  requireBundledOpenSandbox,
   requireImageValues,
   requireStorageValues,
 } from "./preflight";
@@ -291,6 +292,7 @@ export async function install(
   const values0 = chartValues(cfg, deps.target.values, {}, overlay);
   requireStorageValues(values0);
   requireImageValues(values0);
+  requireBundledOpenSandbox(values0);
 
   // The tokens come before the cluster probes: a bad token fails in seconds,
   // a probe can take minutes.

@@ -2,10 +2,47 @@
 Fails rendering with a clear message when a required value is missing.
 Renders nothing.
 */ -}}
-{{- /* The OpenSandbox subchart's namespaceOverride, the policies and the
-selectors all assume the release namespace devbox. */ -}}
+{{- $existing := .Values.existingOpenSandbox | default dict }}
+{{- if include "devbox.bundledOpenSandbox" . }}
+{{- /* The OpenSandbox subchart's namespaceOverride and its server's config
+name the namespaces devbox and devbox-sandboxes. */ -}}
 {{- if ne .Release.Namespace "devbox" }}
-{{- fail "install the release in namespace devbox (sandboxes run in devbox-sandboxes)" }}
+{{- fail "install the release in namespace devbox (sandboxes run in devbox-sandboxes); another namespace needs an existing OpenSandbox (opensandbox.enabled false)" }}
+{{- end }}
+{{- /* A forgotten switch would install a second OpenSandbox in the cluster. */ -}}
+{{- range $key := list "address" "apiKeySecret" "sandboxNamespace" "serverNamespace" "serverPodLabels" }}
+{{- if index $existing $key }}
+{{- fail (printf "existingOpenSandbox.%s is set but opensandbox.enabled is true: set opensandbox.enabled to false to use an existing OpenSandbox" $key) }}
+{{- end }}
+{{- end }}
+{{- else }}
+{{- range $key := list "address" "sandboxNamespace" "serverNamespace" "serverPodLabels" }}
+{{- if not (index $existing $key) }}
+{{- fail (printf "opensandbox.enabled is false: existingOpenSandbox.%s is required (docs/kubernetes/existing-opensandbox.md)" $key) }}
+{{- end }}
+{{- end }}
+{{- /* The SDK takes host:port; a scheme or a path would be read as part of the host. */ -}}
+{{- if not (regexMatch "^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?:[0-9]{1,5}$" $existing.address) }}
+{{- fail (printf "existingOpenSandbox.address: must be <host>:<port> without a scheme or a path, got %q" $existing.address) }}
+{{- end }}
+{{- range $key := list "sandboxNamespace" "serverNamespace" }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" (index $existing $key)) }}
+{{- fail (printf "existingOpenSandbox.%s: %q is not a namespace name" $key (index $existing $key)) }}
+{{- end }}
+{{- end }}
+{{- /* The release namespace holds the real tokens and iron-proxy's CA key. */ -}}
+{{- if eq $existing.sandboxNamespace .Release.Namespace }}
+{{- fail "existingOpenSandbox.sandboxNamespace: sandboxes cannot run in the release namespace, which holds the real tokens" }}
+{{- end }}
+{{- end }}
+{{- /* OpenSandbox's server refuses a sandbox with a label under
+opensandbox.io/, and its controller sets the ones under a subdomain of it on
+every pod itself. The other names are devbox's: the two it selects sandboxes
+by, and the three the control plane sets on every sandbox. */ -}}
+{{- range $key, $value := .Values.sandbox.podLabels }}
+{{- if or (regexMatch "^([a-z0-9.-]+\\.)?opensandbox\\.io/" $key) (has $key (list "app.kubernetes.io/part-of" "app.kubernetes.io/component" "task_id" "external_id" "source")) }}
+{{- fail (printf "sandbox.podLabels: %q is set by devbox or OpenSandbox; use another name" $key) }}
+{{- end }}
 {{- end }}
 {{- if not .Values.storage.storageClass }}
 {{- fail "storage.storageClass is required: the StorageClass for task workspaces" }}
@@ -18,7 +55,9 @@ selectors all assume the release namespace devbox. */ -}}
 {{- end }}
 {{- /* On plain runc a privileged container is root on the node. This checks
 only that a class is named: the chart cannot tell what runtime a class is, so
-NOTES.txt repeats the warning when privileged is on. */ -}}
+NOTES.txt repeats the warning when privileged is on. With an existing
+OpenSandbox both values only shape the reference template, and NOTES.txt says
+that instead. */ -}}
 {{- if and .Values.sandbox.privileged (not .Values.sandbox.runtimeClassName) }}
 {{- fail "sandbox.privileged needs sandbox.runtimeClassName, and the class must be a VM-grade runtime such as Kata Containers: on runc, or any runtime that shares the node's kernel, a privileged sandbox is root on the node" }}
 {{- end }}

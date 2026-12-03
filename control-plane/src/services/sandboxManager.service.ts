@@ -30,7 +30,12 @@ export type DockerVolumeClient = Pick<
   | "getSandboxContainerStatus"
 >;
 
-import { PvcNotFoundError, SandboxCreateError, SandboxFilesTimeoutError } from "../errors";
+import {
+  PvcNotFoundError,
+  SandboxCreateError,
+  SandboxFilesTimeoutError,
+  SandboxLabelsMissingError,
+} from "../errors";
 import type { GitIdentity } from "../sandboxConfig";
 import type { HarnessEvent } from "../types/harnessEvent";
 import { experimentalEnvName } from "./experimentalFlags";
@@ -81,6 +86,15 @@ export type SandboxManagerOptions = {
   // The commit identity for repos on the GitLab instance; the harness applies
   // it per repo (HARNESS_GITLAB_GIT_NAME / _EMAIL).
   gitlabGitIdentity?: GitIdentity;
+  // Labels for every sandbox (SANDBOX_LABELS), sent with the control plane's
+  // own tags as the sandbox's metadata. OpenSandbox's Kubernetes runtime
+  // copies metadata onto the sandbox's pod as labels.
+  sandboxLabels?: Record<string, string>;
+  // How long, and how often, the control plane looks for a new sandbox's pod
+  // to check those labels on it. Defaults: 30 s, every second. Tests shorten
+  // them.
+  labelCheckTimeoutMs?: number;
+  labelCheckIntervalMs?: number;
   // Where each task's workspace volume is minted from (see config.ts):
   // k8s → PVC from the latest ready VolumeSnapshot in `pvcNamespace`, resolved
   // at creation time so each task gets the freshest repos; docker → Docker
@@ -115,6 +129,9 @@ export type SandboxManagerOptions = {
   gitlabBaseUrl?: string;
 };
 
+// A pod, or a Docker container, known to belong to a sandbox.
+type SandboxPod = PvcPod & { sandboxId: string };
+
 // Contract with the sandbox image (harness/Dockerfile): it installs the task
 // runner at this path. SDK's default entrypoint (`tail -f /dev/null`) would
 // override the image's ENTRYPOINT, so we pass this explicitly.
@@ -134,6 +151,9 @@ export class SandboxManager {
   private readonly reconcileFilesTimeoutMs: number;
   private readonly gitIdentity: GitIdentity | undefined;
   private readonly gitlabGitIdentity: GitIdentity | undefined;
+  private readonly sandboxLabels: Record<string, string>;
+  private readonly labelCheckTimeoutMs: number;
+  private readonly labelCheckIntervalMs: number;
   private readonly sandboxRuntime: "k8s" | "docker";
   private readonly reposBaseVolume: string;
   private readonly docker: DockerVolumeClient;
@@ -170,6 +190,9 @@ export class SandboxManager {
     this.reconcileFilesTimeoutMs = opts.reconcileFilesTimeoutMs;
     this.gitIdentity = opts.gitIdentity;
     this.gitlabGitIdentity = opts.gitlabGitIdentity;
+    this.sandboxLabels = opts.sandboxLabels ?? {};
+    this.labelCheckTimeoutMs = opts.labelCheckTimeoutMs ?? 30_000;
+    this.labelCheckIntervalMs = opts.labelCheckIntervalMs ?? 1_000;
     this.sandboxRuntime = opts.sandboxRuntime;
     this.reposBaseVolume = opts.reposBaseVolume;
     this.docker = opts.docker ?? dockerClient;
@@ -302,6 +325,19 @@ export class SandboxManager {
       throw new SandboxCreateError(task.taskId, err);
     }
     this.handles.set(sandbox.id, sandbox);
+    try {
+      await this.checkPodLabels(task.taskId, sandbox.id, pvcName);
+    } catch (err) {
+      // The sandbox is already killed. The volume was minted for it alone.
+      await this.tearDownPvc(pvcName).catch((teardownErr) => {
+        logger.error("pvc_leak: tearDownPvc failed after the sandbox label check", {
+          pvcName,
+          taskId: task.taskId,
+          message: teardownErr instanceof Error ? teardownErr.message : String(teardownErr),
+        });
+      });
+      throw err;
+    }
     return { sandboxId: sandbox.id, pvcName };
   }
 
@@ -344,19 +380,27 @@ export class SandboxManager {
 
     // A CP pod that died mid-create, or a client that gave up before the server
     // did, leaves a sandbox no task row points at, sitting on this PVC. Reuse it.
-    let existing: string | null;
+    let existing: SandboxPod | null;
     try {
-      existing = await this.findSandboxOnPvc(params.pvcName, params.taskId);
+      existing = await this.findSandboxPodOnPvc(params.pvcName, params.taskId);
     } catch (err) {
       throw new SandboxCreateError(params.taskId, err);
     }
     if (existing) {
+      // An adopted sandbox is held to the same rule as a new one. Its labels
+      // came with the pod listing that found it, so this costs no call.
+      const missing = this.missingLabels(existing.labels);
+      if (missing.length > 0) {
+        const err = new SandboxLabelsMissingError(params.taskId, existing.sandboxId, missing);
+        await this.killUnlabelledSandbox(params.taskId, existing.sandboxId, err);
+        throw err;
+      }
       logger.warn("adopted the sandbox already mounting the PVC instead of creating", {
         taskId: params.taskId,
         pvcName: params.pvcName,
-        sandboxId: existing,
+        sandboxId: existing.sandboxId,
       });
-      return existing;
+      return existing.sandboxId;
     }
 
     let sandbox: Sandbox;
@@ -381,7 +425,94 @@ export class SandboxManager {
       throw new SandboxCreateError(params.taskId, err);
     }
     this.handles.set(sandbox.id, sandbox);
+    // The task's volume is kept whatever this finds: it holds the task's work.
+    await this.checkPodLabels(params.taskId, sandbox.id, params.pvcName);
     return sandbox.id;
+  }
+
+  // Whether sandboxes have labels to check: SANDBOX_LABELS is set, on
+  // Kubernetes. The Docker runtime has no pods, and with no labels configured
+  // (the bundled OpenSandbox, whose pod template sets them) nothing is looked up.
+  private get checksLabels(): boolean {
+    return this.sandboxRuntime === "k8s" && Object.keys(this.sandboxLabels).length > 0;
+  }
+
+  // The configured labels a pod does not carry with the configured value.
+  private missingLabels(labels: Record<string, string> | undefined): string[] {
+    if (!this.checksLabels) return [];
+    return Object.entries(this.sandboxLabels)
+      .filter(([key, value]) => labels?.[key] !== value)
+      .map(([key, value]) => `${key}=${value}`);
+  }
+
+  // Confirms that a sandbox the control plane just created carries the
+  // configured labels on its pod, and kills it when that cannot be shown.
+  //
+  // The NetworkPolicies that keep a sandbox to iron-proxy select pods by these
+  // labels. They reach the pod only if the OpenSandbox server copies a
+  // sandbox's metadata onto it, which its Kubernetes runtime does but its API
+  // does not promise. So the labels are read back from the pod, found by the
+  // volume it mounts and not by any label.
+  //
+  // The pod is created by OpenSandbox's controller a moment after the create
+  // call returns, so it is looked for until `labelCheckTimeoutMs` has passed.
+  // No task has been delivered to the sandbox yet: its inbox file is written
+  // only after this returns. The pod can still run its idle harness for the
+  // time this takes, so the check bounds how long an unlabelled pod lives; it
+  // does not prevent one.
+  //
+  // Throws SandboxLabelsMissingError when the pod is there without the labels
+  // (never retried), and SandboxCreateError when the pod cannot be found or
+  // listed in time (retried like any provisioning failure, since that can be
+  // the controller being slow). Either way the sandbox is killed first.
+  private async checkPodLabels(taskId: string, sandboxId: string, pvcName: string): Promise<void> {
+    if (!this.checksLabels) return;
+    let failure: SandboxLabelsMissingError | SandboxCreateError;
+    try {
+      const deadline = Date.now() + this.labelCheckTimeoutMs;
+      let pod: PvcPod | undefined;
+      for (;;) {
+        const pods = await listPodsUsingPvc({ namespace: this.pvcNamespace, pvcName });
+        pod = pods.find((p) => p.sandboxId === sandboxId && !p.deleting);
+        if (pod || Date.now() >= deadline) break;
+        await new Promise((resolve) => setTimeout(resolve, this.labelCheckIntervalMs));
+      }
+      if (!pod) {
+        throw new Error(
+          `no pod of sandbox ${sandboxId} was listed on volume ${pvcName} within ` +
+            `${this.labelCheckTimeoutMs} ms, so its labels could not be checked`,
+        );
+      }
+      const missing = this.missingLabels(pod.labels);
+      if (missing.length === 0) return;
+      failure = new SandboxLabelsMissingError(taskId, sandboxId, missing);
+    } catch (err) {
+      failure = new SandboxCreateError(taskId, err);
+    }
+    await this.killUnlabelledSandbox(taskId, sandboxId, failure);
+    throw failure;
+  }
+
+  // Kills a sandbox that failed the label check. A failed kill is logged and
+  // never replaces `reason`: the caller throws that, and the sandbox still
+  // ends at its timeout.
+  private async killUnlabelledSandbox(
+    taskId: string,
+    sandboxId: string,
+    reason: Error,
+  ): Promise<void> {
+    logger.error("killing a sandbox whose pod labels could not be confirmed", {
+      taskId,
+      sandboxId,
+      message: reason.message,
+    });
+    await this.killSandbox(sandboxId).catch((killErr) => {
+      logger.error("sandbox_leak: could not kill a sandbox that failed the label check", {
+        taskId,
+        sandboxId,
+        message: killErr instanceof Error ? killErr.message : String(killErr),
+      });
+    });
   }
 
   // The sandbox whose pod mounts `pvcName`, or null. Keyed on the volume, not
@@ -392,6 +523,11 @@ export class SandboxManager {
   // confirmed alive against the lifecycle API; a Pending one is adopted as-is and
   // reconcile takes over once it is up.
   async findSandboxOnPvc(pvcName: string, taskId: string): Promise<string | null> {
+    return (await this.findSandboxPodOnPvc(pvcName, taskId))?.sandboxId ?? null;
+  }
+
+  // The same, with the pod it was found by, whose labels the caller checks.
+  private async findSandboxPodOnPvc(pvcName: string, taskId: string): Promise<SandboxPod | null> {
     const pods: PvcPod[] =
       this.sandboxRuntime === "docker"
         ? await this.docker.listContainersUsingVolume(pvcName)
@@ -403,7 +539,9 @@ export class SandboxManager {
     try {
       const info = await this.sdkManager.getSandboxInfo(pod.sandboxId);
       if (info.metadata?.task_id !== taskId) return null;
-      return classifySandboxLiveness(info) === "alive" ? pod.sandboxId : null;
+      return classifySandboxLiveness(info) === "alive"
+        ? { ...pod, sandboxId: pod.sandboxId }
+        : null;
     } catch (err) {
       if (SandboxManager.isNotFoundError(err)) return null;
       throw err;
@@ -512,13 +650,15 @@ export class SandboxManager {
   }
 
   // Server-side metadata tags — visible via listSandboxInfos. Shared by both
-  // create paths.
+  // create paths. The deployment's labels come first, so the control plane's
+  // own three tags can never be replaced by them.
   private buildSandboxMetadata(params: {
     taskId: string;
     externalId: string;
     source: string;
   }): Record<string, string> {
     return {
+      ...this.sandboxLabels,
       task_id: params.taskId,
       external_id: params.externalId,
       source: params.source,

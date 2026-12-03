@@ -4,7 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { CASES, helmTemplate } from "./render";
+import { CASE_NAMESPACES, CASES, helmTemplate } from "./render";
 
 const { parseAllDocuments } = createRequire(
   join(import.meta.dir, "..", "..", "..", "..", "control-plane", "package.json"),
@@ -16,7 +16,7 @@ const VALUES = join(import.meta.dir, "values");
 describe("rendered YAML", () => {
   for (const [name, files] of Object.entries(CASES)) {
     it(`has no duplicate keys: ${name}`, async () => {
-      const r = await helmTemplate(files.flatMap((f) => ["-f", join(VALUES, f)]));
+      const r = await helmTemplate(files.flatMap((f) => ["-f", join(VALUES, f)]), CASE_NAMESPACES[name]);
       expect(r.code).toBe(0);
       const errors = parseAllDocuments(r.stdout).flatMap((d) => d.errors.map((e) => e.message));
       expect(errors).toEqual([]);

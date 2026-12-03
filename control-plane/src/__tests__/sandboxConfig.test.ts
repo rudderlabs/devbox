@@ -4,6 +4,7 @@ import {
   parseSandboxExtraEnv,
   parseSandboxGitIdentity,
   parseSandboxGitlabGitIdentity,
+  parseSandboxLabels,
   parseSandboxRuntimeConfig,
 } from "../sandboxConfig";
 
@@ -114,6 +115,80 @@ describe("parseSandboxGitlabGitIdentity", () => {
       "SANDBOX_GITLAB_GIT_NAME and SANDBOX_GITLAB_GIT_EMAIL must be set together",
     );
   });
+});
+
+describe("parseSandboxLabels", () => {
+  const parse = (value: string) => parseSandboxLabels({ SANDBOX_LABELS: value });
+
+  it("is undefined when unset, empty or an empty object", () => {
+    expect(parseSandboxLabels({})).toBeUndefined();
+    expect(parse("  ")).toBeUndefined();
+    expect(parse("{}")).toBeUndefined();
+  });
+
+  it("parses a JSON object of labels", () => {
+    expect(
+      parse(
+        '{"app.kubernetes.io/part-of":"devbox","app.kubernetes.io/component":"sandbox","tier":""}',
+      ),
+    ).toEqual({
+      "app.kubernetes.io/part-of": "devbox",
+      "app.kubernetes.io/component": "sandbox",
+      tier: "",
+    });
+  });
+
+  it.each(["not json", "[]", '"a=b"', "null", "7"])(
+    "rejects %s, which is not a JSON object",
+    (value) => {
+      expect(() => parse(value)).toThrow(
+        new Error("SANDBOX_LABELS must be a JSON object of label names to values"),
+      );
+    },
+  );
+
+  it.each([
+    "-starts-with-a-dash",
+    "has space",
+    "Upper.Case/prefix",
+    "two/slashes/here",
+    `${"a".repeat(64)}`,
+  ])("rejects the name %s", (key) => {
+    expect(() => parse(JSON.stringify({ [key]: "x" }))).toThrow(
+      new Error(`SANDBOX_LABELS: "${key}" is not a label name`),
+    );
+  });
+
+  it.each([["has space"], ["-dash"], ["a".repeat(64)], [7], [null], [{ nested: "x" }]])(
+    "rejects the value %j",
+    (value) => {
+      expect(() => parse(JSON.stringify({ tier: value }))).toThrow(
+        new Error('SANDBOX_LABELS: the value of "tier" is not a label value'),
+      );
+    },
+  );
+
+  it.each(["opensandbox.io/id", "batch-sandbox.sandbox.opensandbox.io/pod-index"])(
+    "rejects %s, a label OpenSandbox sets itself",
+    (key) => {
+      expect(() => parse(JSON.stringify({ [key]: "x" }))).toThrow(
+        new Error(`SANDBOX_LABELS: "${key}" uses a prefix OpenSandbox sets itself`),
+      );
+    },
+  );
+
+  it("accepts a prefix that only ends like OpenSandbox's", () => {
+    expect(parse('{"notopensandbox.io/tier":"x"}')).toEqual({ "notopensandbox.io/tier": "x" });
+  });
+
+  it.each(["task_id", "external_id", "source"])(
+    "rejects %s, which the control plane sets",
+    (key) => {
+      expect(() => parse(JSON.stringify({ [key]: "x" }))).toThrow(
+        new Error(`SANDBOX_LABELS: "${key}" is set by the control plane on every sandbox`),
+      );
+    },
+  );
 });
 
 describe("parseSandboxExtraEnv", () => {

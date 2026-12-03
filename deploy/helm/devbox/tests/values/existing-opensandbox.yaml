@@ -1,0 +1,11 @@
+# An OpenSandbox that is already in the cluster: nothing of the bundled one is
+# installed, and the release need not be in namespace devbox.
+opensandbox: { enabled: false }
+existingOpenSandbox:
+  address: opensandbox-server.sandbox-system:80
+  apiKeySecret: sandbox-server-key
+  sandboxNamespace: shared-sandboxes
+  serverNamespace: sandbox-system
+  serverPodLabels: { app.kubernetes.io/name: opensandbox-server }
+sandbox:
+  podLabels: { example.com/egress: proxied }

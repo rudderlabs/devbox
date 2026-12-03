@@ -90,9 +90,21 @@ spec:
             - { name: API_ENABLED, value: "true" }
             - { name: API_PUBLIC_BASE_URL, value: {{ include "devbox.publicBaseUrl" . | quote }} }
             - { name: SANDBOX_RUNTIME, value: k8s }
+            {{- if include "devbox.bundledOpenSandbox" . }}
             - { name: OPENSANDBOX_DOMAIN, value: "opensandbox-server:80" }
             - name: OPENSANDBOX_API_KEY
               valueFrom: { secretKeyRef: { name: devbox-opensandbox, key: api-key } }
+            {{- else }}
+            - { name: OPENSANDBOX_DOMAIN, value: {{ .Values.existingOpenSandbox.address | quote }} }
+            {{- with .Values.existingOpenSandbox.apiKeySecret }}
+            - name: OPENSANDBOX_API_KEY
+              valueFrom: { secretKeyRef: { name: {{ . | quote }}, key: api-key } }
+            {{- end }}
+            # The existing server's pod template is not devbox's, so the control
+            # plane puts the labels on each sandbox it creates. The
+            # NetworkPolicies select devbox's sandboxes by them.
+            - { name: SANDBOX_LABELS, value: {{ include "devbox.sandboxPodLabels" . | fromYaml | toJson | quote }} }
+            {{- end }}
             - { name: PVC_NAMESPACE, value: {{ $sandboxNs | quote }} }
             - { name: PVC_STORAGE_CLASS, value: {{ .Values.storage.storageClass | quote }} }
             - { name: PVC_STORAGE_SIZE, value: {{ .Values.workspace.size | quote }} }

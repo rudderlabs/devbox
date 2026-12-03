@@ -3,7 +3,7 @@ import type { SandboxInfo } from "@alibaba-group/opensandbox";
 import { SandboxApiException } from "@alibaba-group/opensandbox";
 import type { LinearClient } from "@linear/sdk";
 import type { Task } from "../../db/schema";
-import { PvcNotFoundError, SandboxCreateError } from "../../errors";
+import { PvcNotFoundError, SandboxCreateError, SandboxLabelsMissingError } from "../../errors";
 import { fakeDefinitions, NO_WEBHOOK } from "../../integrations/__tests__/fakeIntegrations";
 import type { LinearTokenProvider } from "../../integrations/linear/tokenProvider";
 import type { Integration } from "../../integrations/types";
@@ -698,6 +698,24 @@ describe("TaskProcessorService", () => {
 
       expect(requeueForRetry).not.toHaveBeenCalled();
       expect(failTaskInbox).not.toHaveBeenCalled();
+    });
+
+    it("sandbox labels missing → fails the task at once, spends no retry", async () => {
+      // A first attempt, with the whole retry budget left.
+      const task = makeTask({ sandboxId: null, pvcName: "pvc-1" });
+      const err = new SandboxLabelsMissingError("task-1", "sbx-1", [
+        "app.kubernetes.io/part-of=devbox",
+      ]);
+
+      await handle().handleTaskError(task, err);
+
+      expect(requeueForRetry).not.toHaveBeenCalled();
+      expect(failTaskInbox).toHaveBeenCalledWith({
+        taskId: "task-1",
+        ownerId: "pod-test",
+        reason:
+          "Sandbox was stopped because it could not be isolated (infrastructure issue); check control-plane logs for details.",
+      });
     });
 
     it("unclassified error → failTask", async () => {

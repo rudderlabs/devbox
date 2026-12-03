@@ -24,6 +24,8 @@ Other pages:
   rotation.
 - [customizing.md](customizing.md): an external database, an Ingress, sandbox
   pod settings, integrations, a production example.
+- [existing-opensandbox.md](existing-opensandbox.md): a cluster that already
+  runs OpenSandbox.
 - [GitHub](../github.md): connecting devbox to GitHub as an App.
 - [Linear](../linear.md): connecting devbox to Linear.
 - [Jira](../jira.md): connecting devbox to Jira.
@@ -238,7 +240,8 @@ kubectl create namespace devbox
 kubectl create namespace devbox-sandboxes
 ```
 
-The names are fixed.
+The names are fixed, unless the chart uses an OpenSandbox that is already in
+the cluster ([existing-opensandbox.md](existing-opensandbox.md)).
 
 ### 2. Create the Secrets
 
@@ -618,3 +621,5 @@ affected.
 **"another OpenSandbox controller runs in namespace …"** or **"the OpenSandbox
 CRDs belong to Helm release …".** devbox bundles its own OpenSandbox and its
 sandbox template is part of the security model. Uninstall the other one first.
+If it has to stay, the chart can use it instead, installed with GitOps:
+[existing-opensandbox.md](existing-opensandbox.md).

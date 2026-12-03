@@ -1,4 +1,11 @@
 devbox is installed in namespace {{ .Release.Namespace }}; sandboxes run in {{ include "devbox.sandboxNamespace" . }}.
+{{- if not (include "devbox.bundledOpenSandbox" .) }}
+
+devbox uses the OpenSandbox server at {{ .Values.existingOpenSandbox.address }} and installed none of its own.
+That server's pod template is not devbox's. What devbox's sandbox pods need from it:
+  kubectl -n {{ .Release.Namespace }} get configmap devbox-sandbox-template -o 'jsonpath={.data.batchsandbox-template\.yaml}'
+See docs/kubernetes/existing-opensandbox.md.
+{{- end }}
 {{- $ing := .Values.ingress }}
 {{- if or $ing.webhooks.enabled $ing.api.enabled }}
 
@@ -18,8 +25,13 @@ WARNING: the {{ $role }} Ingress has no TLS. Terminate TLS in front of it (a loa
 {{- end }}
 {{- end }}
 {{- if .Values.sandbox.privileged }}
+{{- if include "devbox.bundledOpenSandbox" . }}
 
 WARNING: sandbox.privileged is on, so every sandbox container runs privileged, with runtime class {{ .Values.sandbox.runtimeClassName | quote }}. The chart cannot check what that class is. It must be a VM-grade runtime such as Kata Containers: on runc, or any runtime that shares the node's kernel, a privileged sandbox is root on the node.
+{{- else }}
+
+WARNING: sandbox.privileged is on, but with an existing OpenSandbox it only changes the reference template in the ConfigMap devbox-sandbox-template. A sandbox runs privileged only when that server's own template, or an admission policy, makes it so, and the chart's runtime class check does not cover either. A template applies to every sandbox of its server: on a shared server, copying this setting into the template makes every user's sandboxes privileged.
+{{- end }}
 {{- end }}
 
 Installed with `bun run k8s:install`: {{ if not $ing.api.enabled }}run

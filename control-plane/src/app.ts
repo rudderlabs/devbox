@@ -52,6 +52,7 @@ export function createApp(integrationConfigs: ReadonlyMap<string, unknown>): App
     reconcileFilesTimeoutMs: config.opensandbox.reconcileFilesTimeoutMs,
     gitIdentity: config.opensandbox.gitIdentity,
     gitlabGitIdentity: config.opensandbox.gitlabGitIdentity,
+    sandboxLabels: config.opensandbox.sandboxLabels,
     sandboxRuntime: config.opensandbox.sandboxRuntime,
     reposBaseVolume: config.opensandbox.reposBaseVolume,
     snapshotNamePrefix: config.opensandbox.snapshotNamePrefix,

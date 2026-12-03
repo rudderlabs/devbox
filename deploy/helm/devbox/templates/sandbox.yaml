@@ -3,20 +3,33 @@
 # NetworkPolicy, no ServiceAccount token. Env cannot come from here; the
 # control plane passes it (K8S_EGRESS_ENV). The server reads this file once at
 # startup: `bun run k8s:install` restarts it when the template changes.
+#
+# With an existing OpenSandbox (opensandbox.enabled false) nothing mounts this
+# ConfigMap: that server has a template of its own, which devbox does not
+# control. It is rendered as the reference for what devbox's sandbox pods
+# need from it (docs/kubernetes/existing-opensandbox.md). It then carries no
+# labels: a template is for every sandbox of its server, and devbox's labels
+# belong only on devbox's, where the control plane puts them.
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: devbox-sandbox-template
   namespace: {{ .Release.Namespace }}
   labels: {{- include "devbox.labels" . | nindent 4 }}
+  {{- if not (include "devbox.bundledOpenSandbox" .) }}
+  annotations:
+    devbox.io/reference-only: "true"
+  {{- end }}
 data:
   batchsandbox-template.yaml: |
     metadata: {}
     spec:
       replicas: 1
       template:
+        {{- if include "devbox.bundledOpenSandbox" . }}
         metadata:
-          labels: {{- include "devbox.selectorLabels" "sandbox" | nindent 12 }}
+          labels: {{- include "devbox.sandboxPodLabels" . | nindent 12 }}
+        {{- end }}
         spec:
           restartPolicy: Never
           enableServiceLinks: false
@@ -38,7 +51,7 @@ data:
           {{- end }}
           volumes:
             - name: iron-proxy-ca
-              configMap: { name: iron-proxy-ca-cert }
+              configMap: { name: {{ include "devbox.caConfigMap" . }} }
             {{- with .Values.sandbox.extraVolumes }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

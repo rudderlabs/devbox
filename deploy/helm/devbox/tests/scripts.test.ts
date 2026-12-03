@@ -124,6 +124,23 @@ describe("bootstrap.sh", () => {
     expect(existsSync(obj("devbox-sandboxes", "configmap", "iron-proxy-ca-cert", "tls.key"))).toBe(false);
   });
 
+  it("with an existing OpenSandbox, generates no API key and uses the CA ConfigMap name it is given", async () => {
+    const r = await runScript("bootstrap.sh", {
+      ...env,
+      RELEASE_NAMESPACE: "agents",
+      SANDBOX_NAMESPACE: "shared-sandboxes",
+      BUNDLED_OPENSANDBOX: "false",
+      CA_CONFIGMAP: "devbox-iron-proxy-ca-cert",
+    });
+    expect(r.code).toBe(0);
+    expect(existsSync(obj("agents", "secret", "devbox-opensandbox"))).toBe(false);
+    expect(r.stdout).not.toContain("devbox-opensandbox");
+    const cert = read("agents", "secret", "devbox-iron-proxy-ca", "tls.crt");
+    expect(read("shared-sandboxes", "configmap", "devbox-iron-proxy-ca-cert", "ca.crt")).toBe(cert);
+    // A ConfigMap of the plain name in the shared namespace is another workload's.
+    expect(existsSync(obj("shared-sandboxes", "configmap", "iron-proxy-ca-cert"))).toBe(false);
+  });
+
   it("never replaces existing values on a re-run", async () => {
     await runScript("bootstrap.sh", env);
     const before = ["devbox-opensandbox/api-key", "devbox-postgres/password", "devbox-iron-proxy-ca/tls.crt"].map(

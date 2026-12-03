@@ -8,6 +8,9 @@ kubeVersion: ">=1.27.0-0"
 dependencies:
   - name: opensandbox
     version: 0.2.2
+    # false uses an OpenSandbox that is already in the cluster
+    # (existingOpenSandbox in values.yaml).
+    condition: opensandbox.enabled
 
 # charts/opensandbox-0.2.2.tgz is vendored (hack/vendor-opensandbox.sh); its
 # values live under `opensandbox:` in values.yaml.

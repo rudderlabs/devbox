@@ -1,6 +1,12 @@
 # Sandboxes may reach only iron-proxy, and only the OpenSandbox server may
 # reach them. Ports are container ports: policies apply
 # after the Service's port mapping.
+#
+# With an existing OpenSandbox the sandbox namespace is shared with that
+# server's other users. Every policy there selects devbox's own pods by both
+# of their labels, and devbox's sandboxes carry them because the control plane
+# sets them on each sandbox (SANDBOX_LABELS), whatever the server's own pod
+# template says.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -13,8 +19,14 @@ spec:
   policyTypes: [Ingress, Egress]
   ingress:
     - from:
+        {{- if include "devbox.bundledOpenSandbox" . }}
         - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Release.Namespace }} } }
           podSelector: { matchLabels: { app.kubernetes.io/component: opensandbox-server } }
+        {{- else }}
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Values.existingOpenSandbox.serverNamespace }} } }
+          podSelector:
+            matchLabels: {{- toYaml .Values.existingOpenSandbox.serverPodLabels | nindent 14 }}
+        {{- end }}
   egress:
     - to:
         - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ .Release.Namespace }} } }
@@ -38,15 +50,22 @@ spec:
   ingress:
     - from:
         - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: {{ include "devbox.sandboxNamespace" . }} } }
+          {{- if include "devbox.bundledOpenSandbox" . }}
           podSelector: { matchLabels: { app.kubernetes.io/component: sandbox } }
+          {{- else }}
+          podSelector:
+            matchLabels: {{- include "devbox.selectorLabels" "sandbox" | nindent 14 }}
+          {{- end }}
       ports:
         - { protocol: UDP, port: 5353 }
         - { protocol: TCP, port: 5353 }
         - { protocol: TCP, port: 8080 }
         - { protocol: TCP, port: 8443 }
+{{- if include "devbox.bundledOpenSandbox" . }}
 ---
 # The server's /sandboxes/{id}/proxy/{port} endpoint skips the API key, so
-# only the control plane may reach it.
+# only the control plane may reach it. An existing server is not devbox's to
+# put a policy on: who may reach it is its operator's to decide.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -59,6 +78,7 @@ spec:
   ingress:
     - from:
         - podSelector: { matchLabels: { app.kubernetes.io/component: control-plane } }
+{{- end }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -84,7 +104,12 @@ metadata:
   namespace: {{ include "devbox.sandboxNamespace" . }}
   labels: {{- include "devbox.labels" . | nindent 4 }}
 spec:
+  {{- if include "devbox.bundledOpenSandbox" . }}
   podSelector: { matchLabels: { app.kubernetes.io/component: snapshot-builder } }
+  {{- else }}
+  podSelector:
+    matchLabels: {{- include "devbox.selectorLabels" "snapshot-builder" | nindent 6 }}
+  {{- end }}
   policyTypes: [Ingress, Egress]
   egress:
     - ports:

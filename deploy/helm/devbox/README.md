@@ -27,6 +27,12 @@ docker run --rm -v "$PWD/deploy/helm/devbox:/helm-docs" jnorwood/helm-docs:v1.14
 | controlPlane.resources.requests.memory | string | `"256Mi"` |  |
 | controlPlane.terminationGracePeriodSeconds | int | `150` | Seconds between SIGTERM and SIGKILL. At least the rest of one task's reconcile (up to 90s when platforms are slow: shutdown stops after the event in hand) plus SHUTDOWN_DRAIN_MS (10s) for in-flight provisions and integration hooks. If you raise SHUTDOWN_DRAIN_MS (through extraEnv), raise this by as much. |
 | database.existingSecret | string | `""` | With postgresql.enabled false: a Secret with key `DATABASE_URL`. |
+| existingOpenSandbox | object | `{"address":"","apiKeySecret":"","sandboxNamespace":"","serverNamespace":"","serverPodLabels":{}}` | An OpenSandbox that is already installed in the cluster, used when `opensandbox.enabled` is false. Read docs/kubernetes/existing-opensandbox.md first: its sandbox pod template and the namespace it shares become yours to secure. |
+| existingOpenSandbox.address | string | `""` | Required. The server's address as the control plane reaches it: `<host>:<port>`, plain HTTP, for example `opensandbox-server.sandbox-system:80`. |
+| existingOpenSandbox.apiKeySecret | string | `""` | Name of a Secret in the release namespace (key `api-key`) that holds the server's API key. Empty when the server takes requests without a key. |
+| existingOpenSandbox.sandboxNamespace | string | `""` | Required. The namespace that server creates sandboxes in. It must exist. devbox neither creates nor deletes it, and it cannot be the release namespace. |
+| existingOpenSandbox.serverNamespace | string | `""` | Required. The namespace the server's pods run in. |
+| existingOpenSandbox.serverPodLabels | object | `{}` | Required. Labels that select the server's pods there. Only they may open connections to devbox's sandboxes. |
 | extraEnv | list | `[]` | Extra control-plane env. Only explicitly allowlisted HARNESS_* settings reach sandboxes; never put a real secret in a forwarded name. |
 | extraManifests | list | `[]` | Extra manifests, rendered with tpl. |
 | git.email | string | `"devbox@users.noreply.github.com"` |  |
@@ -101,6 +107,7 @@ docker run --rm -v "$PWD/deploy/helm/devbox:/helm-docs" jnorwood/helm-docs:v1.14
 | llm.reasoningEffort | string | `""` | Default reasoning effort. OpenAI: none, minimal, low, medium, high, xhigh. Anthropic: low, medium, high, xhigh, max. Empty uses each stage's default. |
 | llm.stages | object | `{}` | Per-stage model and reasoning-effort overrides. Keys: orientation, planning, planReview, implementation, distillation, review, followup. |
 | opensandbox | object | see values.yaml | The vendored OpenSandbox chart. Change with care: the sandbox template and its namespace are part of devbox's security model. |
+| opensandbox.enabled | bool | `true` | Installs the bundled OpenSandbox: its controller, CRDs, cluster roles and server. `false` installs none of it and uses `existingOpenSandbox`, for a cluster that already runs OpenSandbox. A cluster takes only one. |
 | postgresql.enabled | bool | `true` | A minimal bundled Postgres for trying devbox: no backups, HA or automated upgrades. |
 | postgresql.image | string | `"postgres:18"` |  |
 | postgresql.size | string | `"10Gi"` | Size of the database volume. |
@@ -113,6 +120,7 @@ docker run --rm -v "$PWD/deploy/helm/devbox:/helm-docs" jnorwood/helm-docs:v1.14
 | sandbox.maxConcurrent | int | `5` | Most sandboxes running at once. |
 | sandbox.memory | string | `"8Gi"` | Memory of each sandbox. |
 | sandbox.nodeSelector | object | `{}` | Node selector for sandbox pods. |
+| sandbox.podLabels | object | `{}` | Extra labels on every sandbox pod, for example one your admission policies select by. devbox's own two labels and the names OpenSandbox and the control plane set are refused. |
 | sandbox.privileged | bool | `false` | Run the sandbox container privileged, for a harness image that runs Docker inside the sandbox on a VM-grade runtime such as Kata Containers. Needs `sandbox.runtimeClassName`: on plain runc a privileged sandbox is root on the node. Not for Sysbox, which does not support privileged pods and does not need one. |
 | sandbox.runtimeClassName | string | `""` | Runtime class for sandbox pods (for example Kata or gVisor). |
 | sandbox.tolerations | list | `[]` | Tolerations for sandbox pods. |

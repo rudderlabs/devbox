@@ -82,6 +82,17 @@ export function requireImageValues(values: Values): void {
   }
 }
 
+// The installer creates the namespaces, restarts the bundled server and
+// uninstalls by those fixed names, so it cannot serve a chart that uses an
+// OpenSandbox it did not install.
+export function requireBundledOpenSandbox(values: Values): void {
+  if (get(values, "opensandbox", "enabled") === false) {
+    fail(
+      "opensandbox.enabled is false: bun run k8s:install installs only the bundled OpenSandbox; to use one that is already in the cluster, install the chart yourself (docs/kubernetes/existing-opensandbox.md)",
+    );
+  }
+}
+
 export async function checkStorage(
   k: Kube,
   values: Values,

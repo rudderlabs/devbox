@@ -55,6 +55,30 @@ export class SandboxCreateError extends Error {
   }
 }
 
+// Thrown when a sandbox's pod does not carry a label the control plane sent as
+// the sandbox's metadata (SANDBOX_LABELS). The NetworkPolicies that keep a
+// sandbox to iron-proxy select pods by those labels, so such a pod is outside
+// them. The sandbox has been killed by the time this is thrown. Unlike
+// SandboxCreateError it is not retried: the server would treat the next
+// sandbox the same way, and each try starts another pod outside the policies.
+export class SandboxLabelsMissingError extends Error {
+  constructor(
+    public taskId: string,
+    public sandboxId: string,
+    public missing: string[],
+  ) {
+    super(
+      `sandbox ${sandboxId} of task ${taskId} was stopped: its pod does not carry the label(s) ` +
+        `${missing.join(", ")}. The OpenSandbox server did not put the sandbox's metadata on its ` +
+        "pod as labels, so the NetworkPolicies that select devbox's sandboxes do not apply to it",
+    );
+    this.name = "SandboxLabelsMissingError";
+    if (Error.captureStackTrace) {
+      Error.captureStackTrace(this, SandboxLabelsMissingError);
+    }
+  }
+}
+
 // A request-level failure the API controller maps straight to its status and
 // error body. The message is user-facing: never put internals in it.
 export class ApiError extends Error {

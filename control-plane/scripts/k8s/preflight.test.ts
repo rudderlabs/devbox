@@ -8,6 +8,7 @@ import {
   checkStorage,
   checkTools,
   K8sPreflightError,
+  requireBundledOpenSandbox,
   requireImageValues,
 } from "./preflight";
 import { KubeError, kube, type RunResult } from "./run";
@@ -207,6 +208,21 @@ describe("checkStorage", () => {
       ),
     );
     f.done();
+  });
+});
+
+describe("requireBundledOpenSandbox", () => {
+  it("passes when the bundled OpenSandbox is on or left to the chart's default", () => {
+    expect(() => requireBundledOpenSandbox({})).not.toThrow();
+    expect(() => requireBundledOpenSandbox({ opensandbox: { enabled: true } })).not.toThrow();
+  });
+
+  it("refuses a target that turns it off: the installer cannot install that layout", () => {
+    expect(() => requireBundledOpenSandbox({ opensandbox: { enabled: false } })).toThrow(
+      new K8sPreflightError(
+        "opensandbox.enabled is false: bun run k8s:install installs only the bundled OpenSandbox; to use one that is already in the cluster, install the chart yourself (docs/kubernetes/existing-opensandbox.md)",
+      ),
+    );
   });
 });
 
