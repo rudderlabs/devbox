@@ -1,9 +1,10 @@
 #!/bin/sh
 # Builds a repo snapshot: clones or fetches the configured repos
 # into the scratch volume, flushes them to disk, creates a VolumeSnapshot
-# repos-<UTC timestamp>, waits until it is ready and deletes all but the
-# newest $KEEP. The control plane restores each task's workspace from the
-# newest ready snapshot.
+# <SNAPSHOT_NAME_PREFIX><UTC timestamp> (repos-<UTC timestamp> by default),
+# waits until it is ready and deletes all but the newest $KEEP. The control
+# plane restores each task's workspace from the newest ready snapshot with
+# that prefix.
 #
 # Trusted and clone-only: it reads the real GitHub token, and the GitLab
 # token when gitlab.baseUrl is set (from the release namespace, through the
@@ -15,7 +16,7 @@ KUBECTL="${KUBECTL:-kubectl}"
 GIT="${GIT:-git}"
 REPOS_DIR="${REPOS_DIR:-/repos}"
 : "${REPOS:?}" "${RELEASE_NAMESPACE:?}" "${SANDBOX_NAMESPACE:?}" "${GITHUB_SECRET:?}"
-: "${SCRATCH_PVC:?}" "${SNAPSHOT_CLASS:?}" "${KEEP:?}"
+: "${SCRATCH_PVC:?}" "${SNAPSHOT_CLASS:?}" "${KEEP:?}" "${SNAPSHOT_NAME_PREFIX:?}"
 
 GITLAB_BASE_URL="${GITLAB_BASE_URL:-}"
 GITLAB_BASE_URL="${GITLAB_BASE_URL%/}"
@@ -106,7 +107,7 @@ if grep -lsE "x-access-token|github_pat_|gh[opsu]_|oauth2:|glpat-" "$REPOS_DIR"/
 fi
 sync
 
-name="repos-${SNAPSHOT_TIMESTAMP:-$(date -u +%Y%m%d%H%M%S)}"
+name="${SNAPSHOT_NAME_PREFIX}${SNAPSHOT_TIMESTAMP:-$(date -u +%Y%m%d%H%M%S)}"
 "$KUBECTL" create -f - <<EOF
 apiVersion: snapshot.storage.k8s.io/v1
 kind: VolumeSnapshot
@@ -127,13 +128,15 @@ EOF
 echo "snapshot $name is ready"
 
 # Oldest first; delete all but the newest $KEEP of this builder's own
-# snapshots: both labels and the repos- name, so a snapshot made by hand in
-# this namespace is never pruned. awk instead of `head -n -N`, which BSD head
-# rejects. Same labels as control-plane/src/clients/repoSnapshots.ts.
+# snapshots: both labels and a name that starts with the prefix, so a
+# snapshot made by hand in this namespace, or by a builder with another
+# prefix, is never pruned. The prefix is compared as plain text, not as a
+# pattern. awk instead of `head -n -N`, which BSD head rejects. Same labels
+# as control-plane/src/clients/repoSnapshots.ts.
 "$KUBECTL" get volumesnapshot -n "$SANDBOX_NAMESPACE" \
   -l app.kubernetes.io/component=repo-snapshot,app.kubernetes.io/managed-by=devbox-snapshot-builder \
   --sort-by=.metadata.creationTimestamp -o name \
-  | awk -v keep="$KEEP" '/\/repos-[^\/]*$/ { l[++n] = $0 } END { for (i = 1; i <= n - keep; i++) print l[i] }' \
+  | awk -v keep="$KEEP" -v prefix="$SNAPSHOT_NAME_PREFIX" '{ name = $0; sub(/.*\//, "", name) } index(name, prefix) == 1 { l[++n] = $0 } END { for (i = 1; i <= n - keep; i++) print l[i] }' \
   | while read -r old; do
   "$KUBECTL" delete -n "$SANDBOX_NAMESPACE" "$old" --wait=false
 done

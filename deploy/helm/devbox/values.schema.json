@@ -456,6 +456,10 @@
         "keep": {
           "type": "integer",
           "minimum": 1
+        },
+        "namePrefix": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,39}$"
         }
       }
     },

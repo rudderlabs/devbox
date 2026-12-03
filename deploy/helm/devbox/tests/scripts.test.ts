@@ -190,6 +190,7 @@ describe("snapshot-builder.sh", () => {
     SCRATCH_PVC: "devbox-repos-scratch",
     SNAPSHOT_CLASS: "csi-hostpath-snapclass",
     KEEP: "3",
+    SNAPSHOT_NAME_PREFIX: "repos-",
     REPOS_DIR: obj("repos"),
     GIT: join(import.meta.dir, "fake-git.sh"),
     SNAPSHOT_TIMESTAMP: "20261014120000",
@@ -232,6 +233,59 @@ describe("snapshot-builder.sh", () => {
     // The token is never in argv or the output.
     expect(readFileSync(obj("calls.log"), "utf8")).not.toContain(TOKEN);
     expect(r.stdout + r.stderr).not.toContain(TOKEN);
+  });
+
+  const snapshotList = (names: string[]) =>
+    names.map((n) => `volumesnapshot.snapshot.storage.k8s.io/${n}\n`).join("");
+  const kubectlCalls = () =>
+    readFileSync(obj("calls.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const deletes = () =>
+    kubectlCalls().map((c) => c.argv.join(" ")).filter((l: string) => l.startsWith("delete "));
+
+  it("names its snapshot with SNAPSHOT_NAME_PREFIX and prunes only that prefix", async () => {
+    setup();
+    // Oldest first. Another builder's snapshots and a name that only contains
+    // the prefix stay, however old.
+    writeFileSync(
+      obj("snapshots"),
+      snapshotList([
+        "repos-20261001000000",
+        "team-a-20261001000000",
+        "repos-20261002000000",
+        "not-team-a-20261002000000",
+        "team-a-20261003000000",
+        "team-a-20261004000000",
+        "team-a-20261014120000",
+      ]),
+    );
+    const r = await runScript("snapshot-builder.sh", { ...env(), SNAPSHOT_NAME_PREFIX: "team-a-" });
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("snapshot team-a-20261014120000 is ready");
+    expect(Bun.YAML.parse(kubectlCalls()[1].stdin).metadata.name).toBe("team-a-20261014120000");
+    expect(deletes()).toEqual([
+      "delete -n devbox-sandboxes volumesnapshot.snapshot.storage.k8s.io/team-a-20261001000000 --wait=false",
+    ]);
+  });
+
+  it("compares the prefix as plain text, not as a pattern", async () => {
+    setup();
+    // As a pattern, `r.pos-` would match all four and prune the oldest.
+    writeFileSync(
+      obj("snapshots"),
+      snapshotList(["repos-20261001000000", "repos-20261002000000", "repos-20261003000000", "repos-20261004000000"]),
+    );
+    const r = await runScript("snapshot-builder.sh", { ...env(), SNAPSHOT_NAME_PREFIX: "r.pos-" });
+    expect(r.code).toBe(0);
+    expect(deletes()).toEqual([]);
+  });
+
+  it("does not run without SNAPSHOT_NAME_PREFIX", async () => {
+    setup();
+    const { SNAPSHOT_NAME_PREFIX: _unset, ...rest } = env();
+    const r = await runScript("snapshot-builder.sh", rest);
+    expect(r.code).not.toBe(0);
+    expect(r.stderr).toContain("SNAPSHOT_NAME_PREFIX");
+    expect(existsSync(obj("calls.log"))).toBe(false);
   });
 
   it("fetches repos already in the scratch volume", async () => {

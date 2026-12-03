@@ -120,6 +120,7 @@ docker run --rm -v "$PWD/deploy/helm/devbox:/helm-docs" jnorwood/helm-docs:v1.14
 | secrets.integrations | object | `{"existingSecret":""}` | Optional Secret instead of `devbox-integrations`; its keys become control-plane env. |
 | secrets.llm | object | `{"existingSecret":""}` | Name your own Secret instead of `devbox-llm` (key `api-key`). |
 | snapshotBuilder.keep | int | `3` | Number of repo snapshots kept. |
+| snapshotBuilder.namePrefix | string | `"repos-"` | Start of every repo snapshot's name; the builder adds a UTC timestamp. The control plane restores workspaces only from snapshots with this prefix, and the builder prunes only those. Change it when something else in the sandbox namespace makes or reads VolumeSnapshots named `repos-…`. Pick one that no other prefix used there begins with, and that begins with none of them. |
 | snapshotBuilder.schedule | string | `"0 */6 * * *"` | When the snapshot builder refreshes the repo snapshot (cron syntax). |
 | snapshotBuilder.suspend | bool | `false` | Pauses the scheduled runs; `bun run k8s:refresh-snapshot` still works. |
 | storage.storageClass | string | `""` | Required. StorageClass for task workspaces, the snapshot builder's scratch volume and the bundled Postgres. |
