@@ -332,6 +332,7 @@ describe("SandboxManager", () => {
       const mgr = new SandboxManager({
         ...baseOpts,
         sandboxRuntime: "docker" as const,
+        docker: fakeDocker,
         sandboxLabels: { source: "elsewhere" },
       });
       await mgr.createSandboxWithPvc(taskParams);
@@ -395,7 +396,11 @@ describe("SandboxManager", () => {
     });
 
     it("looks nothing up on the Docker runtime", async () => {
-      const mgr = new SandboxManager({ ...opts, sandboxRuntime: "docker" as const });
+      const mgr = new SandboxManager({
+        ...opts,
+        sandboxRuntime: "docker" as const,
+        docker: fakeDocker,
+      });
       await mgr.createSandboxWithPvc(taskParams);
       expect(listPodsUsingPvc).not.toHaveBeenCalled();
       expect(kill).not.toHaveBeenCalled();
