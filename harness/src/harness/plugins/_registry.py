@@ -7,11 +7,14 @@ Loading never raises: a plugin that cannot be loaded becomes a
 
 from __future__ import annotations
 
+import contextvars
+import dataclasses
 import inspect
 import logging
 import os
 import re
 import threading
+import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from importlib import metadata
@@ -20,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from harness.env_flags import bool_from
 from harness.paths import HARNESS_DIR, RUNTIME_DIR, WORKSPACE
+from harness.plugins._agents import AgentRequest, HookAgentClock
 from harness.plugins._api import (
     ENTRY_POINT_GROUP,
     HOOKS,
@@ -285,6 +289,9 @@ class PluginRegistry:
     state_root: Path = HARNESS_DIR / "plugins"
     runtime_root: Path = RUNTIME_DIR / "devbox-plugins"
     workspace: Path = WORKSPACE
+    # What runs a plugin's ``ctx.run_agent`` call. None is the harness's own
+    # runner; ``harness.plugins.testing`` sets one that needs no model.
+    agent_runner: Callable[[AgentRequest], Any] | None = None
 
     def context(
         self,
@@ -302,6 +309,7 @@ class PluginRegistry:
             log=_log.getChild(plugin.name),
             task=task,
             _events=events,
+            _agents=self.agent_runner,
         )
 
     def invoke(
@@ -322,17 +330,47 @@ class PluginRegistry:
         Never raises. A hook that raises is logged. A hook still running after
         its budget is logged and left behind: it keeps running on its own
         thread while the daemon moves on, and whatever it returns is dropped.
+
+        The budget is for the plugin's own code. While the hook waits for an
+        agent it started with ``ctx.run_agent``, the budget stands still and
+        this call waits too, as the daemon waits for a stage's own agents: an
+        agent has a shell in the workspace, so the next stage must not start
+        beside it. Once this call returns, no thread of the plugin's can
+        start an agent with this context: not a hook that was left behind,
+        and not a thread a hook started and returned without.
         """
         spec = HOOKS[hook_name]
         outcome: list[tuple[bool, Any]] = []
+        clock = HookAgentClock()
+        ctx = dataclasses.replace(ctx, _agent_clock=clock, _hook=hook_name)
         thread = threading.Thread(
-            target=_call,
-            args=(plugin.hooks[hook_name], (ctx, *args), outcome, finish),
+            # In a copy of the caller's context, so a trace span the hook
+            # opens belongs to the stage that called it.
+            target=contextvars.copy_context().run,
+            args=(_call, plugin.hooks[hook_name], (ctx, *args), outcome, finish),
             name=f"plugin-{plugin.name}-{hook_name}",
             daemon=True,
         )
+        started = time.monotonic()
         thread.start()
-        thread.join(spec.budget_seconds)
+        while thread.is_alive():
+            if clock.running():
+                # The hook is waiting for its agent, and so does the daemon.
+                # Its own time stands still meanwhile, so there is no amount
+                # of budget left to wait out: wait for the agent itself.
+                clock.wait_until_idle()
+                continue
+            # The hook's own time so far: all of it, less its agents' share.
+            own = time.monotonic() - started - clock.spent()
+            if own < spec.budget_seconds:
+                thread.join(spec.budget_seconds - own)
+            elif clock.close_if_idle():
+                break
+        # The hook call is over, whether the hook returned or was given up
+        # on. No thread of the plugin's may start an agent from here on, and
+        # one that a thread the hook left behind has running is waited for.
+        while not clock.close_if_idle():
+            clock.wait_until_idle()
         if thread.is_alive():
             _log.warning(
                 "plugin %s: %s is still running after %ss; continuing",

@@ -64,3 +64,36 @@ fi
 # support a trailing /* and still refuses the repos, and derived images may
 # still use such a base.
 git config --system --replace-all safe.directory '*'
+
+# ── Steps of a derived image ────────────────────────────────────────────────
+# An image built on this one puts its own start-up steps in this directory,
+# for example one that starts a service its agents need. Each *.sh file there
+# is run with bash, as root, in name order, after everything above and before
+# the harness daemon starts. The names are sorted in the C locale, byte by
+# byte, so the order does not depend on the image's locale: digits come before
+# capitals, and capitals before small letters. A step runs as a child process:
+# what it exports does not reach the daemon, and a process it leaves in the
+# background keeps running. A step that fails stops the bootstrap, so the
+# sandbox never starts half set up; a step that must not stop it handles its
+# own errors.
+BOOTSTRAP_DIR="${DEVBOX_BOOTSTRAP_DIR:-/etc/devbox/bootstrap.d}"
+if [ -d "$BOOTSTRAP_DIR" ]; then
+  steps=()
+  while IFS= read -r -d '' step; do
+    steps+=("$step")
+  done < <(
+    LC_ALL=C
+    printf '%s\0' "$BOOTSTRAP_DIR"/*.sh
+  )
+  for step in "${steps[@]}"; do
+    # No match leaves the pattern itself; a directory may be named *.sh.
+    [ -f "$step" ] || continue
+    echo "bootstrap: running $step" >&2
+    rc=0
+    bash "$step" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      echo "bootstrap: $step failed (rc=$rc)" >&2
+      exit "$rc"
+    fi
+  done
+fi

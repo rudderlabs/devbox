@@ -17,6 +17,10 @@ WARNING: the {{ $role }} Ingress has no TLS. Terminate TLS in front of it (a loa
 {{- end }}
 {{- end }}
 {{- end }}
+{{- if .Values.sandbox.privileged }}
+
+WARNING: sandbox.privileged is on, so every sandbox container runs privileged, with runtime class {{ .Values.sandbox.runtimeClassName | quote }}. The chart cannot check what that class is. It must be a VM-grade runtime such as Kata Containers: on runc, or any runtime that shares the node's kernel, a privileged sandbox is root on the node.
+{{- end }}
 
 Installed with `bun run k8s:install`: {{ if not $ing.api.enabled }}run
 `bun run k8s:connect --target <file>`, then {{ end }}`bun run devbox create "…"`.

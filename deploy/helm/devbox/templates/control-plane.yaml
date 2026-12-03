@@ -96,9 +96,19 @@ spec:
             - { name: PVC_NAMESPACE, value: {{ $sandboxNs | quote }} }
             - { name: PVC_STORAGE_CLASS, value: {{ .Values.storage.storageClass | quote }} }
             - { name: PVC_STORAGE_SIZE, value: {{ .Values.workspace.size | quote }} }
+            # The same value the snapshot builder names its snapshots with.
+            - { name: SNAPSHOT_NAME_PREFIX, value: {{ include "devbox.snapshotNamePrefix" . | quote }} }
             - { name: SANDBOX_IMAGE, value: {{ include "devbox.harnessImage" . | quote }} }
             - { name: SANDBOX_RESOURCE_CPU, value: {{ .Values.sandbox.cpu | quote }} }
             - { name: SANDBOX_RESOURCE_MEMORY, value: {{ .Values.sandbox.memory | quote }} }
+            {{- with .Values.sandbox.extraEnv }}
+            {{- /* Every $ is doubled. Kubernetes replaces $(NAME) in an env
+            value with a variable defined above it in this list, some of them
+            from Secrets. It reads $$ as one $ and expands nothing after it.
+            So the control plane gets each value as the operator wrote it,
+            and none of its own variables reaches a sandbox through this one. */}}
+            - { name: SANDBOX_EXTRA_ENV, value: {{ toJson . | replace "$" "$$" | quote }} }
+            {{- end }}
             - { name: MAX_CONCURRENT_SANDBOXES, value: {{ .Values.sandbox.maxConcurrent | quote }} }
             - { name: SANDBOX_GIT_NAME, value: {{ .Values.git.name | quote }} }
             - { name: SANDBOX_GIT_EMAIL, value: {{ .Values.git.email | quote }} }
