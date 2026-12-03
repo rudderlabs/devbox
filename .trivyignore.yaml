@@ -44,3 +44,156 @@ vulnerabilities:
     paths: ["root/.cache/node/corepack/v1/pnpm/10.34.9/dist/node_modules/cross-spawn/package.json"]
     statement: In pnpm 10.34.9 (latest pnpm 10); Windows-only command injection through cmd.exe, and the image is Linux.
     expired_at: 2026-12-21
+  # node-tar 7.5.22 is bundled by npm 11.21.2 and by pnpm 10.34.9, each in its
+  # own node_modules, and no release of either bundles a fixed one: npm 11.21.3
+  # and 12.2.3 still carry 7.5.22, and pnpm 10.34.9 is the latest pnpm 10
+  # (pnpm 11.29.0 carries 7.5.23). The fixes are in node-tar 7.5.24 for one
+  # finding and 8.0.0 or 8.0.2 for the rest, and npm and pnpm both require
+  # tar 7, so the bundled copy cannot be swapped for 8 in the image.
+  #
+  # All 19 are flaws in reading an archive: entries that escape the directory
+  # being extracted into, forged entry attributes, memory exhaustion, or a
+  # hang or crash. In this
+  # image the two copies only unpack packages that npm or pnpm installs inside
+  # a sandbox. An agent installs a package there in order to run it, as root
+  # in the sandbox, so a hostile archive gains nothing that running the
+  # package does not already give it, and it stays inside the sandbox.
+  # Nothing in the harness or the control plane uses these copies.
+  #
+  # Drop each block when the bundled copy is fixed: bump the npm pin in
+  # harness/Dockerfile to a release that bundles node-tar 8.0.2 or newer, and
+  # the pnpm path goes away when `corepack prepare pnpm@10` installs a release
+  # that does.
+  - id: CVE-2026-140230
+    purls: ["pkg:npm/tar@7.5.22"]
+    paths:
+      - "usr/local/lib/node_modules/npm/node_modules/tar/package.json"
+      - "root/.cache/node/corepack/v1/pnpm/10.34.9/dist/node_modules/tar/package.json"
+    statement: Bundled by npm 11.21.2 and pnpm 10.34.9, fixed in node-tar 8.0.0 which neither bundles yet; a nested link path exhausts the heap, reachable only by a package installed inside a sandbox.
+    expired_at: 2026-12-21
+  - id: CVE-2026-140231
+    purls: ["pkg:npm/tar@7.5.22"]
+    paths:
+      - "usr/local/lib/node_modules/npm/node_modules/tar/package.json"
+      - "root/.cache/node/corepack/v1/pnpm/10.34.9/dist/node_modules/tar/package.json"
+    statement: Bundled by npm 11.21.2 and pnpm 10.34.9, fixed in node-tar 8.0.0 which neither bundles yet; decompression is buffered without a limit, reachable only by a package installed inside a sandbox.
+    expired_at: 2026-12-21
+  - id: CVE-2026-140234
+    purls: ["pkg:npm/tar@7.5.22"]
+    paths:
+      - "usr/local/lib/node_modules/npm/node_modules/tar/package.json"
+      - "root/.cache/node/corepack/v1/pnpm/10.34.9/dist/node_modules/tar/package.json"
+    statement: Bundled by npm 11.21.2 and pnpm 10.34.9, fixed in node-tar 8.0.0 which neither bundles yet; names cut short at a NUL byte, reachable only by a package installed inside a sandbox.
+    expired_at: 2026-12-21
+  - id: CVE-2026-140235
+    purls: ["pkg:npm/tar@7.5.22"]
+    paths:
+      - "usr/local/lib/node_modules/npm/node_modules/tar/package.json"
+      - "root/.cache/node/corepack/v1/pnpm/10.34.9/dist/node_modules/tar/package.json"
+    statement: Bundled by npm 11.21.2 and pnpm 10.34.9, fixed in node-tar 8.0.0 which neither bundles yet; PAX headers split on newlines, reachable only by a package installed inside a sandbox.
+    expired_at: 2026-12-21
+  - id: CVE-2026-140236
+    purls: ["pkg:npm/tar@7.5.22"]
+    paths:
+      - "usr/local/lib/node_modules/npm/node_modules/tar/package.json"
+      - "root/.cache/node/corepack/v1/pnpm/10.34.9/dist/node_modules/tar/package.json"
+    statement: Bundled by npm 11.21.2 and pnpm 10.34.9, fixed in node-tar 8.0.0 which neither bundles yet; a PAX size applied to the wrong entry, reachable only by a package installed inside a sandbox.
+    expired_at: 2026-12-21
+  - id: CVE-2026-140238
+    purls: ["pkg:npm/tar@7.5.22"]
+    paths:
+      - "usr/local/lib/node_modules/npm/node_modules/tar/package.json"
+      - "root/.cache/node/corepack/v1/pnpm/10.34.9/dist/node_modules/tar/package.json"
+    statement: Bundled by npm 11.21.2 and pnpm 10.34.9, fixed in node-tar 8.0.0 which neither bundles yet; newline injection in PAX records, reachable only by a package installed inside a sandbox.
+    expired_at: 2026-12-21
+  - id: CVE-2026-140239
+    purls: ["pkg:npm/tar@7.5.22"]
+    paths:
+      - "usr/local/lib/node_modules/npm/node_modules/tar/package.json"
+      - "root/.cache/node/corepack/v1/pnpm/10.34.9/dist/node_modules/tar/package.json"
+    statement: Bundled by npm 11.21.2 and pnpm 10.34.9, fixed in node-tar 8.0.0 which neither bundles yet; a global PAX header sets a link target, reachable only by a package installed inside a sandbox.
+    expired_at: 2026-12-21
+  - id: CVE-2026-140240
+    purls: ["pkg:npm/tar@7.5.22"]
+    paths:
+      - "usr/local/lib/node_modules/npm/node_modules/tar/package.json"
+      - "root/.cache/node/corepack/v1/pnpm/10.34.9/dist/node_modules/tar/package.json"
+    statement: Bundled by npm 11.21.2 and pnpm 10.34.9, fixed in node-tar 8.0.2 which neither bundles yet; a small archive exhausts memory or CPU, reachable only by a package installed inside a sandbox.
+    expired_at: 2026-12-21
+  - id: CVE-2026-140241
+    purls: ["pkg:npm/tar@7.5.22"]
+    paths:
+      - "usr/local/lib/node_modules/npm/node_modules/tar/package.json"
+      - "root/.cache/node/corepack/v1/pnpm/10.34.9/dist/node_modules/tar/package.json"
+    statement: Bundled by npm 11.21.2 and pnpm 10.34.9, fixed in node-tar 8.0.0 which neither bundles yet; a crash on a 4-byte zstd input, reachable only by a package installed inside a sandbox.
+    expired_at: 2026-12-21
+  - id: CVE-2026-140242
+    purls: ["pkg:npm/tar@7.5.22"]
+    paths:
+      - "usr/local/lib/node_modules/npm/node_modules/tar/package.json"
+      - "root/.cache/node/corepack/v1/pnpm/10.34.9/dist/node_modules/tar/package.json"
+    statement: Bundled by npm 11.21.2 and pnpm 10.34.9, fixed in node-tar 7.5.24 which neither bundles yet; a PAX size of Infinity skips entries, reachable only by a package installed inside a sandbox.
+    expired_at: 2026-12-21
+  - id: CVE-2026-140244
+    purls: ["pkg:npm/tar@7.5.22"]
+    paths:
+      - "usr/local/lib/node_modules/npm/node_modules/tar/package.json"
+      - "root/.cache/node/corepack/v1/pnpm/10.34.9/dist/node_modules/tar/package.json"
+    statement: Bundled by npm 11.21.2 and pnpm 10.34.9, fixed in node-tar 8.0.0 which neither bundles yet; symlink escape through a nested symlink and '..', reachable only by a package installed inside a sandbox.
+    expired_at: 2026-12-21
+  - id: CVE-2026-140245
+    purls: ["pkg:npm/tar@7.5.22"]
+    paths:
+      - "usr/local/lib/node_modules/npm/node_modules/tar/package.json"
+      - "root/.cache/node/corepack/v1/pnpm/10.34.9/dist/node_modules/tar/package.json"
+    statement: Bundled by npm 11.21.2 and pnpm 10.34.9, fixed in node-tar 8.0.0 which neither bundles yet; symlink escape through a path ending in '/.', reachable only by a package installed inside a sandbox.
+    expired_at: 2026-12-21
+  - id: CVE-2026-140246
+    purls: ["pkg:npm/tar@7.5.22"]
+    paths:
+      - "usr/local/lib/node_modules/npm/node_modules/tar/package.json"
+      - "root/.cache/node/corepack/v1/pnpm/10.34.9/dist/node_modules/tar/package.json"
+    statement: Bundled by npm 11.21.2 and pnpm 10.34.9, fixed in node-tar 8.0.0 which neither bundles yet; a symlink that leaves the extraction directory, reachable only by a package installed inside a sandbox.
+    expired_at: 2026-12-21
+  - id: CVE-2026-140247
+    purls: ["pkg:npm/tar@7.5.22"]
+    paths:
+      - "usr/local/lib/node_modules/npm/node_modules/tar/package.json"
+      - "root/.cache/node/corepack/v1/pnpm/10.34.9/dist/node_modules/tar/package.json"
+    statement: Bundled by npm 11.21.2 and pnpm 10.34.9, fixed in node-tar 8.0.0 which neither bundles yet; symlink escape through '..' after a symlink, reachable only by a package installed inside a sandbox.
+    expired_at: 2026-12-21
+  - id: CVE-2026-140248
+    purls: ["pkg:npm/tar@7.5.22"]
+    paths:
+      - "usr/local/lib/node_modules/npm/node_modules/tar/package.json"
+      - "root/.cache/node/corepack/v1/pnpm/10.34.9/dist/node_modules/tar/package.json"
+    statement: Bundled by npm 11.21.2 and pnpm 10.34.9, fixed in node-tar 8.0.0 which neither bundles yet; a nested symlink target leaves the extraction root, reachable only by a package installed inside a sandbox.
+    expired_at: 2026-12-21
+  - id: CVE-2026-140249
+    purls: ["pkg:npm/tar@7.5.22"]
+    paths:
+      - "usr/local/lib/node_modules/npm/node_modules/tar/package.json"
+      - "root/.cache/node/corepack/v1/pnpm/10.34.9/dist/node_modules/tar/package.json"
+    statement: Bundled by npm 11.21.2 and pnpm 10.34.9, fixed in node-tar 8.0.0 which neither bundles yet; symlink escape through a chain of symlinks, reachable only by a package installed inside a sandbox.
+    expired_at: 2026-12-21
+  - id: CVE-2026-140250
+    purls: ["pkg:npm/tar@7.5.22"]
+    paths:
+      - "usr/local/lib/node_modules/npm/node_modules/tar/package.json"
+      - "root/.cache/node/corepack/v1/pnpm/10.34.9/dist/node_modules/tar/package.json"
+    statement: Bundled by npm 11.21.2 and pnpm 10.34.9, fixed in node-tar 8.0.0 which neither bundles yet; chained symlinks create links outside the directory, reachable only by a package installed inside a sandbox.
+    expired_at: 2026-12-21
+  - id: CVE-2026-140251
+    purls: ["pkg:npm/tar@7.5.22"]
+    paths:
+      - "usr/local/lib/node_modules/npm/node_modules/tar/package.json"
+      - "root/.cache/node/corepack/v1/pnpm/10.34.9/dist/node_modules/tar/package.json"
+    statement: Bundled by npm 11.21.2 and pnpm 10.34.9, fixed in node-tar 8.0.0 which neither bundles yet; async extraction hangs on a link path, reachable only by a package installed inside a sandbox.
+    expired_at: 2026-12-21
+  - id: CVE-2026-140252
+    purls: ["pkg:npm/tar@7.5.22"]
+    paths:
+      - "usr/local/lib/node_modules/npm/node_modules/tar/package.json"
+      - "root/.cache/node/corepack/v1/pnpm/10.34.9/dist/node_modules/tar/package.json"
+    statement: Bundled by npm 11.21.2 and pnpm 10.34.9, fixed in node-tar 8.0.0 which neither bundles yet; sync extraction never completes after a failing entry, reachable only by a package installed inside a sandbox.
+    expired_at: 2026-12-21
