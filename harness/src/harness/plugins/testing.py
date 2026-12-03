@@ -6,13 +6,23 @@
 ``root`` holds everything the plugin may write: its state under
 ``root/state/<name>``, its runtime files under ``root/runtime/<name>`` and the
 workspace at ``root/workspace``.
+
+A plugin that calls ``ctx.run_agent`` is tested with ``agents``, a function
+that stands in for the model:
+
+    def answer(request: AgentRequest):
+        return {"suites": ["unit"]}
+
+    registry = registry_for([MyPlugin], root=tmp_path, agents=answer)
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
+from harness.plugins._agents import AgentRequest
 from harness.plugins._api import Plugin
 from harness.plugins._registry import (
     PluginProblem,
@@ -23,23 +33,40 @@ from harness.plugins._registry import (
     settings_overlaps,
 )
 
+__all__ = ["AgentRequest", "registry_for"]
+
+
+def _no_agents(request: AgentRequest) -> Any:
+    raise RuntimeError(
+        f"run_agent: no agent runner in this test; pass agents= to registry_for "
+        f"to answer agent {request.name!r}"
+    )
+
 
 def registry_for(
     plugin_classes: Sequence[type[Plugin]],
     *,
     root: Path,
     env: Mapping[str, str] | None = None,
+    agents: Callable[[AgentRequest], Any] | None = None,
 ) -> PluginRegistry:
     """A registry of ``plugin_classes``, checked the way the loader checks.
 
     Raises ``ValueError`` when a class would not load, so a test fails on the
     same mistakes ``harness plugins check`` reports.
+
+    ``agents`` answers every ``ctx.run_agent`` call in place of a model. It
+    gets the call as an ``AgentRequest`` and returns the agent's answer: text,
+    or for a call with ``output`` a mapping or an instance that fits it. What
+    it raises, the call raises. Without it, a ``ctx.run_agent`` call raises,
+    so a test never reaches a real model by accident.
     """
     registry = PluginRegistry(
         env=dict(env or {}),
         state_root=root / "state",
         runtime_root=root / "runtime",
         workspace=root / "workspace",
+        agent_runner=agents if agents is not None else _no_agents,
     )
     for cls in plugin_classes:
         if (error := name_error(cls.name)) is not None:
