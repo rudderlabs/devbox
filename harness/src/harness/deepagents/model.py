@@ -128,6 +128,11 @@ def provider() -> str:
     return value
 
 
+def supported_reasoning_efforts() -> frozenset[str]:
+    """The reasoning efforts the configured provider accepts."""
+    return _SUPPORTED_REASONING_EFFORTS[provider()]
+
+
 def resolve_model(stage: ModelStage) -> ModelChoice:
     """Resolve *stage*'s model and reasoning effort.
 

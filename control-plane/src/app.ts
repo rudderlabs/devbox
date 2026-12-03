@@ -60,6 +60,7 @@ export function createApp(integrationConfigs: ReadonlyMap<string, unknown>): App
     pvcStorageClass: config.opensandbox.pvcStorageClass,
     pvcStorageSize: config.opensandbox.pvcStorageSize,
     forwardedEnv: config.opensandbox.forwardedEnv,
+    extraEnv: config.opensandbox.extraEnv,
     trustedOrgs: joinIfAny(config.codeHost.trustedOrgs),
     trustedUsers: joinIfAny(config.codeHost.trustedUsers),
     gitlabBaseUrl: config.gitlab.baseUrl,

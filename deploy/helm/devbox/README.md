@@ -113,6 +113,7 @@ docker run --rm -v "$PWD/deploy/helm/devbox:/helm-docs" jnorwood/helm-docs:v1.14
 | postgresql.size | string | `"10Gi"` | Size of the database volume. |
 | repos | list | `[]` | Required. Repos the agent works on: [{url: "https://github.com/<owner>/<repo>.git", branch: main}]. With gitlab.baseUrl, a repo may also be "<gitlab.baseUrl>/<group>[/<subgroup>]/<project>.git". `bun run k8s:install` fills this from devbox.config.json. |
 | sandbox.cpu | string | `"2"` | CPU of each sandbox. |
+| sandbox.extraEnv | object | `{}` | Extra environment variables for every sandbox, as name: "value". For the settings of an image built on the harness image, such as a plugin's. Never a secret: a sandbox holds no real credentials. Names the control plane sets itself are refused. |
 | sandbox.extraVolumeMounts | list | `[]` | Extra mounts for the sandbox container. |
 | sandbox.extraVolumes | list | `[]` | Extra volumes for sandbox pods. |
 | sandbox.imagePullSecrets | list | `[]` | For a private harness image: [{name: <Secret in devbox-sandboxes>}]. |
@@ -120,6 +121,7 @@ docker run --rm -v "$PWD/deploy/helm/devbox:/helm-docs" jnorwood/helm-docs:v1.14
 | sandbox.memory | string | `"8Gi"` | Memory of each sandbox. |
 | sandbox.nodeSelector | object | `{}` | Node selector for sandbox pods. |
 | sandbox.podLabels | object | `{}` | Extra labels on every sandbox pod, for example one your admission policies select by. devbox's own two labels and the names OpenSandbox and the control plane set are refused. |
+| sandbox.privileged | bool | `false` | Run the sandbox container privileged, for a harness image that runs Docker inside the sandbox on a VM-grade runtime such as Kata Containers. Needs `sandbox.runtimeClassName`: on plain runc a privileged sandbox is root on the node. Not for Sysbox, which does not support privileged pods and does not need one. |
 | sandbox.runtimeClassName | string | `""` | Runtime class for sandbox pods (for example Kata or gVisor). |
 | sandbox.tolerations | list | `[]` | Tolerations for sandbox pods. |
 | secrets.github | object | `{"existingSecret":""}` | Name your own Secret instead of the installer's `devbox-github` (key `token`). Only with integrations.githubApp.tokens external, or without the App. Every key in it reaches the control plane, iron-proxy and the snapshot builder: put only `token` (and `expires-at`) in it, never the App's private key. |
@@ -128,6 +130,7 @@ docker run --rm -v "$PWD/deploy/helm/devbox:/helm-docs" jnorwood/helm-docs:v1.14
 | secrets.integrations | object | `{"existingSecret":""}` | Optional Secret instead of `devbox-integrations`; its keys become control-plane env. |
 | secrets.llm | object | `{"existingSecret":""}` | Name your own Secret instead of `devbox-llm` (key `api-key`). |
 | snapshotBuilder.keep | int | `3` | Number of repo snapshots kept. |
+| snapshotBuilder.namePrefix | string | `"repos-"` | Start of every repo snapshot's name; the builder adds a UTC timestamp. The control plane restores workspaces only from snapshots with this prefix, and the builder prunes only those. Change it when something else in the sandbox namespace makes or reads VolumeSnapshots named `repos-…`. Pick one that no other prefix used there begins with, and that begins with none of them. |
 | snapshotBuilder.schedule | string | `"0 */6 * * *"` | When the snapshot builder refreshes the repo snapshot (cron syntax). |
 | snapshotBuilder.suspend | bool | `false` | Pauses the scheduled runs; `bun run k8s:refresh-snapshot` still works. |
 | storage.storageClass | string | `""` | Required. StorageClass for task workspaces, the snapshot builder's scratch volume and the bundled Postgres. |

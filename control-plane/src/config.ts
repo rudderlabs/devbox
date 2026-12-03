@@ -5,6 +5,7 @@ import { parseGithubTokenSettings } from "./integrations/github/token";
 import { parseSlackConfig } from "./integrationsConfig";
 import {
   parseGitlabBaseUrl,
+  parseSandboxExtraEnv,
   parseSandboxGitIdentity,
   parseSandboxGitlabGitIdentity,
   parseSandboxLabels,
@@ -166,6 +167,9 @@ export const config = {
     // proxy's placeholder. Per-task #devbox:exp:FLAG tokens can still force the
     // corresponding HARNESS_EXP_FLAG to "true".
     forwardedEnv: pickForwardedEnv(process.env),
+    // Variables the deployment adds to every sandbox, each written out in
+    // SANDBOX_EXTRA_ENV; see sandboxConfig.ts.
+    extraEnv: parseSandboxExtraEnv(process.env),
     // ──── Workspace volume config ────
     // Every task gets its own workspace volume, minted at first provision and
     // kept for resumes until deleted by configured retention or operations.

@@ -112,6 +112,9 @@ export type SandboxManagerOptions = {
   // Explicitly allowlisted HARNESS_* configuration, set on the sandbox
   // unchanged; the harness reads these names directly.
   forwardedEnv: Record<string, string>;
+  // Variables the deployment adds to every sandbox (SANDBOX_EXTRA_ENV). Set
+  // first, so nothing here replaces a value the control plane sets itself.
+  extraEnv?: Record<string, string>;
   // Comma-separated GitHub orgs whose members, and logins of users, are trusted
   // as PR-discussion authors. Forwarded as HARNESS_TRUSTED_ORGS and
   // HARNESS_TRUSTED_USERS; undefined → not set on the sandbox.
@@ -159,6 +162,7 @@ export class SandboxManager {
   private readonly pvcStorageClass: string;
   private readonly pvcStorageSize: string;
   private readonly forwardedEnv: Record<string, string>;
+  private readonly extraEnv: Record<string, string>;
   private readonly trustedOrgs: string | undefined;
   private readonly trustedUsers: string | undefined;
   private readonly gitlabTrustedGroups: string | undefined;
@@ -197,6 +201,7 @@ export class SandboxManager {
     this.pvcStorageClass = opts.pvcStorageClass;
     this.pvcStorageSize = opts.pvcStorageSize;
     this.forwardedEnv = opts.forwardedEnv;
+    this.extraEnv = opts.extraEnv ?? {};
     this.trustedOrgs = opts.trustedOrgs;
     this.trustedUsers = opts.trustedUsers;
     this.gitlabTrustedGroups = opts.gitlabTrustedGroups;
@@ -591,6 +596,10 @@ export class SandboxManager {
   // etc.) from the inbox file payload. Shared by both create paths.
   private buildDaemonEnv(experimentalFlags: string[] = []): Record<string, string> {
     const env: Record<string, string> = {
+      // First: every name below it wins. parseSandboxExtraEnv already refuses
+      // the names the control plane sets, so this order only guards a caller
+      // that skipped it.
+      ...this.extraEnv,
       WORKSPACE,
       ...this.forwardedEnv,
     };

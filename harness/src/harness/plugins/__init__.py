@@ -6,14 +6,15 @@ built on top of the harness image. It names a ``Plugin`` subclass in the
 startup and calls its hooks at fixed points.
 
 This module is the whole public interface: ``Plugin``, ``hook``,
-``PluginContext``, ``HookResult``, ``PrSection``, ``TaskInfo``, ``API_VERSION``
-and, for tests, ``harness.plugins.testing``.
+``PluginContext``, ``HookResult``, ``PrSection``, ``TaskInfo``,
+``AgentOutput``, ``API_VERSION`` and, for tests, ``harness.plugins.testing``.
 Everything else under ``harness`` is private and may change in any release.
 See ``docs/plugins.md``.
 """
 
 from __future__ import annotations
 
+from harness.plugins._agents import AgentOutput
 from harness.plugins._api import (
     API_VERSION,
     ENTRY_POINT_GROUP,
@@ -43,6 +44,7 @@ __all__ = [
     "HOOKS",
     "PROMPT_STAGES",
     "SUPPORTED_API_VERSIONS",
+    "AgentOutput",
     "HookResult",
     "HookSpec",
     "LoadedPlugin",

@@ -29,6 +29,10 @@ describe("chart validation", () => {
       "gitlab.baseUrl is set: secrets.gitlab.existingSecret is required",
     ],
     [
+      ["sandbox.privileged=true"],
+      "sandbox.privileged needs sandbox.runtimeClassName, and the class must be a VM-grade runtime such as Kata Containers",
+    ],
+    [
       ["gitlab.git.name=devbox"],
       "gitlab.git: name and email go together (the commit identity for GitLab repos)",
     ],
@@ -397,5 +401,21 @@ describe("chart validation", () => {
     expect(createHash("sha256").update(tgz).digest("hex")).toBe(
       "2cab7593551d6887dedd110de1c582152b8139c0ed3390d04597f438d1d6d7c0",
     );
+  });
+});
+
+describe("snapshotBuilder.namePrefix", () => {
+  // The prefix becomes part of a VolumeSnapshot's name, in front of a timestamp.
+  it.each(["", "Repos-", "-repos", "repos_", "repos.", "a".repeat(41)])(
+    "rejects %p through the schema",
+    async (prefix) => {
+      const stderr = await failure([`snapshotBuilder.namePrefix=${prefix}`]);
+      expect(stderr).toContain("values don't meet the specifications of the schema");
+      expect(stderr).toContain("namePrefix");
+    },
+  );
+
+  it.each(["repos-", "team-a-repos-", "r2", "a".repeat(40)])("accepts %p", async (prefix) => {
+    await renderWith(["base.yaml"], [`snapshotBuilder.namePrefix=${prefix}`]);
   });
 });

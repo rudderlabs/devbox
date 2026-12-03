@@ -194,6 +194,40 @@ These values go into the sandbox pod template as they are:
 | `sandbox.imagePullSecrets` | `imagePullSecrets`, Secrets in `devbox-sandboxes` |
 | `sandbox.extraVolumes` | `volumes` |
 | `sandbox.extraVolumeMounts` | the sandbox container's `volumeMounts` |
+| `sandbox.privileged` | the sandbox container's `securityContext.privileged`, when `true`. Needs `sandbox.runtimeClassName` ([Docker in sandboxes](#docker-in-sandboxes)) |
+
+`sandbox.extraEnv` adds environment variables to every sandbox:
+
+```yaml
+sandbox:
+  extraEnv:
+    HARNESS_PLUGIN_ACME_CHECKS_MODE: fast
+    CACHE_URL: "redis://127.0.0.1:6379"
+```
+
+- It is for the settings of a harness image of your own: a harness plugin's
+  settings, or what a bootstrap step reads
+  ([Extending the harness image](harness-image.md#run-your-own-steps-when-a-sandbox-starts)).
+- Each value is a string. Quote numbers and booleans.
+- **Never put a secret here.** A sandbox holds no real credentials, and the
+  agent can read its whole environment.
+- The control plane refuses, at startup, a name it sets itself or relies on:
+  `WORKSPACE`, the commit identity, the trust lists, the iron-proxy settings
+  and the daemon's own paths. It also refuses a harness setting it forwards,
+  such as `HARNESS_MODEL`. Set those with the chart's own keys, such as
+  `llm.model`, or with the top-level `extraEnv`, which sets the control
+  plane's own variables ([Extra environment](#extra-environment)).
+- It also refuses the tokens git sends from a sandbox (`GITHUB_TOKEN`,
+  `GITHUB_PROXY_TOKEN`, `GITLAB_TOKEN`, `GITLAB_PROXY_TOKEN`) and every name
+  that starts with `DEVBOX_`. A token set here would be a live credential in
+  the sandbox. The `DEVBOX_` names are the harness's own paths, such as where
+  it looks for start-up steps.
+- A `$` in a value reaches the sandbox as you wrote it. The chart escapes it,
+  so Kubernetes does not replace `$(NAME)` in a value with one of the control
+  plane's own variables.
+- It does not go into the pod template. The control plane sends it with each
+  sandbox it creates (`SANDBOX_EXTRA_ENV`), so a change restarts the control
+  plane and applies to the sandboxes created after that.
 
 `sandbox.cpu`, `sandbox.memory` and `sandbox.maxConcurrent` size the sandboxes
 and limit how many run at once; their formats, defaults and concurrency behavior
@@ -380,9 +414,46 @@ Replace every `<…>` and adjust it to your cluster before you use it.
 
 ## Docker in sandboxes
 
-Not yet available. A later profile will let the agent run Docker inside its
-sandbox. It will need a VM-grade or Sysbox runtime class, a privileged sandbox
-container and a harness image with `dockerd`; the chart will refuse
-`privileged` without a runtime class, because on plain runc a privileged
-sandbox is root on the node. Today only `sandbox.runtimeClassName` exists,
-which is useful on its own for Kata Containers or gVisor.
+devbox does not set this up for you: the harness image has no Docker, and
+devbox's own tests do not run Docker in a sandbox. The chart and the image
+give you the parts to build it:
+
+- **A runtime class**, `sandbox.runtimeClassName`: a VM-grade runtime such as
+  Kata Containers, or Sysbox.
+- **With a VM-grade runtime, a privileged sandbox container**,
+  `sandbox.privileged: true`. The chart refuses it without a runtime class,
+  because on plain runc a privileged sandbox is root on the node. It checks
+  only that a class is named, not what the class is: a class that runs runc,
+  crun or another runtime sharing the node's kernel passes the check and is
+  just as unsafe, so the install notes repeat the warning. Your
+  cluster's Pod Security settings must also allow privileged pods in
+  `devbox-sandboxes`.
+  - On Kata Containers, a privileged container is given the host's devices
+    unless the runtime's containerd configuration sets
+    `privileged_without_host_devices = true`. `kata-deploy` sets it; check a
+    node if Kata was installed another way.
+  - With Sysbox, leave `sandbox.privileged` off. Sysbox runs Docker in an
+    unprivileged container and does not support privileged pods.
+- **A harness image with `dockerd`**, and a bootstrap step that starts it
+  ([Extending the harness image](harness-image.md#run-your-own-steps-when-a-sandbox-starts)).
+
+```yaml
+sandbox:
+  runtimeClassName: kata
+  privileged: true
+images:
+  harness: <registry>/devbox-harness-docker
+```
+
+What stays the same: the sandbox's network rules. `dockerd` and the containers
+it runs reach only what iron-proxy allows.
+
+- An image registry they pull from needs an entry in
+  `ironProxy.extraAllowlist`.
+- iron-proxy adds credentials only for GitHub, GitLab and the LLM, so pulls
+  from a private registry are not covered.
+- A container does not trust the iron-proxy CA unless you add it to the
+  container, so HTTPS from inside one fails until you do.
+
+`sandbox.runtimeClassName` is useful on its own, for Kata Containers or
+gVisor.

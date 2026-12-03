@@ -202,7 +202,7 @@ kubectl -n <release namespace> get configmap devbox-sandbox-template \
 | The ConfigMap `devbox-iron-proxy-ca-cert` mounted at `/run/iron-proxy` | The sandbox trusts iron-proxy's certificate. |
 | `automountServiceAccountToken: false` | The sandbox gets no Kubernetes credential. |
 | `enableServiceLinks: false`, `restartPolicy: Never` | No Service addresses in the environment, and a finished harness is not restarted. |
-| `sandbox.runtimeClassName`, `tolerations`, `nodeSelector`, `imagePullSecrets`, `extraVolumes`, `extraVolumeMounts` | These values only shape that ConfigMap. They reach a sandbox when your template has them. |
+| `sandbox.runtimeClassName`, `privileged`, `tolerations`, `nodeSelector`, `imagePullSecrets`, `extraVolumes`, `extraVolumeMounts` | These values only shape that ConfigMap. They reach a sandbox when your template has them. |
 
 `sandbox.cpu`, `sandbox.memory` and `sandbox.maxConcurrent` do not depend on
 the template. The control plane sends them with each sandbox.
@@ -224,6 +224,20 @@ the difference between the [two routes](#two-ways-to-use-it):
 The rendered ConfigMap carries no labels with an existing OpenSandbox, so that
 a template copied from it does not mark other sandboxes as devbox's.
 
+**`sandbox.privileged` does nothing by itself here.** It only adds
+`securityContext.privileged` to the reference template. A sandbox runs
+privileged only when your server's template or your admission policy makes it
+so. The chart still refuses the value without `sandbox.runtimeClassName`, but
+that check is about the reference too: it does not tell you what runtime your
+server's sandboxes use. So:
+
+- On a server for devbox alone, copy the setting together with the runtime
+  class, and check that the class is a VM-grade runtime
+  ([Docker in sandboxes](customizing.md#docker-in-sandboxes)).
+- On a shared server, never put it in the template: every user's sandboxes
+  would run privileged. Have the admission policy add it, with the runtime
+  class, only to pods that carry devbox's labels.
+
 When you change a `sandbox.*` value or the chart is upgraded, compare the
 ConfigMap with what your server or policy applies. A server reads its template
 only at start.
@@ -242,7 +256,9 @@ because Kubernetes RBAC cannot narrow a rule by label or by name prefix:
 The control plane restores a workspace only from a snapshot with the
 builder's labels. The snapshots are named `repos-<timestamp>`. Another
 workload in the namespace that picks snapshots by that name alone would pick
-up devbox's.
+up devbox's. If the namespace already has snapshots named `repos-…`, set
+`snapshotBuilder.namePrefix` to a prefix that does not start with `repos-`,
+such as `devbox-repos-` (described in [README.md](README.md)).
 
 The sandbox namespace's own policies still apply to devbox's pods. If it has
 a default-deny policy for ingress, allow the server's pods to reach the

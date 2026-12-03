@@ -975,6 +975,51 @@ class TestResumeFromRestart(unittest.TestCase):
         session.close()
 
     @patch("harness.deepagents.session.create_deep_agent")
+    def test_restart_nudge_asks_for_what_the_agent_returns(self, mock_create):
+        """A plain-text agent told to return a structured response made up a
+        format, so only an agent that has one is asked for it."""
+        from pydantic import BaseModel
+
+        from harness.deepagents.session import DeepAgentSession
+
+        class Answer(BaseModel):
+            value: int
+
+        for response_format in (None, Answer):
+            with self.subTest(response_format=response_format):
+                graph = _make_mock_graph(
+                    messages=["done"], structured_response=Answer(value=1)
+                )
+                mock_create.return_value = graph
+                session = DeepAgentSession(
+                    events=None,
+                    model=_make_mock_model(),
+                    thread_id=f"t-nudge-{response_format is not None}",
+                    workspace_dir=self.workspace,
+                    durable=False,
+                    response_format=response_format,
+                )
+                session._checkpointer = MagicMock()
+                session._checkpointer.get_tuple.return_value = MagicMock(
+                    pending_writes=[]
+                )
+                graph.get_state.return_value = MagicMock(
+                    values={"messages": [MagicMock(tool_calls=[])]}
+                )
+
+                session.resume_from_restart()
+
+                nudge = graph.invoke.call_args.args[0]["messages"][0]["content"]
+                self.assertIn("daemon restarted", nudge)
+                if response_format is None:
+                    self.assertNotIn("structured", nudge)
+                    self.assertIn("plain text", nudge)
+                    self.assertIn("give it again", nudge)
+                else:
+                    self.assertIn("required structured response", nudge)
+                session.close()
+
+    @patch("harness.deepagents.session.create_deep_agent")
     def test_repairs_dangling_ai_tool_calls(self, mock_create):
         graph = _make_mock_graph(messages=["done"])
         mock_create.return_value = graph

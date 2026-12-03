@@ -336,9 +336,19 @@ class DeepAgentSession[T]:
                 "use run() for a fresh thread"
             )
         self._repair_dangling_tool_calls()
+        if self._response_format is not None:
+            return self.run(
+                "The harness daemon restarted. Continue from the prior checkpoint "
+                "and return the required structured response."
+            )
+        # A plain-text agent has no structured response to return. Told to
+        # return one, a model makes up a format or asks which one is meant.
+        # Its answer is the conversation's last message, so one that had
+        # already answered is asked to answer again.
         return self.run(
             "The harness daemon restarted. Continue from the prior checkpoint "
-            "and return the required structured response."
+            "and finish with your answer as plain text. If you had already "
+            "given your final answer, give it again."
         )
 
     def repair_dangling_tool_calls(self, *, round_tag: str | None = None) -> None:

@@ -46,6 +46,14 @@ creates (SANDBOX_LABELS). */}}
 {{- end }}
 {{- end }}
 
+{{/* The start of every repo snapshot's name, for the builder that names them
+and the control plane that restores from them. `helm upgrade --reuse-values`
+keeps the old release's values, which have no namePrefix, so a missing value
+is the default and not an empty prefix. */}}
+{{- define "devbox.snapshotNamePrefix" -}}
+{{- (.Values.snapshotBuilder | default dict).namePrefix | default "repos-" -}}
+{{- end }}
+
 {{- define "devbox.tag" -}}{{ .Values.images.tag | default .Chart.AppVersion }}{{- end }}
 {{- define "devbox.controlPlaneImage" -}}{{ printf "%s:%s" (required "images.controlPlane is required: the control-plane image repository" .Values.images.controlPlane) (include "devbox.tag" .) }}{{- end }}
 {{- define "devbox.harnessImage" -}}{{ printf "%s:%s" (required "images.harness is required: the harness image repository" .Values.images.harness) (include "devbox.tag" .) }}{{- end }}
@@ -160,6 +168,7 @@ spec:
         - { name: SCRATCH_PVC, value: devbox-repos-scratch }
         - { name: SNAPSHOT_CLASS, value: {{ .Values.storage.volumeSnapshotClass | quote }} }
         - { name: KEEP, value: {{ .Values.snapshotBuilder.keep | quote }} }
+        - { name: SNAPSHOT_NAME_PREFIX, value: {{ include "devbox.snapshotNamePrefix" . | quote }} }
       securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
       volumeMounts:
         - { name: repos, mountPath: /repos }

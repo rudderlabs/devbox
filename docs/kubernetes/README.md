@@ -449,6 +449,14 @@ kubectl -n devbox-sandboxes create job devbox-snapshot-builder-manual-$(date +%s
 The snapshot builder also runs on a schedule (`snapshotBuilder.schedule`,
 every 6 hours by default).
 
+Snapshots are named `repos-<timestamp>`. `snapshotBuilder.namePrefix` changes
+the `repos-` part, for a sandbox namespace where something else makes or
+reads VolumeSnapshots with such names. The control plane restores workspaces
+only from snapshots with the prefix, so after changing it, build a fresh
+snapshot as above: until one is ready, a new task has no snapshot to start
+from. The builder prunes only names with the new prefix, so delete the
+snapshots with the old one yourself.
+
 ### Database migrations
 
 A new control plane pod migrates the database when it starts, while the old
