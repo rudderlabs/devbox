@@ -16,6 +16,12 @@ selectors all assume the release namespace devbox. */ -}}
 {{- if not .Values.ironProxy.clusterIP }}
 {{- fail "ironProxy.clusterIP is required: a free address in the Service range (bun run k8s:install picks one; see docs/kubernetes/README.md)" }}
 {{- end }}
+{{- /* On plain runc a privileged container is root on the node. This checks
+only that a class is named: the chart cannot tell what runtime a class is, so
+NOTES.txt repeats the warning when privileged is on. */ -}}
+{{- if and .Values.sandbox.privileged (not .Values.sandbox.runtimeClassName) }}
+{{- fail "sandbox.privileged needs sandbox.runtimeClassName, and the class must be a VM-grade runtime such as Kata Containers: on runc, or any runtime that shares the node's kernel, a privileged sandbox is root on the node" }}
+{{- end }}
 {{- $gitlabGit := (.Values.gitlab.git | default dict) }}
 {{- if ne (empty $gitlabGit.name) (empty $gitlabGit.email) }}
 {{- fail "gitlab.git: name and email go together (the commit identity for GitLab repos)" }}

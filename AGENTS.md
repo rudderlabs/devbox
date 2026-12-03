@@ -18,6 +18,15 @@ and link in it exists.
   its explicit allowlist and its enumerated stage model/reasoning patterns,
   never every variable sharing the prefix. This keeps Kubernetes Service links,
   platform-injected variables, and stray control-plane values out of sandboxes.
+- `SANDBOX_EXTRA_ENV` (the chart's `sandbox.extraEnv`) is the one other way a
+  variable reaches a sandbox: a map the operator writes out in full, for the
+  settings of a derived harness image. It is not forwarding, since nothing
+  from the control plane's own environment passes through it. It refuses every
+  name the control plane sets or forwards; `SandboxManager` and
+  `sandboxExtraEnvNameError` must keep agreeing on those names, and a test
+  checks that they do. The chart doubles every `$` in the value, because
+  Kubernetes would otherwise replace `$(NAME)` in it with a control-plane
+  variable; keep that escape wherever the chart writes the value.
 - Real secrets never use a forwarded name. Forwarded credential-shaped values,
   such as `HARNESS_LLM_API_KEY`, are proxy placeholders only; real credentials
   remain in the control plane or egress proxy.

@@ -7,3 +7,8 @@ sandbox:
   imagePullSecrets: [{ name: registry }]
   extraVolumes: [{ name: cache, emptyDir: {} }]
   extraVolumeMounts: [{ name: cache, mountPath: /cache }]
+  extraEnv:
+    HARNESS_PLUGIN_ACME_CHECKS_MODE: fast
+    STACK_URL: "http://127.0.0.1:9"
+    SHELL_TEXT: "echo $(date) $HOME $$ $(OPENSANDBOX_API_KEY) $$(DATABASE_URL) end$"
+  privileged: true

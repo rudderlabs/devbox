@@ -106,12 +106,14 @@ docker run --rm -v "$PWD/deploy/helm/devbox:/helm-docs" jnorwood/helm-docs:v1.14
 | postgresql.size | string | `"10Gi"` | Size of the database volume. |
 | repos | list | `[]` | Required. Repos the agent works on: [{url: "https://github.com/<owner>/<repo>.git", branch: main}]. With gitlab.baseUrl, a repo may also be "<gitlab.baseUrl>/<group>[/<subgroup>]/<project>.git". `bun run k8s:install` fills this from devbox.config.json. |
 | sandbox.cpu | string | `"2"` | CPU of each sandbox. |
+| sandbox.extraEnv | object | `{}` | Extra environment variables for every sandbox, as name: "value". For the settings of an image built on the harness image, such as a plugin's. Never a secret: a sandbox holds no real credentials. Names the control plane sets itself are refused. |
 | sandbox.extraVolumeMounts | list | `[]` | Extra mounts for the sandbox container. |
 | sandbox.extraVolumes | list | `[]` | Extra volumes for sandbox pods. |
 | sandbox.imagePullSecrets | list | `[]` | For a private harness image: [{name: <Secret in devbox-sandboxes>}]. |
 | sandbox.maxConcurrent | int | `5` | Most sandboxes running at once. |
 | sandbox.memory | string | `"8Gi"` | Memory of each sandbox. |
 | sandbox.nodeSelector | object | `{}` | Node selector for sandbox pods. |
+| sandbox.privileged | bool | `false` | Run the sandbox container privileged, for a harness image that runs Docker inside the sandbox on a VM-grade runtime such as Kata Containers. Needs `sandbox.runtimeClassName`: on plain runc a privileged sandbox is root on the node. Not for Sysbox, which does not support privileged pods and does not need one. |
 | sandbox.runtimeClassName | string | `""` | Runtime class for sandbox pods (for example Kata or gVisor). |
 | sandbox.tolerations | list | `[]` | Tolerations for sandbox pods. |
 | secrets.github | object | `{"existingSecret":""}` | Name your own Secret instead of the installer's `devbox-github` (key `token`). Only with integrations.githubApp.tokens external, or without the App. Every key in it reaches the control plane, iron-proxy and the snapshot builder: put only `token` (and `expires-at`) in it, never the App's private key. |

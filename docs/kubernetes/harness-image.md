@@ -54,6 +54,45 @@ sandbox:
 Run the installer again, or apply the chart with GitOps. New sandboxes use the
 image; running ones keep theirs until they stop.
 
+## Run your own steps when a sandbox starts
+
+Put shell scripts in `/etc/devbox/bootstrap.d/` to run your own steps each
+time a sandbox starts, for example to start a service your repos' tests need:
+
+```dockerfile
+COPY 10-start-cache.sh /etc/devbox/bootstrap.d/10-start-cache.sh
+```
+
+```bash
+#!/bin/bash
+# /etc/devbox/bootstrap.d/10-start-cache.sh
+redis-server --daemonize yes --logfile /var/log/redis.log
+```
+
+- `bootstrap` runs every `*.sh` file in the directory with `bash`, as root, in
+  name order. It runs them after its own setup, so the iron-proxy CA is
+  trusted and `git` is set up, and before the harness daemon starts. A file
+  does not need the executable bit. Other files are ignored.
+- Start each name with two digits, such as `10-` and `20-`. The names are
+  sorted byte by byte (the C locale), whatever the image's locale is, so
+  `10-x.sh` runs before `9-x.sh`, and `B.sh` before `a.sh`.
+- A step runs each time a sandbox starts, which includes a sandbox that is
+  recreated from its volume. `/workspace` is the task's volume and keeps what
+  an earlier start wrote there; the rest of the file system is new each time.
+- A process a step leaves in the background keeps running beside the daemon.
+- A step runs as a child process, so a variable it exports does not reach the
+  daemon or a later step. Set those with `ENV` in the image, or with
+  `sandbox.extraEnv` in the chart.
+- **A step that fails stops the sandbox.** `bootstrap` exits with the step's
+  exit code, the daemon never starts, and the task fails. That is the right
+  outcome when the sandbox would be unusable without the step. A step that
+  must not stop the sandbox handles its own errors and exits 0.
+- A step has no time limit of its own. One that never returns holds the
+  sandbox until its lifetime ends (`SANDBOX_TIMEOUT_SECONDS`), and the daemon
+  never starts.
+- The sandbox's network rules apply to a step: it reaches only what iron-proxy
+  allows.
+
 ## Add your own code
 
 Tools are not the only thing an image can add. A [harness plugin](../plugins.md)
@@ -73,7 +112,9 @@ An image works as a harness image if it keeps what the base image provides:
   iron-proxy CA to the system trust store (`update-ca-certificates`) and makes
   `git` use HTTPS with a dummy token for `github.com`, which iron-proxy swaps
   for the real one. It needs `bash`, `git`, `base64` and
-  `update-ca-certificates`.
+  `update-ca-certificates`. Add your own steps in `/etc/devbox/bootstrap.d/`
+  ([above](#run-your-own-steps-when-a-sandbox-starts)); do not replace the
+  script.
 - **The CA at `/run/iron-proxy/ca.crt`.** The sandbox pod mounts it there. The
   control plane also sets `NODE_EXTRA_CA_CERTS=/run/iron-proxy/ca.crt` and
   points `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE` at the

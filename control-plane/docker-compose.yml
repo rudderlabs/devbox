@@ -130,6 +130,8 @@ services:
       # default 8 GB; resize its VM or lower these in devbox.config.json.
       SANDBOX_RESOURCE_CPU: ${SANDBOX_RESOURCE_CPU:-2}
       SANDBOX_RESOURCE_MEMORY: ${SANDBOX_RESOURCE_MEMORY:-4Gi}
+      # Extra variables for every sandbox, a JSON object; see docs/configuration.md.
+      SANDBOX_EXTRA_ENV: ${SANDBOX_EXTRA_ENV:-}
       MAX_CONCURRENT_SANDBOXES: ${MAX_CONCURRENT_SANDBOXES:-5}
       # From devbox.config.json's `llm`, set by `bun run up`. Users configure
       # the JSON file, not this tracked list. Empty optional values are unset to

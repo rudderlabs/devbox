@@ -380,9 +380,12 @@ with its dot as an underscore, then the key.
 `HARNESS_PLUGIN_EXAMPLE_HELLO_GREETING=hi` is `ctx.settings["greeting"]` in
 the `example.hello` plugin.
 
-Set them with `ENV` in your image. The control plane does not forward
-`HARNESS_PLUGIN_*` variables to sandboxes: it forwards only the names in its
-allowlist (`control-plane/src/forwardedEnv.ts`).
+Set them with `ENV` in your image, or for one deployment with
+`sandbox.extraEnv` in the chart
+([Sandbox pods](kubernetes/customizing.md#sandbox-pods)), which the control
+plane sets on every sandbox. The control plane does not forward
+`HARNESS_PLUGIN_*` variables from its own environment: it forwards only the
+names in its allowlist (`control-plane/src/forwardedEnv.ts`).
 
 Never put a real secret in a setting. A sandbox holds no real credentials;
 iron-proxy adds them to requests on the way out.

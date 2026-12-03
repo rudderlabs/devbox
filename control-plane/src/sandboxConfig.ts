@@ -2,6 +2,8 @@
 // testable without mocking ../config. config.ts calls it at startup; a bad
 // value fails boot. Empty values count as unset.
 
+import { CONTROL_PLANE_DERIVED_HARNESS_ENV_NAMES, isForwardedHarnessEnvName } from "./forwardedEnv";
+
 export type SandboxRuntime = "k8s" | "docker";
 
 export type SandboxRuntimeConfig = {
@@ -93,4 +95,102 @@ export function parseGitlabBaseUrl(env: Record<string, string | undefined>): str
     throw new Error("GITLAB_BASE_URL must not have a query, fragment or credentials");
   }
   return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+}
+
+// Names the control plane sets on a sandbox itself, or whose value it relies
+// on. SANDBOX_EXTRA_ENV may not carry them. A test checks that every name
+// SandboxManager sets is here.
+const CONTROL_PLANE_SANDBOX_ENV_NAMES = new Set<string>([
+  "WORKSPACE",
+  "GITLAB_BASE_URL",
+  "IRON_PROXY_EGRESS",
+  "NODE_EXTRA_CA_CERTS",
+  "SSL_CERT_FILE",
+  "REQUESTS_CA_BUNDLE",
+  "CURL_CA_BUNDLE",
+  "GIT_AUTHOR_NAME",
+  "GIT_AUTHOR_EMAIL",
+  "GIT_COMMITTER_NAME",
+  "GIT_COMMITTER_EMAIL",
+  // The daemon's own directory and its per-round files. The control plane
+  // reads and writes files under WORKSPACE/.harness and needs them there.
+  "DEVBOX_DIR",
+  "DEVBOX_EVENTS_FILE",
+  "DEVBOX_EVENTS_LOCK",
+  "DEVBOX_INBOX_ID",
+  "DEVBOX_TARGET_IDS",
+  ...CONTROL_PLANE_DERIVED_HARNESS_ENV_NAMES,
+]);
+
+// The tokens git sends from a sandbox. bootstrap.sh puts GITHUB_TOKEN or
+// GITLAB_TOKEN (or the *_PROXY_TOKEN one) into git's HTTPS header in place of
+// the dummy token iron-proxy swaps for the real one. A real token set here
+// would be a live credential in the sandbox, which the agent can read.
+const SANDBOX_GIT_TOKEN_ENV_NAMES = new Set<string>([
+  "GITHUB_TOKEN",
+  "GITHUB_PROXY_TOKEN",
+  "GITLAB_TOKEN",
+  "GITLAB_PROXY_TOKEN",
+]);
+
+// The harness's own settings all start with this: where bootstrap.sh looks
+// for start-up steps, and where the daemon finds its scripts, prompts and
+// skills. Pointed at the task's volume, which the agent writes to and which
+// outlives a sandbox, they would let an agent leave steps that run as root
+// the next time the sandbox starts. The whole prefix is refused, so a name
+// the harness reads later is covered too.
+const HARNESS_OWN_ENV_PREFIX = "DEVBOX_";
+
+/** Why SANDBOX_EXTRA_ENV may not set `name`, or undefined when it may. */
+export function sandboxExtraEnvNameError(name: string): string | undefined {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+    return `"${name}" is not a valid environment variable name`;
+  }
+  if (isForwardedHarnessEnvName(name)) {
+    return `${name} is a harness setting the control plane forwards; set it on the control plane instead`;
+  }
+  if (CONTROL_PLANE_SANDBOX_ENV_NAMES.has(name)) {
+    return `${name} is set by the control plane and cannot be overridden`;
+  }
+  if (SANDBOX_GIT_TOKEN_ENV_NAMES.has(name)) {
+    return `${name} is the token git sends from a sandbox; iron-proxy swaps in the real one, and a sandbox must not hold it`;
+  }
+  if (name.startsWith(HARNESS_OWN_ENV_PREFIX)) {
+    return `${name} starts with ${HARNESS_OWN_ENV_PREFIX}, which is for the harness's own settings`;
+  }
+  return undefined;
+}
+
+// Variables a deployment adds to every sandbox: SANDBOX_EXTRA_ENV, a JSON
+// object of name to string value. This is how an image built on the harness
+// image gets its own settings, such as a plugin's, without a new image for
+// each change. It is not forwarding: every name and value is written out by
+// the operator, so nothing from the control plane's own environment can reach
+// a sandbox through it. A sandbox holds no real credentials, so no value here
+// may be a secret.
+export function parseSandboxExtraEnv(
+  env: Record<string, string | undefined>,
+): Record<string, string> {
+  const raw = env.SANDBOX_EXTRA_ENV?.trim();
+  if (!raw) return {};
+  const shape = "SANDBOX_EXTRA_ENV must be a JSON object of string values";
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error(`${shape} (it is not valid JSON)`);
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error(shape);
+  }
+  const out: Record<string, string> = {};
+  for (const [name, value] of Object.entries(parsed)) {
+    const error = sandboxExtraEnvNameError(name);
+    if (error) throw new Error(`SANDBOX_EXTRA_ENV: ${error}`);
+    if (typeof value !== "string") {
+      throw new Error(`SANDBOX_EXTRA_ENV: the value of ${name} must be a string`);
+    }
+    out[name] = value;
+  }
+  return out;
 }
