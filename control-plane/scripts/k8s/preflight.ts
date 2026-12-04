@@ -123,6 +123,21 @@ export async function checkStorage(
       `VolumeSnapshotClass "${vsc}" uses driver "${driver}" but StorageClass "${sc}" uses "${provisioner}": pick a class of the same CSI driver`,
     );
   }
+
+  // Task workspaces can have a class of their own. They are restored from the
+  // snapshots, so that class must be of the snapshot class's driver too.
+  const wsc = String(get(values, "storage", "workspaceStorageClass") ?? "");
+  if (wsc && wsc !== sc) {
+    const wscArgs = ["get", "storageclass", wsc, "-o", "json"];
+    const wscRes = await k.kubectl(wscArgs);
+    if (isNotFound(wscRes)) fail(`StorageClass "${wsc}" not found (kubectl get storageclass)`);
+    const workspace = JSON.parse(stdoutOf(wscArgs, wscRes)) as { provisioner?: string };
+    if (workspace.provisioner !== driver) {
+      fail(
+        `StorageClass "${wsc}" (storage.workspaceStorageClass) uses "${workspace.provisioner}" but VolumeSnapshotClass "${vsc}" uses driver "${driver}": pick a class of the same CSI driver`,
+      );
+    }
+  }
   return {
     name: sc,
     provisioner: provisioner ?? "",

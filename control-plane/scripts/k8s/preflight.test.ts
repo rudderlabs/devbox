@@ -134,6 +134,56 @@ describe("checkStorage", () => {
     f.done();
   });
 
+  describe("with a StorageClass for workspaces", () => {
+    const withWorkspace = { storage: { ...values.storage, workspaceStorageClass: "gp3-fast" } };
+    const WSC = kc("get", "storageclass", "gp3-fast", "-o", "json");
+
+    it("accepts one of the snapshot class's driver", async () => {
+      const f = k8s([
+        step(SC, sc("ebs.csi.aws.com")),
+        step(VSC, vsc("ebs.csi.aws.com")),
+        step(WSC, sc("ebs.csi.aws.com")),
+      ]);
+      expect((await checkStorage(f.k, withWorkspace)).name).toBe("gp3");
+      f.done();
+    });
+
+    it("names it when it is missing", async () => {
+      const f = k8s([
+        step(SC, sc("ebs.csi.aws.com")),
+        step(VSC, vsc("ebs.csi.aws.com")),
+        step(WSC, {
+          code: 1,
+          stderr:
+            'Error from server (NotFound): storageclasses.storage.k8s.io "gp3-fast" not found\n',
+        }),
+      ]);
+      await expect(checkStorage(f.k, withWorkspace)).rejects.toThrow(
+        new K8sPreflightError('StorageClass "gp3-fast" not found (kubectl get storageclass)'),
+      );
+    });
+
+    it("refuses one of another driver", async () => {
+      const f = k8s([
+        step(SC, sc("ebs.csi.aws.com")),
+        step(VSC, vsc("ebs.csi.aws.com")),
+        step(WSC, sc("efs.csi.aws.com")),
+      ]);
+      await expect(checkStorage(f.k, withWorkspace)).rejects.toThrow(
+        new K8sPreflightError(
+          'StorageClass "gp3-fast" (storage.workspaceStorageClass) uses "efs.csi.aws.com" but VolumeSnapshotClass "ebs" uses driver "ebs.csi.aws.com": pick a class of the same CSI driver',
+        ),
+      );
+    });
+
+    it("does not look it up when it is the same class", async () => {
+      const same = { storage: { ...values.storage, workspaceStorageClass: "gp3" } };
+      const f = k8s([step(SC, sc("ebs.csi.aws.com")), step(VSC, vsc("ebs.csi.aws.com"))]);
+      expect((await checkStorage(f.k, same)).name).toBe("gp3");
+      f.done();
+    });
+  });
+
   it("names a missing StorageClass", async () => {
     const f = k8s([
       step(SC, {

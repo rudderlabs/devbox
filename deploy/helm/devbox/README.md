@@ -135,4 +135,5 @@ docker run --rm -v "$PWD/deploy/helm/devbox:/helm-docs" jnorwood/helm-docs:v1.14
 | snapshotBuilder.suspend | bool | `false` | Pauses the scheduled runs; `bun run k8s:refresh-snapshot` still works. |
 | storage.storageClass | string | `""` | Required. StorageClass for task workspaces, the snapshot builder's scratch volume and the bundled Postgres. |
 | storage.volumeSnapshotClass | string | `""` | Required. VolumeSnapshotClass of the same CSI driver. |
+| storage.workspaceStorageClass | string | `""` | StorageClass for task workspaces only. Defaults to storage.storageClass. Set it when the class for workspaces carries a parameter that only a volume restored from a snapshot accepts, such as `volumeInitializationRate` on the AWS EBS CSI driver: the scratch volume and Postgres are empty volumes and are refused by such a class. It must use the same CSI driver as storage.volumeSnapshotClass. |
 | workspace.size | string | `"15Gi"` | Size of each task's workspace and of the snapshot builder's scratch volume. |
