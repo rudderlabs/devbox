@@ -93,6 +93,28 @@ parameters:
 
 `WaitForFirstConsumer` is right for EBS: a volume is created in the zone of the pod that first mounts it.
 
+A task's workspace is restored from a snapshot, and EBS fills such a volume in
+the background while it is already in use. To fill it faster, set
+`volumeInitializationRate` (MiB/s) on a second StorageClass and name that class
+in `storage.workspaceStorageClass`. Do not put it on the class above: EBS
+refuses the parameter for a volume that is not made from a snapshot, and
+`storage.storageClass` also serves the snapshot builder's scratch volume and
+Postgres, which are empty volumes.
+
+```yaml
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gp3-workspaces
+provisioner: ebs.csi.aws.com
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true
+parameters:
+  type: gp3
+  encrypted: "true"
+  volumeInitializationRate: "300"   # needs a recent EBS CSI driver
+```
+
 EKS Auto Mode has its own EBS driver, `ebs.csi.eks.amazonaws.com`. Use that
 name as the provisioner and as the snapshot class's driver below, and check the
 Auto Mode docs for snapshot support.

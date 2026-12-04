@@ -13,6 +13,9 @@
         "storageClass": {
           "type": "string"
         },
+        "workspaceStorageClass": {
+          "type": "string"
+        },
         "volumeSnapshotClass": {
           "type": "string"
         }
