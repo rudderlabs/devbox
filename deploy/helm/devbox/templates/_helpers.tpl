@@ -55,8 +55,8 @@ is the default and not an empty prefix. */}}
 {{- end }}
 
 {{- define "devbox.tag" -}}{{ .Values.images.tag | default .Chart.AppVersion }}{{- end }}
-{{- define "devbox.controlPlaneImage" -}}{{ printf "%s:%s" (required "images.controlPlane is required: the control-plane image repository" .Values.images.controlPlane) (include "devbox.tag" .) }}{{- end }}
-{{- define "devbox.harnessImage" -}}{{ printf "%s:%s" (required "images.harness is required: the harness image repository" .Values.images.harness) (include "devbox.tag" .) }}{{- end }}
+{{- define "devbox.controlPlaneImage" -}}{{ printf "%s:%s" (required "images.controlPlane is required: the control-plane image repository" .Values.images.controlPlane) (.Values.images.controlPlaneTag | default (include "devbox.tag" .)) }}{{- end }}
+{{- define "devbox.harnessImage" -}}{{ printf "%s:%s" (required "images.harness is required: the harness image repository" .Values.images.harness) (.Values.images.harnessTag | default (include "devbox.tag" .)) }}{{- end }}
 {{- define "devbox.controlPlaneImagePullSecrets" -}}
 {{- $secrets := .Values.images.controlPlanePullSecrets -}}
 {{- if $secrets }}

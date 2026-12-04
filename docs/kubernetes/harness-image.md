@@ -41,8 +41,13 @@ sandbox:
 ```
 
 - `images.tag` is the tag of both devbox images, the control plane's and the
-  harness's, and defaults to the chart's `appVersion`. Tag your image with the same
-  version, and build it again on every devbox upgrade.
+  harness's, and defaults to the chart's `appVersion`. Either tag your image
+  with the same version, or give it a tag of its own in `images.harnessTag`.
+  Build it again on every devbox upgrade either way: it is built on the
+  harness image of one devbox version.
+- To pin an image, put its digest after the tag: `images.harnessTag:
+  "1.4.0@sha256:<digest>"`. `images.controlPlaneTag` does the same for the
+  control-plane image.
 - `sandbox.imagePullSecrets` names Secrets in the `devbox-sandboxes`
   namespace:
 

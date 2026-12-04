@@ -1,6 +1,7 @@
 # A harness image with an extra toolchain (docs/kubernetes/harness-image.md).
 # Build and push it, then set images.harness to it. images.tag sets the tag of
-# both devbox images, so tag this one with the devbox version too.
+# both devbox images, so tag this one with the devbox version too, or set
+# images.harnessTag to the tag you gave it.
 #
 #   docker build -f Dockerfile.harness -t <registry>/devbox-harness-java:0.1.0 .
 #   docker push <registry>/devbox-harness-java:0.1.0
