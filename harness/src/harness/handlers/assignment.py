@@ -38,6 +38,7 @@ from harness.git import (
     CommitPublishError,
     git_dirty_paths,
     is_knowledge_path,
+    refresh_changed_files,
     setup_git_signing,
     sync_all_repos_from_origin,
 )
@@ -596,11 +597,20 @@ def _with_implementation_plugins(
     plugins: RoundPlugins | None,
 ) -> dict[str, Any]:
     """Run the plugins' after_implementation hooks and keep what they return:
-    their data and their pull request sections."""
+    their data and their pull request sections.
+
+    A hook, or an agent it runs, may change files, also in a repository the
+    implementation left as it was. The review reads only repositories with
+    changed files and the commit takes every dirty one, so each repository's
+    changed files are read from git again here: what a hook changed is
+    reviewed before it is committed.
+    """
     if plugins is None:
         return impl_data
     try:
-        merged = plugins.after_implementation(plan_data, impl_data)
+        merged = refresh_changed_files(
+            plugins.after_implementation(plan_data, impl_data)
+        )
         if merged != impl_data:
             return _finalize_implementation_artifact(inbox_id, merged)
     except Exception as exc:
