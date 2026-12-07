@@ -184,7 +184,9 @@ class Docs(Plugin):
     requires_api = 1
 
     def _dir(self, ctx: PluginContext):
-        return ctx.state_dir / "docs" / ctx.task.inbox_id
+        # An inbox id comes from the task's source: keep only what is safe
+        # in a file name.
+        return ctx.state_dir / "docs" / re.sub(r"[^A-Za-z0-9_.-]", "_", ctx.task.inbox_id)
 
     @hook("before_planning")
     def fetch(self, ctx: PluginContext, task: str) -> None:
@@ -206,9 +208,10 @@ class Docs(Plugin):
   the repositories. It adds to what the agents can read.
 - A restart before the plan is written plans again from the start, and
   calls the hook again. Make it safe to repeat.
-- Planning waits for it, for up to its budget. A sandbox reaches other hosts
-  only through iron-proxy, so a host the hook fetches from has to be allowed
-  there.
+- Planning waits for it, for up to its budget. The person following the task
+  sees nothing in that time unless the hook calls `ctx.say`.
+- A sandbox reaches other hosts only through iron-proxy, so a host the hook
+  fetches from has to be allowed there.
 - Do not leave files in a repository's checkout: the commit takes everything
   in the working tree.
 - It cannot stop planning. A hook that raises or runs out of budget is
