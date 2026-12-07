@@ -538,6 +538,9 @@ def _run_planning_stage(
 
     from harness.planning import run_planning
 
+    orientation_plugin_prompt = (
+        plugins.prompt_fragments("orientation") if plugins else None
+    )
     plugin_prompt = plugins.prompt_fragments("planning") if plugins else None
     with timed_stage(Stage.PLANNING, run_id=run_id, task_key=task_key):
         with trace_span(
@@ -552,6 +555,7 @@ def _run_planning_stage(
                 run_id=run_id,
                 events=events,
                 plugin_prompt=plugin_prompt,
+                orientation_plugin_prompt=orientation_plugin_prompt,
             )
         plan_data = plan.model_dump(mode="json", exclude_none=True)
         validate_plan(plan_data)

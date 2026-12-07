@@ -241,13 +241,14 @@ def instructions(self, ctx: PluginContext, stage: str) -> str | None:
 
 | `stage` | Agents |
 |---|---|
+| `orientation` | The orientation agent, which reads the workspace and finds the repositories and components the task needs. |
 | `planning` | The planning agent of each repository. |
 | `implementation` | The implementation agent of each repository. |
 | `review_fix` | The agent that fixes what the harness's own review of the change found, one per repository. |
 | `comment`, `review`, `ci_result` | The agent of that follow-up round. `review` is a person's review of the pull request. |
 
-Orientation, plan review, the review's own agents that read the change, and
-distillation take no plugin text.
+Plan review, the review's own agents that read the change, and distillation
+take no plugin text.
 
 - Return a string, a list of strings, or `None` for no text.
 - The harness adds the text to the system prompt in a block that names your
@@ -263,8 +264,14 @@ distillation take no plugin text.
   output is where this happens.
 - The hook runs once per stage, just before its agents start, and every agent
   of the stage gets the same text. When that is depends on the stage:
-  - `planning`: before planning starts. No plan exists yet, and neither
-    `after_planning` nor `before_implementation` has run.
+  - `orientation` and `planning`: one after the other, before orientation
+    starts. No plan exists yet, and neither `after_planning` nor
+    `before_implementation` has run. The orientation agent only reads, so
+    its text is for what it should look at: a directory that maps your
+    services to repositories, say. With the experimental repository
+    classifier on (`HARNESS_EXP_CLASSIFIER_SKIP_ORIENTATION`), a task whose
+    repositories it settles runs no orientation agent, and the `orientation`
+    text is not used.
   - `implementation`: after `before_implementation`.
   - `review_fix`: when the review begins, whether or not the review then
     finds something to fix. Not at all when review is off

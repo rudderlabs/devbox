@@ -260,6 +260,7 @@ class TestClassifyRepos(unittest.TestCase):
             task_key="ABC-1",
             run_id="run-1",
             events=events,
+            plugin_prompt=None,
         )
         self.assertEqual(
             [call.args[0] for call in events.thought.call_args_list],
@@ -364,6 +365,7 @@ class TestClassifyRepos(unittest.TestCase):
             task_key="ABC-1",
             run_id="run-1",
             events=events,
+            plugin_prompt=None,
         )
         self.assertEqual(
             [call.args[0] for call in events.thought.call_args_list],
@@ -415,6 +417,7 @@ class TestClassifyRepos(unittest.TestCase):
                 task_key="ABC-1",
                 run_id="run-1",
                 events=events,
+                plugin_prompt="Orientation text.",
             )
 
         self.assertIs(result, orientation)
@@ -423,6 +426,7 @@ class TestClassifyRepos(unittest.TestCase):
             task_key="ABC-1",
             run_id="run-1",
             events=events,
+            plugin_prompt="Orientation text.",
         )
         self.assertEqual(
             events.thought.call_args_list[1].args[0],
@@ -898,7 +902,9 @@ class TestRunPlanning(unittest.TestCase):
 
         with (
             patch.object(planning, "WORKSPACE", self.workspace),
-            patch.object(planning, "_run_full_orientation", return_value=orientation),
+            patch.object(
+                planning, "_run_full_orientation", return_value=orientation
+            ) as full_orientation,
         ):
             planning.run_planning(
                 task="do work",
@@ -906,8 +912,13 @@ class TestRunPlanning(unittest.TestCase):
                 run_id="run-plugin-prompt",
                 events=None,
                 plugin_prompt="Plugin text.",
+                orientation_plugin_prompt="Orientation text.",
             )
 
+        # Orientation gets its own text, and not the planning agents'.
+        self.assertEqual(
+            full_orientation.call_args.kwargs["plugin_prompt"], "Orientation text."
+        )
         self.assertEqual(planning_agent.call_count, 2)
         for call in planning_agent.call_args_list:
             (middleware,) = call.kwargs["middleware"]

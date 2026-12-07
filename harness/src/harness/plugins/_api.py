@@ -91,8 +91,8 @@ HOOKS: dict[str, HookSpec] = {
         budget_seconds=10.0,
         summary=(
             "Each time the daemon is about to start a stage's agents. Returns "
-            "text for their system prompt. stage is planning, implementation, "
-            "review_fix, comment, review or ci_result."
+            "text for their system prompt. stage is orientation, planning, "
+            "implementation, review_fix, comment, review or ci_result."
         ),
     ),
     "followup_start": HookSpec(
@@ -108,11 +108,13 @@ HOOKS: dict[str, HookSpec] = {
 
 
 # The stages whose agents take plugin text in their system prompt, as the
-# prompt_fragments hook is told them. ``review_fix`` is the agent that fixes
-# what the harness's own review of the change found. The last three are the
-# follow-up rounds, named by inbox kind like followup_start's ``kind``; there
-# ``review`` is a person's review of the pull request.
+# prompt_fragments hook is told them. ``orientation`` is the agent that finds
+# the repositories a task needs, before planning. ``review_fix`` is the agent
+# that fixes what the harness's own review of the change found. The last three
+# are the follow-up rounds, named by inbox kind like followup_start's
+# ``kind``; there ``review`` is a person's review of the pull request.
 PROMPT_STAGES = (
+    "orientation",
     "planning",
     "implementation",
     "review_fix",
