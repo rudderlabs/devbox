@@ -538,6 +538,10 @@ def _run_planning_stage(
 
     from harness.planning import run_planning
 
+    # Before the plugins are asked for prompt text, so a plugin can prepare
+    # what its text for orientation and planning points at.
+    if plugins is not None:
+        plugins.before_planning(task)
     orientation_plugin_prompt = (
         plugins.prompt_fragments("orientation") if plugins else None
     )

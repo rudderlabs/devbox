@@ -75,9 +75,16 @@ class Recorder(Plugin):
     name = "acme.recorder"
     requires_api = 1
     calls: ClassVar[list[tuple[str, Any]]] = []
+    before_planning_error: ClassVar[BaseException | None] = None
     planning_result: ClassVar[Any] = None
     implementation_result: ClassVar[Any] = None
     commit_result: ClassVar[Any] = None
+
+    @hook("before_planning")
+    def planning(self, ctx: PluginContext, task: str) -> None:
+        Recorder.calls.append(("before_planning", (task, ctx.task)))
+        if isinstance(Recorder.before_planning_error, BaseException):
+            raise Recorder.before_planning_error
 
     @hook("after_planning")
     def planned(self, ctx: PluginContext, plan: dict[str, Any]) -> Any:
@@ -135,6 +142,7 @@ class StageTestCase(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
         Recorder.calls = []
+        Recorder.before_planning_error = None
         Recorder.planning_result = None
         Recorder.implementation_result = None
         Recorder.commit_result = None
@@ -156,6 +164,25 @@ class StageTestCase(unittest.TestCase):
 
     def called(self, hook_name: str) -> int:
         return sum(1 for name, _ in Recorder.calls if name == hook_name)
+
+
+class TestBeforePlanning(StageTestCase):
+    def test_the_hook_gets_the_task_text_every_time(self) -> None:
+        task = TaskInfo(task_key="ABC-1", inbox_id="inbox-1", run_id="run-1")
+        self.round().before_planning("Do the thing\n\nThe details.")
+        self.round().before_planning("Do the thing\n\nThe details.")
+        self.assertEqual(
+            Recorder.calls,
+            [("before_planning", ("Do the thing\n\nThe details.", task))] * 2,
+        )
+        # Nothing is saved for it: a restart calls it again.
+        self.assertFalse((self.root / "state" / "_results").exists())
+
+    def test_a_raising_hook_is_logged_and_planning_goes_on(self) -> None:
+        Recorder.before_planning_error = RuntimeError("boom")
+        with self.assertLogs("harness.plugins", level="ERROR"):
+            self.round().before_planning("Do the thing")
+        self.assertEqual(self.called("before_planning"), 1)
 
 
 class TestAfterPlanning(StageTestCase):
@@ -634,6 +661,54 @@ class TestAssignmentWiring(StageTestCase):
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    def test_before_planning_runs_before_the_prompt_text_and_planning(self) -> None:
+        from harness.schemas import Plan
+
+        def prompt_text(_self: RoundPlugins, stage: str) -> None:
+            Recorder.calls.append((f"prompt_fragments:{stage}", None))
+
+        def planning(**_kwargs: Any) -> Any:
+            Recorder.calls.append(("run_planning", None))
+            return Plan.model_validate(_plan())
+
+        with (
+            patch.object(RoundPlugins, "prompt_fragments", prompt_text),
+            patch("harness.planning.run_planning", side_effect=planning),
+            patch.object(assignment_module, "PLAN_MD", self.root / "plan.md"),
+        ):
+            assignment_module._run_planning_stage(
+                "Do the thing",
+                "ABC-1",
+                "run-1",
+                "inbox-1",
+                events=None,
+                plugins=self.round(),
+            )
+        self.assertEqual(
+            [name for name, _ in Recorder.calls],
+            [
+                "before_planning",
+                "prompt_fragments:orientation",
+                "prompt_fragments:planning",
+                "run_planning",
+                "after_planning",
+            ],
+        )
+        self.assertEqual(Recorder.calls[0][1][0], "Do the thing")
+
+    def test_before_planning_is_skipped_for_a_plan_that_is_reused(self) -> None:
+        self.plan_json.write_text(json.dumps(_plan()), encoding="utf-8")
+        assignment_module._run_planning_stage(
+            "Do the thing",
+            "ABC-1",
+            "run-1",
+            "inbox-1",
+            events=None,
+            plugins=self.round(),
+        )
+        self.assertEqual(self.called("before_planning"), 0)
+        self.assertEqual(self.called("after_planning"), 1)
 
     def test_a_reused_plan_gets_the_plugins_data_written(self) -> None:
         Recorder.planning_result = {"services": ["api"]}

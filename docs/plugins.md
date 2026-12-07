@@ -8,7 +8,7 @@ Plugins are the supported way to extend the harness. `harness.plugins` is the
 only part of the harness with a stable interface; the rest can change in any
 release ([Extending devbox](extending.md)).
 
-There are seven hooks: one when the daemon starts, three around the planning
+There are eight hooks: one when the daemon starts, four around the planning
 and implementation stages of an assignment, one just before the change is
 committed, one at the start of each follow-up round (a comment, a review or a
 CI result), and one that adds text to an agent's system prompt. Inside a hook, a plugin can
@@ -64,6 +64,7 @@ plugin as a complete package.
 | Hook | Arguments | Budget | When |
 |---|---|---|---|
 | `daemon_start` | `ctx` | 10 seconds | Once per daemon process, after the harness has set itself up and before it reads its first inbox file. A sandbox recreated from its volume starts a new daemon, so the hook runs again there. |
+| `before_planning` | `ctx`, `task` | 5 minutes | Each time the daemon is about to plan an assignment, before orientation ([below](#prepare-before-planning)). A restart before the plan is written runs it again. It does not run once the plan is written. |
 | `after_planning` | `ctx`, `plan` | 5 minutes | Once per assignment, after the plan is written. |
 | `before_implementation` | `ctx`, `plan` | 30 seconds | Each time the daemon is about to run or resume an assignment's implementation. A restart in the middle of implementation runs it again. It does not run once the implementation is complete. |
 | `after_implementation` | `ctx`, `plan`, `implementation` | 30 minutes | Once per assignment, after every repository's implementation is complete. Before the review, except after a failed first try ([Restarts](#restarts)). |
@@ -98,6 +99,9 @@ session, so there is no hook between the change and the push. `before_commit`
 runs for an assignment only.
 
 ### What a stage hook gets
+
+`task` is the task's text as the agents get it: its title and, after a blank
+line, its description when it has one.
 
 `plan` and `implementation` are the contents of `.harness/plan.json` and
 `.harness/implementation.json`, as dictionaries. Each plugin gets its own
@@ -159,6 +163,56 @@ not JSON, so data that holds one is dropped too.
 If the harness cannot keep the plugins' results, for example because the
 stage's file cannot be written again, it logs that and the task goes on with
 the stage's file as it was before the hooks ran.
+
+### Prepare before planning
+
+`before_planning` runs before anything has read the task: before
+orientation, and before the harness asks your plugin for the `orientation`
+and `planning` prompt text. Use it to get ready what those agents should
+read, and tell them where it is with `prompt_fragments`.
+
+```python
+import re
+
+from harness.plugins import Plugin, PluginContext, hook
+
+DOC_LINK = re.compile(r"https://docs\.example\.com/\S+")
+
+
+class Docs(Plugin):
+    name = "acme.docs"
+    requires_api = 1
+
+    def _dir(self, ctx: PluginContext):
+        return ctx.state_dir / "docs" / ctx.task.inbox_id
+
+    @hook("before_planning")
+    def fetch(self, ctx: PluginContext, task: str) -> None:
+        target = self._dir(ctx)
+        target.mkdir(parents=True, exist_ok=True)
+        for number, link in enumerate(DOC_LINK.findall(task)):
+            save_document(link, target / f"{number}.md")  # your own code
+
+    @hook("prompt_fragments")
+    def where(self, ctx: PluginContext, stage: str) -> str | None:
+        if stage in ("orientation", "planning") and any(self._dir(ctx).glob("*.md")):
+            return f"The documents the task links to are in `{self._dir(ctx)}`."
+        return None
+```
+
+- It returns nothing. What it prepares, it keeps under `ctx.state_dir`,
+  keyed by `ctx.task.inbox_id`, where your other hooks find it.
+- No plan exists yet, and the hook cannot change the task's text or choose
+  the repositories. It adds to what the agents can read.
+- A restart before the plan is written plans again from the start, and
+  calls the hook again. Make it safe to repeat.
+- Planning waits for it, for up to its budget. A sandbox reaches other hosts
+  only through iron-proxy, so a host the hook fetches from has to be allowed
+  there.
+- Do not leave files in a repository's checkout: the commit takes everything
+  in the working tree.
+- It cannot stop planning. A hook that raises or runs out of budget is
+  logged, and the task is planned without what it would have prepared.
 
 ### Check the change that is committed
 
@@ -264,9 +318,9 @@ take no plugin text.
   output is where this happens.
 - The hook runs once per stage, just before its agents start, and every agent
   of the stage gets the same text. When that is depends on the stage:
-  - `orientation` and `planning`: one after the other, before orientation
-    starts. No plan exists yet, and neither `after_planning` nor
-    `before_implementation` has run. The orientation agent only reads, so
+  - `orientation` and `planning`: one after the other, after
+    `before_planning` and before orientation starts. No plan exists yet, and
+    neither `after_planning` nor `before_implementation` has run. The orientation agent only reads, so
     its text is for what it should look at: a directory that maps your
     services to repositories, say. With the experimental repository
     classifier on (`HARNESS_EXP_CLASSIFIER_SKIP_ORIENTATION`), a task whose
@@ -279,9 +333,10 @@ take no plugin text.
   - `comment`, `review`, `ci_result`: after `followup_start`.
 - The text is not saved. After a restart the hook runs again, and a resumed
   agent gets what it returns then.
-- The hook has no plan argument. To make the text depend on the plan, save
-  what you need under `ctx.state_dir` in `after_planning`, keyed by
-  `ctx.task.inbox_id`.
+- The hook has no task or plan argument. To make the text depend on the
+  task, save what you need under `ctx.state_dir` in `before_planning`, keyed
+  by `ctx.task.inbox_id`; to make it depend on the plan, do the same in
+  `after_planning`.
 
 The text is an instruction to a model, not a control. Enforce anything that
 must hold in your own code.
