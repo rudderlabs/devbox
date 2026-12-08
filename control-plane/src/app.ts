@@ -3,6 +3,7 @@ import { realClock } from "./clock";
 import { config } from "./config";
 import { ApiController } from "./controllers/api.controller";
 import { HealthController } from "./controllers/health.controller";
+import { PreviewController } from "./controllers/preview.controller";
 import { db } from "./db";
 import { definitions } from "./integrations";
 import { api } from "./integrations/api";
@@ -13,6 +14,7 @@ import { taskRepository } from "./repositories/task.repository";
 import { taskEventRepository } from "./repositories/taskEvent.repository";
 import { createApiRoutes } from "./routes/api";
 import { createHealthRoutes } from "./routes/health";
+import { createPreviewRoutes } from "./routes/preview";
 import { createWebhookRoutes } from "./routes/webhook";
 import { ApiAuthService } from "./services/apiAuth.service";
 import { ApiTaskService } from "./services/apiTask.service";
@@ -20,6 +22,7 @@ import { BackgroundWork } from "./services/backgroundWork";
 import { EventDispatcher } from "./services/eventDispatcher";
 import { InboxService } from "./services/inbox.service";
 import { IntegrationRegistry } from "./services/integrationRegistry";
+import { PreviewService } from "./services/preview.service";
 import { ReplyHolds } from "./services/replyHolds";
 import { SandboxManager } from "./services/sandboxManager.service";
 import { SlackNotifierService } from "./services/slackNotifier.service";
@@ -130,6 +133,14 @@ export function createApp(integrationConfigs: ReadonlyMap<string, unknown>): App
   const app = new Hono();
   app.route("/", createHealthRoutes(healthController));
   app.route("/", createWebhookRoutes(registry.webhooks()));
+
+  // The preview routes only mount when previews are on.
+  if (config.preview.enabled) {
+    const previewService = new PreviewService(taskRepository, sandboxManager, {
+      gatewayDomain: config.preview.gatewayDomain,
+    });
+    app.route("/", createPreviewRoutes(new PreviewController(previewService)));
+  }
 
   // /api only mounts when explicitly enabled: a CP deployed before the
   // internal ingress exists must expose nothing.
