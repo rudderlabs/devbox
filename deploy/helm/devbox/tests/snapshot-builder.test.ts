@@ -37,6 +37,25 @@ describe("snapshot builder install hook", () => {
     });
   });
 
+  // A class for workspaces only may carry a parameter that an empty volume is
+  // refused with, such as an initialization rate for volumes restored from a
+  // snapshot. So only the control plane, which restores workspaces, gets it.
+  it("gives a workspace StorageClass to task workspaces only", async () => {
+    const env = (docs: Awaited<ReturnType<typeof renderWith>>, key: string) =>
+      Object.fromEntries(
+        docs[key]?.spec.template.spec.containers[0].env.map((e: { name: string; value: string }) => [e.name, e.value]),
+      );
+    const unset = await renderWith(["base.yaml"]);
+    expect(env(unset, "Deployment/devbox/devbox-control-plane").PVC_STORAGE_CLASS).toBe("csi-hostpath-sc");
+
+    const docs = await renderWith(["base.yaml"], ["storage.workspaceStorageClass=workspaces-fast"]);
+    expect(env(docs, "Deployment/devbox/devbox-control-plane").PVC_STORAGE_CLASS).toBe("workspaces-fast");
+    expect(env(docs, "Job/devbox/devbox-bootstrap").STORAGE_CLASS).toBe("csi-hostpath-sc");
+    expect(docs["StatefulSet/devbox/devbox-postgres"]?.spec.volumeClaimTemplates[0].spec.storageClassName).toBe(
+      "csi-hostpath-sc",
+    );
+  });
+
   // `kubectl create job --from=cronjob` gives the Job a non-controller owner
   // reference, so the CronJob's history limits never prune it. A TTL on the
   // template covers scheduled, manual and hook Jobs alike.

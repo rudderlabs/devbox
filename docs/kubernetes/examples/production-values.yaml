@@ -88,8 +88,11 @@ extraManifests:
       encrypted: "true"
       iops: "6000"
       throughput: "500"
-      # MiB/s. Needs a recent EBS CSI driver: check its docs before you set it.
-      # volumeInitializationRate: "300"
+      # To restore workspaces faster, do not add volumeInitializationRate here:
+      # EBS accepts it only for a volume made from a snapshot, and this class
+      # also serves the scratch volume and Postgres, which are empty volumes.
+      # Define a second class with it and name that class in
+      # storage.workspaceStorageClass.
 
   # Every Secret from the secret store (docs/kubernetes/secrets.md). The
   # control plane and iron-proxy wait until the Secrets exist.

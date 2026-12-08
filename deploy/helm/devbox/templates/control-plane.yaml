@@ -106,7 +106,10 @@ spec:
             - { name: SANDBOX_LABELS, value: {{ include "devbox.sandboxPodLabels" . | fromYaml | toJson | quote }} }
             {{- end }}
             - { name: PVC_NAMESPACE, value: {{ $sandboxNs | quote }} }
-            - { name: PVC_STORAGE_CLASS, value: {{ .Values.storage.storageClass | quote }} }
+            # Task workspaces are restored from a snapshot, so they can take a
+            # class of their own; the scratch volume and Postgres are empty
+            # volumes and stay on storage.storageClass.
+            - { name: PVC_STORAGE_CLASS, value: {{ .Values.storage.workspaceStorageClass | default .Values.storage.storageClass | quote }} }
             - { name: PVC_STORAGE_SIZE, value: {{ .Values.workspace.size | quote }} }
             # The same value the snapshot builder names its snapshots with.
             - { name: SNAPSHOT_NAME_PREFIX, value: {{ include "devbox.snapshotNamePrefix" . | quote }} }
