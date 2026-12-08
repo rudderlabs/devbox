@@ -128,6 +128,7 @@ def _run_full_orientation(
     task_key: str,
     run_id: str,
     events: RoundEvents | None,
+    plugin_prompt: str | None = None,
 ) -> OrientationOutput:
     model = _build_stage_model(ModelStage.ORIENTATION)
     prompt = _orientation_prompt(
@@ -142,6 +143,7 @@ def _run_full_orientation(
             model=model,
             workspace_dir=WORKSPACE,
             thread_id=f"planning-orientation:{run_id}",
+            middleware=plugin_prompt_middleware(plugin_prompt),
         )
 
     return OrientationOutput.model_validate(
@@ -161,7 +163,10 @@ def _orientation_for_task(
     task_key: str,
     run_id: str,
     events: RoundEvents | None,
+    plugin_prompt: str | None = None,
 ) -> OrientationOutput:
+    # The classifier is one model call with no system prompt of its own, so
+    # the plugins' text reaches only the orientation agent.
     if classifier_skip_orientation_enabled():
         if events is not None:
             events.thought(
@@ -197,6 +202,7 @@ def _orientation_for_task(
         task_key=task_key,
         run_id=run_id,
         events=events,
+        plugin_prompt=plugin_prompt,
     )
     repo_names = ", ".join(sorted({repo.name for repo in orientation.repos})) or "none"
     if events is not None:
@@ -529,11 +535,13 @@ def run_planning(
     run_id: str,
     events: RoundEvents | None,
     plugin_prompt: str | None = None,
+    orientation_plugin_prompt: str | None = None,
 ) -> Plan:
     """Run the DeepAgents planning pipeline and return plan data.
 
     ``plugin_prompt`` is the loaded plugins' text for the system prompt of the
-    per-repository planning agents; orientation and plan review do not get it.
+    per-repository planning agents, and ``orientation_plugin_prompt`` their
+    text for the orientation agent's. Plan review gets neither.
 
     This orchestrator is pure with respect to harness artifacts: it does not write
     plan.json or plan.md. The assignment handler owns artifact reuse, validation,
@@ -545,6 +553,7 @@ def run_planning(
         task_key=task_key,
         run_id=run_id,
         events=events,
+        plugin_prompt=orientation_plugin_prompt,
     )
 
     oriented_repos = _normalize_oriented_repos(orientation)

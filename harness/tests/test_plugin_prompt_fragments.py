@@ -224,13 +224,14 @@ class TestPromptFragments(FragmentTestCase):
 
     def test_an_unknown_stage_is_a_harness_bug(self) -> None:
         with self.assertRaises(ValueError):
-            self.round().prompt_fragments("orientation")
+            self.round().prompt_fragments("plan_review")
         self.assertEqual(Stack.calls, [])
 
     def test_the_stages_are_the_documented_ones(self) -> None:
         self.assertEqual(
             PROMPT_STAGES,
             (
+                "orientation",
                 "planning",
                 "implementation",
                 "review_fix",
@@ -264,6 +265,32 @@ class TestAgentWiring(unittest.TestCase):
 
     def _plugin_middleware(self, middleware: Any) -> list[Any]:
         return [m for m in middleware if isinstance(m, PluginPromptMiddleware)]
+
+    def test_the_orientation_agent_gets_it(self) -> None:
+        from harness import planning
+
+        with (
+            patch.object(planning, "_build_stage_model", return_value=object()),
+            patch.object(planning, "OrientationAgent") as agent,
+            patch.object(
+                planning._retry,
+                "run_agent_with_retries",
+                side_effect=lambda build, *_a, **_k: build() and {"repos": []},
+            ),
+        ):
+            for text, expected in (("Plugin text.", ["Plugin text."]), (None, [])):
+                with self.subTest(text):
+                    planning._run_full_orientation(
+                        task="change",
+                        task_key="ABC-1",
+                        run_id="run-1",
+                        events=None,
+                        plugin_prompt=text,
+                    )
+                    self.assertEqual(
+                        [m.system_prompt for m in agent.call_args.kwargs["middleware"]],
+                        expected,
+                    )
 
     def test_each_implementation_worker_gets_it(self) -> None:
         from harness import implementation
@@ -405,7 +432,7 @@ class TestAssignmentWiring(FragmentTestCase):
             "inbox_id": "inbox-1",
         }
 
-    def test_planning_gets_the_planning_text(self) -> None:
+    def test_orientation_and_planning_each_get_their_own_text(self) -> None:
         from harness.schemas import Plan
 
         with patch(
@@ -423,7 +450,13 @@ class TestAssignmentWiring(FragmentTestCase):
         text = run_planning.call_args.kwargs["plugin_prompt"]
         self.assertIn("Stack text.", text)
         self.assertIn("websearch", text)
-        self.assertEqual([stage for stage, _ in Stack.calls], ["planning"])
+        # The Search plugin has text for planning only.
+        orientation_text = run_planning.call_args.kwargs["orientation_plugin_prompt"]
+        self.assertIn("Stack text.", orientation_text)
+        self.assertNotIn("websearch", orientation_text)
+        self.assertEqual(
+            [stage for stage, _ in Stack.calls], ["orientation", "planning"]
+        )
 
     def test_a_reused_plan_asks_for_no_text(self) -> None:
         (self.root / "plan.json").write_text(json.dumps(self._plan()), "utf-8")
@@ -448,6 +481,7 @@ class TestAssignmentWiring(FragmentTestCase):
                 "Do the thing", "ABC-1", "run-1", "inbox-1", events=None
             )
         self.assertIsNone(run_planning.call_args.kwargs["plugin_prompt"])
+        self.assertIsNone(run_planning.call_args.kwargs["orientation_plugin_prompt"])
 
     def test_implementation_gets_the_implementation_text(self) -> None:
         impl = {
