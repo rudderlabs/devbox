@@ -189,6 +189,10 @@ class RoundPlugins:
     # Where ctx.say posts; None when the task's source shows no progress.
     events: RoundEvents | None = None
 
+    def before_planning(self, task: str) -> None:
+        for plugin in self._handlers("before_planning"):
+            self.registry.invoke(plugin, "before_planning", self._context(plugin), task)
+
     def after_planning(self, plan: Mapping[str, Any]) -> dict[str, Any]:
         """Run after_planning. Returns the plan with the plugins' data."""
         results = self._results("after_planning", plan)

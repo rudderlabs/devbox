@@ -46,6 +46,15 @@ HOOKS: dict[str, HookSpec] = {
             "Also runs when a sandbox is recreated from its volume."
         ),
     ),
+    "before_planning": HookSpec(
+        params=("ctx", "task"),
+        budget_seconds=300.0,
+        summary=(
+            "Each time the daemon is about to plan an assignment, before "
+            "orientation. task is the task's text. Not when the plan is "
+            "already written."
+        ),
+    ),
     "after_planning": HookSpec(
         params=("ctx", "plan"),
         budget_seconds=300.0,
