@@ -149,6 +149,11 @@ class Checks(Plugin):
   `## <title>`. A section for a repository the implementation does not have
   is logged and dropped.
 - Returning `None` adds nothing.
+- **A hook may change files**, itself or through an agent it runs. After
+  `after_implementation` the harness reads each repository's changed files
+  from git again. The review then covers what the hook changed, also in a
+  repository the implementation had left as it was. Without that, such a
+  change would be committed unreviewed.
 
 A result the hook may not return (data that is not JSON, a section with an
 empty title, data from `before_commit`) is logged and dropped as a whole. The harness reads the result

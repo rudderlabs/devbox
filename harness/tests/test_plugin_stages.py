@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import subprocess
 import sys
 import tempfile
 import threading
@@ -729,6 +730,32 @@ class TestAssignmentWiring(StageTestCase):
                 self.assertEqual(impl, _impl())
                 self.assertEqual(self.impl_json.read_text(encoding="utf-8"), on_disk)
                 self.assertIn("after_implementation results not kept", logs.output[-1])
+
+    def test_files_a_hook_changed_are_read_from_git_for_the_review(self) -> None:
+        # The implementation left repo-a as it was; a hook's agent then
+        # changed a file there.
+        workspace = self.root / "workspace"
+        repo = workspace / "repo-a"
+        repo.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        (repo / "fixed.py").write_text("the hook's change\n", encoding="utf-8")
+        untouched = _impl()
+        untouched["repos"][0]["changed_files"] = []
+        self.impl_json.write_text(json.dumps(untouched), encoding="utf-8")
+        with patch("harness.git.WORKSPACE", workspace):
+            impl = assignment_module._with_implementation_plugins(
+                "inbox-1", _plan(), untouched, self.round()
+            )
+        self.assertEqual(impl["repos"][0]["changed_files"], ["fixed.py"])
+        self.assertEqual(json.loads(self.impl_json.read_text()), impl)
+
+    def test_without_plugins_the_changed_files_are_left_alone(self) -> None:
+        with patch.object(assignment_module, "refresh_changed_files") as refresh:
+            impl = assignment_module._with_implementation_plugins(
+                "inbox-1", _plan(), _impl(), None
+            )
+        refresh.assert_not_called()
+        self.assertEqual(impl, _impl())
 
     def test_a_before_commit_section_is_written_to_the_implementation(self) -> None:
         Recorder.commit_result = _section()
