@@ -46,7 +46,9 @@ docker run --rm -v "$PWD/deploy/helm/devbox:/helm-docs" jnorwood/helm-docs:v1.14
 | gitlab.trustedUsers | list | `[]` | GitLab usernames who may drive devbox. Required with trustedGroups (either) when integrations.gitlab is enabled. |
 | images.controlPlane | string | `"rudderlabs/devbox-control-plane"` | Control-plane image repository. Required; the default is the published image. |
 | images.controlPlanePullSecrets | list | `[]` | Pull Secrets for the control-plane image, for a private registry. Create each Secret in the release namespace and in devbox-sandboxes; harness sandbox pulls use sandbox.imagePullSecrets. |
+| images.controlPlaneTag | string | `""` | Tag for the control-plane image only. Defaults to images.tag. A tag may carry a digest to pin the image: `<tag>@sha256:<digest>`. |
 | images.harness | string | `"rudderlabs/devbox-harness"` | The harness image sandboxes run. Required; see docs/kubernetes/harness-image.md to extend it. |
+| images.harnessTag | string | `""` | Tag for the harness image only. Defaults to images.tag. Set it when your harness image has its own versions, such as an image built on the published one. A tag may carry a digest: `<tag>@sha256:<digest>`. |
 | images.pullPolicy | string | `"IfNotPresent"` | Pull policy for both images. |
 | images.tag | string | `""` | Tag for both images. Defaults to the chart's appVersion. |
 | ingress.api.annotations | object | `{}` | Ingress annotations, for example the controller's timeouts. |

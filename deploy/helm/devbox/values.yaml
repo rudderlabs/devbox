@@ -99,6 +99,10 @@ images:
   harness: rudderlabs/devbox-harness
   # -- Tag for both images. Defaults to the chart's appVersion.
   tag: ""
+  # -- Tag for the control-plane image only. Defaults to images.tag. A tag may carry a digest to pin the image: `<tag>@sha256:<digest>`.
+  controlPlaneTag: ""
+  # -- Tag for the harness image only. Defaults to images.tag. Set it when your harness image has its own versions, such as an image built on the published one. A tag may carry a digest: `<tag>@sha256:<digest>`.
+  harnessTag: ""
   # -- Pull policy for both images.
   pullPolicy: IfNotPresent
 

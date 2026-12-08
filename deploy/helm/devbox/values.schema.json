@@ -209,6 +209,12 @@
         "tag": {
           "type": "string"
         },
+        "controlPlaneTag": {
+          "type": "string"
+        },
+        "harnessTag": {
+          "type": "string"
+        },
         "pullPolicy": {
           "enum": [
             "Always",
