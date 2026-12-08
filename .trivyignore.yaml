@@ -33,16 +33,29 @@ vulnerabilities:
     statement: In kubectl v1.37.3 (latest); kubectl does not apply the x/text Nickname profile to input.
     expired_at: 2026-12-21
   # pnpm 10.34.9, the latest pnpm 10, bundles cross-spawn 7.0.6 in its own
-  # dist/node_modules; the fix is in cross-spawn 7.1.0. The flaw is command
-  # injection through cmd.exe when cross-spawn runs a batch file on Windows.
-  # The harness image is Linux, where cross-spawn never takes that path.
-  # Corepack stays on pnpm 10 on purpose (harness/Dockerfile). Drop this once
-  # `corepack prepare pnpm@10` installs a release with cross-spawn 7.1.0 or
+  # dist/node_modules; the fixes are in cross-spawn 7.1.0 and 7.1.1. All
+  # three findings are flaws in how cross-spawn builds a cmd.exe command line
+  # on Windows: command injection when it runs a batch file, argument
+  # injection through backslashes before a double quote, and command
+  # injection when the command is not a plain program name or path. The
+  # harness image is Linux, where cross-spawn never takes that path.
+  # Corepack stays on pnpm 10 on purpose (harness/Dockerfile). Drop these once
+  # `corepack prepare pnpm@10` installs a release with cross-spawn 7.1.1 or
   # newer: the path below then no longer exists.
   - id: CVE-2026-137199
     purls: ["pkg:npm/cross-spawn@7.0.6"]
     paths: ["root/.cache/node/corepack/v1/pnpm/10.34.9/dist/node_modules/cross-spawn/package.json"]
     statement: In pnpm 10.34.9 (latest pnpm 10); Windows-only command injection through cmd.exe, and the image is Linux.
+    expired_at: 2026-12-21
+  - id: CVE-2026-137198
+    purls: ["pkg:npm/cross-spawn@7.0.6"]
+    paths: ["root/.cache/node/corepack/v1/pnpm/10.34.9/dist/node_modules/cross-spawn/package.json"]
+    statement: In pnpm 10.34.9 (latest pnpm 10); Windows-only argument injection through cmd.exe quoting, and the image is Linux.
+    expired_at: 2026-12-21
+  - id: CVE-2026-137197
+    purls: ["pkg:npm/cross-spawn@7.0.6"]
+    paths: ["root/.cache/node/corepack/v1/pnpm/10.34.9/dist/node_modules/cross-spawn/package.json"]
+    statement: In pnpm 10.34.9 (latest pnpm 10); Windows-only command injection through cmd.exe for a command that is not a plain program name, and the image is Linux.
     expired_at: 2026-12-21
   # node-tar 7.5.22 is bundled by npm 11.21.2 and by pnpm 10.34.9, each in its
   # own node_modules, and no release of either bundles a fixed one: npm 11.21.3
@@ -51,7 +64,7 @@ vulnerabilities:
   # finding and 8.0.0 or 8.0.2 for the rest, and npm and pnpm both require
   # tar 7, so the bundled copy cannot be swapped for 8 in the image.
   #
-  # All 19 are flaws in reading an archive: entries that escape the directory
+  # All 20 are flaws in reading an archive: entries that escape the directory
   # being extracted into, forged entry attributes, memory exhaustion, or a
   # hang or crash. In this
   # image the two copies only unpack packages that npm or pnpm installs inside
@@ -64,6 +77,13 @@ vulnerabilities:
   # harness/Dockerfile to a release that bundles node-tar 8.0.2 or newer, and
   # the pnpm path goes away when `corepack prepare pnpm@10` installs a release
   # that does.
+  - id: CVE-2026-140229
+    purls: ["pkg:npm/tar@7.5.22"]
+    paths:
+      - "usr/local/lib/node_modules/npm/node_modules/tar/package.json"
+      - "root/.cache/node/corepack/v1/pnpm/10.34.9/dist/node_modules/tar/package.json"
+    statement: Bundled by npm 11.21.2 and pnpm 10.34.9, fixed in node-tar 8.0.0 which neither bundles yet; the decompression ratio limit is checked after the output is allocated, reachable only by a package installed inside a sandbox.
+    expired_at: 2026-12-21
   - id: CVE-2026-140230
     purls: ["pkg:npm/tar@7.5.22"]
     paths:
