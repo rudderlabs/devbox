@@ -5,7 +5,10 @@
 
 ``root`` holds everything the plugin may write: its state under
 ``root/state/<name>``, its runtime files under ``root/runtime/<name>`` and the
-workspace at ``root/workspace``.
+workspace at ``root/workspace``. The harness's own directory is
+``root/harness``: a test that wants previews on writes
+``root/harness/preview-config.json``, and reads what the plugin reported from
+``root/harness/events.jsonl``.
 
 A plugin that calls ``ctx.run_agent`` is tested with ``agents``, a function
 that stands in for the model:
@@ -66,6 +69,7 @@ def registry_for(
         state_root=root / "state",
         runtime_root=root / "runtime",
         workspace=root / "workspace",
+        harness_dir=root / "harness",
         agent_runner=agents if agents is not None else _no_agents,
     )
     for cls in plugin_classes:

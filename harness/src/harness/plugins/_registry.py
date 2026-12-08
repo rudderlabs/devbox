@@ -289,6 +289,8 @@ class PluginRegistry:
     state_root: Path = HARNESS_DIR / "plugins"
     runtime_root: Path = RUNTIME_DIR / "devbox-plugins"
     workspace: Path = WORKSPACE
+    # The harness's own directory: the preview config and the events file.
+    harness_dir: Path = HARNESS_DIR
     # What runs a plugin's ``ctx.run_agent`` call. None is the harness's own
     # runner; ``harness.plugins.testing`` sets one that needs no model.
     agent_runner: Callable[[AgentRequest], Any] | None = None
@@ -310,6 +312,8 @@ class PluginRegistry:
             task=task,
             _events=events,
             _agents=self.agent_runner,
+            _harness_dir=self.harness_dir,
+            _env=self.env,
         )
 
     def invoke(

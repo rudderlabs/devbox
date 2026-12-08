@@ -474,6 +474,86 @@ what it already did.
   raises, since no later call can find it. One saved with `resume=True` stays
   on the task's volume. The harness does not remove it.
 
+### Report a preview
+
+A preview is a link the control plane publishes for a task. It opens a
+service the task's sandbox runs, so a reviewer can try the change. The
+harness starts no services. A plugin does, and tells the control plane which
+there are with a manifest:
+
+```json
+{
+  "version": 1,
+  "services": [
+    {"name": "web", "port": 3000, "protocol": "http", "primary": true},
+    {"name": "api", "port": 8080, "protocol": "http"}
+  ],
+  "notes": ["Sign in as demo@example.com"]
+}
+```
+
+- `name` is how the link reaches the service, so it is unique in a manifest.
+  At most 50 services.
+- `primary`, on at most one service, is the one the task's link opens. With
+  none, the link opens a page that lists every service.
+- `notes` are up to ten short lines shown on that page as plain text.
+
+Previews are on for a sandbox when `ctx.preview.config` is not `None`. The
+control plane decides that; a plugin needs no setting of its own for it.
+Check it before starting anything that only a preview needs.
+
+There are two ways to report, because a stack often takes longer to start
+than a hook may run:
+
+```python
+import json
+
+from harness.plugins import Plugin, PluginContext, hook
+
+MANIFEST = {"version": 1, "services": [{"name": "web", "port": 3000, "protocol": "http", "primary": True}]}
+
+
+class Server(Plugin):
+    name = "acme.server"
+    requires_api = 1
+
+    @hook("before_implementation")
+    def start(self, ctx: PluginContext, plan) -> None:
+        if ctx.preview.config is None:
+            return
+        ctx.state_dir.mkdir(parents=True, exist_ok=True)
+        manifest = ctx.state_dir / "manifest.json"
+        manifest.write_text(json.dumps(MANIFEST))
+        # The server takes minutes to come up: start it, and leave a process
+        # behind that reports once it answers.
+        ctx.spawn(
+            ["sh", "-c", f"npm start & harness preview-ready --manifest {manifest} --wait --inbox-id {ctx.task.inbox_id}"],
+            log="server.log",
+            once="server",
+            cwd=ctx.workspace / "app",
+        )
+```
+
+- **`ctx.preview.ready(manifest)`** reports from the hook itself, for
+  services that already answer. It returns `False` and writes nothing when
+  previews are off, and raises `ValueError` for a manifest that does not fit.
+- **`harness preview-ready --manifest <file>`** is the same as a command, for
+  a process started with `ctx.spawn`. With `--wait` it first waits, 15 minutes
+  unless `--timeout <seconds>` says otherwise, until the primary service
+  answers with a success status, or until every service answers when none is
+  primary. It exits 0 when it reported, 1 for a manifest that does not fit, 3
+  when nothing answered in time, and 4 when previews are off.
+- **The check is on the pod's address, not on `localhost`.** A link reaches a
+  service from outside the sandbox. A dev server that listens on loopback only
+  never passes: make it listen on `0.0.0.0`.
+- **Report again whenever the services come up again**, for example in
+  `daemon_start` after a sandbox restart. The last report is what the link
+  uses, and the time of the first one is kept.
+- `ctx.preview.config` also has `task_id`, `sandbox_id`, `gateway_domain` and
+  `service_url(port)`, the address the gateway serves a port at. That address
+  changes when the sandbox is made again: use it to configure a service that
+  must know its own origin, and never publish it.
+
 ### Restarts
 
 The harness restarts an assignment where it stopped. For the three hooks that
@@ -522,6 +602,7 @@ Each hook gets a `PluginContext`, built for that call:
 | `ctx.log` | A `logging.Logger` named `harness.plugins.<namespace>.<name>`. |
 | `ctx.task` | The round the hook runs for, an assignment or a follow-up: `task_key`, `inbox_id` and `run_id`. `None` in `daemon_start`. |
 | `ctx.run_agent(prompt, name=...)` | Runs an agent of the plugin's own and returns its answer ([above](#run-an-agent-of-your-own)). |
+| `ctx.preview` | Reports what the sandbox serves, as the task's preview: `config` and `ready(manifest)` ([above](#report-a-preview)). |
 | `ctx.say(text)` | Posts a short progress line where the task's person follows the task. It does nothing in `daemon_start`, or for a task whose source shows no progress messages, and never raises. Write it in the first person, about the work. |
 | `ctx.spawn(argv, log=..., once=...)` | Starts a detached process and returns its pid without waiting. Its output is appended to `state_dir/<log>`. With `once`, a second call under the same name starts nothing while the first process is alive, and returns `None`. A daemon that restarts in the same sandbox still finds that process, and tells it from an unrelated one that has since been given its pid. Use `once` for anything that must not run twice, such as a server on a fixed port. |
 
@@ -609,6 +690,11 @@ from harness.plugins.testing import registry_for
 registry = registry_for([Hello], root=tmp_path, env={"HARNESS_PLUGIN_EXAMPLE_HELLO_GREETING": "hi"})
 registry.run("daemon_start")
 ```
+
+Previews are off in such a registry. To turn them on, write
+`root/harness/preview-config.json` with `task_id`, `sandbox_id` and
+`gateway_domain`; what the plugin reported is then in
+`root/harness/events.jsonl`.
 
 Everything the plugin may write goes under `root`: its state in
 `root/state/<namespace>.<name>`, its runtime files in
