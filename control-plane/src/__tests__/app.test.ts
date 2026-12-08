@@ -45,6 +45,13 @@ describe("createApp", () => {
     bundle.stopApiStreams();
   });
 
+  it("mounts no preview route while previews are off", async () => {
+    const res = await bundle.app.request(
+      "http://devbox.example/preview/0198c0de-0000-7000-8000-000000000001",
+    );
+    expect(res.status).toBe(404);
+  });
+
   it("creates API tasks through the API's own TaskService", async () => {
     const res = await bundle.app.request("/api/tasks", {
       method: "POST",

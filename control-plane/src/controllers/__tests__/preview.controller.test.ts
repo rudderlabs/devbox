@@ -1,0 +1,198 @@
+import { beforeEach, describe, expect, it, mock } from "bun:test";
+import type { Task } from "../../db/schema";
+import { createPreviewRoutes } from "../../routes/preview";
+import { PreviewService } from "../../services/preview.service";
+import { PreviewController } from "../preview.controller";
+
+const ID = "0198c0de-0000-7000-8000-000000000001";
+const GATEWAY = "https://sbx-1-3000.preview.example.com";
+const MANIFEST = {
+  version: 1,
+  services: [
+    { name: "web", port: 3000, protocol: "http", primary: true },
+    { name: "api", port: 8080, protocol: "http" },
+  ],
+  notes: ["Sign in as demo@example.com"],
+};
+const task = (over: Partial<Task> = {}): Task =>
+  ({ id: ID, sandboxId: "sbx-1", pvcName: "vol-1", previewManifest: MANIFEST, ...over }) as Task;
+const HTML = { accept: "text/html,application/xhtml+xml" };
+
+describe("preview routes", () => {
+  let getById: ReturnType<typeof mock>;
+  let isSandboxAlive: ReturnType<typeof mock>;
+  let isPortServing: ReturnType<typeof mock>;
+  let app: ReturnType<typeof createPreviewRoutes>;
+  const get = (path: string, headers: Record<string, string> = {}) =>
+    app.request(`http://devbox.example${path}`, { headers });
+
+  beforeEach(() => {
+    getById = mock(() => Promise.resolve(task()));
+    isSandboxAlive = mock(() => Promise.resolve(true));
+    isPortServing = mock(() => Promise.resolve(true));
+    const service = new PreviewService(
+      { getById } as never,
+      { isSandboxAlive, isPortServing } as never,
+      { gatewayDomain: "preview.example.com" },
+    );
+    app = createPreviewRoutes(new PreviewController(service));
+  });
+  const dormant = () => getById.mockResolvedValue(task({ sandboxId: null }));
+  const expired = () => getById.mockResolvedValue(task({ sandboxId: null, pvcName: null }));
+  const noPreview = () => getById.mockResolvedValue(task({ previewManifest: null }));
+  const noTask = () => getById.mockResolvedValue(null);
+
+  it("no answer may be cached, whatever it is", async () => {
+    for (const path of [
+      `/preview/${ID}`,
+      `/preview/${ID}/svc/web`,
+      `/preview/${ID}/status`,
+      "/preview/x",
+    ]) {
+      expect((await get(path)).headers.get("cache-control")).toBe("no-store");
+    }
+  });
+
+  it("only GET is routed: nothing here changes anything", async () => {
+    for (const method of ["POST", "PUT", "DELETE"]) {
+      const res = await app.request(`http://devbox.example/preview/${ID}/svc/web`, { method });
+      expect(res.status).toBe(404);
+    }
+    expect(getById).not.toHaveBeenCalled();
+  });
+
+  describe("the task's page", () => {
+    it("lists the services and notes of a live preview", async () => {
+      const res = await get(`/preview/${ID}`);
+      expect(res.status).toBe(200);
+      const html = await res.text();
+      expect(html).toContain(`/preview/${ID}/svc/api`);
+      expect(html).toContain("Sign in as demo@example.com");
+    });
+
+    it("answers each other state with its own page and status", async () => {
+      dormant();
+      expect(await (await get(`/preview/${ID}`)).text()).toContain("Preview is not running");
+      isSandboxAlive.mockResolvedValue(false);
+      getById.mockResolvedValue(task());
+      expect(await (await get(`/preview/${ID}`)).text()).toContain("Preview is not running");
+      noPreview();
+      expect(await (await get(`/preview/${ID}`)).text()).toContain("No preview yet");
+      expired();
+      expect((await get(`/preview/${ID}`)).status).toBe(410);
+      noTask();
+      expect((await get(`/preview/${ID}`)).status).toBe(404);
+      expect((await get("/preview/not-a-task")).status).toBe(404);
+    });
+  });
+
+  describe("a service", () => {
+    it("redirects to the gateway, keeping the path and the query", async () => {
+      const res = await get(`/preview/${ID}/svc/web/a/b%20c?x=1&y=%2F`);
+      expect(res.status).toBe(302);
+      expect(res.headers.get("location")).toBe(`${GATEWAY}/a/b%20c?x=1&y=%2F`);
+      expect((await get(`/preview/${ID}/svc/web`)).headers.get("location")).toBe(GATEWAY);
+      expect((await get(`/preview/${ID}/svc/api/`)).headers.get("location")).toBe(
+        "https://sbx-1-8080.preview.example.com/",
+      );
+    });
+
+    it("the redirect always goes to the gateway, whatever the path holds", async () => {
+      for (const tail of [
+        "//evil.example/x",
+        "/%2F%2Fevil.example",
+        "/@evil.example",
+        "/\\\\evil.example",
+      ]) {
+        const location = (await get(`/preview/${ID}/svc/web${tail}`)).headers.get("location") ?? "";
+        expect(new URL(location).host).toBe("sbx-1-3000.preview.example.com");
+      }
+    });
+
+    it("404s a name the manifest does not have, running or not", async () => {
+      expect((await get(`/preview/${ID}/svc/db`)).status).toBe(404);
+      expect(isPortServing).not.toHaveBeenCalled();
+      dormant();
+      const res = await get(`/preview/${ID}/svc/db`, HTML);
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ status: "unknown_service" });
+    });
+
+    it("while the port does not answer: a starting page for a browser, 503 for a script", async () => {
+      isPortServing.mockResolvedValue(false);
+      const page = await get(`/preview/${ID}/svc/web/a?x=1`, HTML);
+      expect(page.status).toBe(200);
+      expect(await page.text()).toContain(
+        JSON.stringify(`/preview/${ID}/status?target=${encodeURIComponent("web/a?x=1")}`),
+      );
+      const api = await get(`/preview/${ID}/svc/web`);
+      expect(api.status).toBe(503);
+      expect(api.headers.get("retry-after")).toBe("10");
+      expect(await api.json()).toEqual({ status: "starting" });
+    });
+
+    it("while the sandbox is not running: a page for a browser, 503 for a script", async () => {
+      dormant();
+      expect(await (await get(`/preview/${ID}/svc/web`, HTML)).text()).toContain(
+        "Preview is not running",
+      );
+      const api = await get(`/preview/${ID}/svc/web`);
+      expect(api.status).toBe(503);
+      expect(api.headers.get("retry-after")).toBe("60");
+      expect(await api.json()).toEqual({ status: "dormant" });
+      expect(isPortServing).not.toHaveBeenCalled();
+    });
+
+    it("no preview, expired and unknown, for a browser and for a script", async () => {
+      noPreview();
+      expect((await get(`/preview/${ID}/svc/web`, HTML)).status).toBe(200);
+      expect((await get(`/preview/${ID}/svc/web`)).status).toBe(404);
+      expired();
+      expect((await get(`/preview/${ID}/svc/web`, HTML)).status).toBe(410);
+      expect(await (await get(`/preview/${ID}/svc/web`)).json()).toEqual({ status: "expired" });
+      noTask();
+      expect((await get(`/preview/${ID}/svc/web`, HTML)).status).toBe(404);
+      expect(await (await get(`/preview/${ID}/svc/web`)).json()).toEqual({ status: "unknown" });
+    });
+  });
+
+  describe("status", () => {
+    const status = async (query = "") => {
+      const res = await get(`/preview/${ID}/status${query}`);
+      return { code: res.status, body: await res.json() };
+    };
+
+    it("live with the target's address once its port answers", async () => {
+      expect(await status(`?target=${encodeURIComponent("web/a?x=1")}`)).toEqual({
+        code: 200,
+        body: { status: "live", url: `${GATEWAY}/a?x=1` },
+      });
+    });
+
+    it("starting while the target's port does not answer", async () => {
+      isPortServing.mockResolvedValue(false);
+      expect(await status("?target=web")).toEqual({ code: 200, body: { status: "starting" } });
+    });
+
+    it("live without an address when no target, or one the manifest does not have", async () => {
+      expect(await status()).toEqual({ code: 200, body: { status: "live" } });
+      expect(await status("?target=db")).toEqual({ code: 200, body: { status: "live" } });
+      expect(await status(`?target=${encodeURIComponent("//evil.example")}`)).toEqual({
+        code: 200,
+        body: { status: "live" },
+      });
+      expect(isPortServing).not.toHaveBeenCalled();
+    });
+
+    it("the other states by name, and 404 for no task", async () => {
+      dormant();
+      expect(await status()).toEqual({ code: 200, body: { status: "dormant" } });
+      noPreview();
+      expect(await status()).toEqual({ code: 200, body: { status: "unavailable" } });
+      expired();
+      expect(await status()).toEqual({ code: 200, body: { status: "expired" } });
+      noTask();
+      expect(await status()).toEqual({ code: 404, body: { status: "unknown" } });
+    });
+  });
+});
