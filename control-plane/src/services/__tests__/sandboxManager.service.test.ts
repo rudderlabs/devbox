@@ -1252,6 +1252,63 @@ describe("SandboxManager", () => {
       expect(events.map((e) => e.seq)).toEqual([2]);
     });
 
+    it("reads a preview_ready with its manifest, with or without a round", async () => {
+      const manifest = {
+        version: 1,
+        services: [{ name: "web", port: 3000, protocol: "http", primary: true, pid: 9 }],
+        notes: ["Sign in as demo@example.com"],
+      };
+      const raw = [
+        JSON.stringify({ seq: 1, ts: "t", type: "preview_ready", inbox_id: "i", manifest }),
+        JSON.stringify({ seq: 2, ts: "t", type: "preview_ready", manifest }),
+      ].join("\n");
+      const events = await mgrWith(raw).readEvents("sbx", 0);
+      const stored = {
+        version: 1,
+        services: [{ name: "web", port: 3000, protocol: "http", primary: true as const }],
+        notes: ["Sign in as demo@example.com"],
+      };
+      expect(events).toEqual([
+        { seq: 1, ts: "t", type: "preview_ready", inbox_id: "i", manifest: stored },
+        { seq: 2, ts: "t", type: "preview_ready", manifest: stored },
+      ]);
+    });
+
+    it("drops a preview_ready whose manifest or round id does not fit", async () => {
+      const ok = { version: 1, services: [{ name: "web", port: 3000, protocol: "http" }] };
+      const raw = [
+        JSON.stringify({ seq: 1, ts: "t", type: "preview_ready" }),
+        JSON.stringify({
+          seq: 2,
+          ts: "t",
+          type: "preview_ready",
+          manifest: { version: 1, services: [{ name: "web", port: 0, protocol: "http" }] },
+        }),
+        JSON.stringify({ seq: 3, ts: "t", type: "preview_ready", inbox_id: "", manifest: ok }),
+        JSON.stringify({ seq: 4, ts: "t", type: "preview_ready", inbox_id: 7, manifest: ok }),
+        JSON.stringify({ seq: 5, ts: "t", type: "preview_ready", manifest: ok }),
+      ].join("\n");
+      const events = await mgrWith(raw).readEvents("sbx", 0);
+      expect(events.map((e) => e.seq)).toEqual([5]);
+    });
+
+    it("makes the strings inside a preview manifest storable", async () => {
+      const raw = JSON.stringify({
+        seq: 1,
+        ts: "t",
+        type: "preview_ready",
+        manifest: {
+          version: 1,
+          services: [{ name: "we\u0000b", port: 3000, protocol: "http" }],
+          notes: ["a\u0000b\ud800"],
+        },
+      });
+      const [event] = await mgrWith(raw).readEvents("sbx", 0);
+      expect(event).toMatchObject({
+        manifest: { services: [{ name: "web" }], notes: ["ab\ufffd"] },
+      });
+    });
+
     it("drops an event with a fractional or negative seq", async () => {
       const raw = [
         JSON.stringify({

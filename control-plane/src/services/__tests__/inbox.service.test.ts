@@ -93,6 +93,8 @@ const makeTask = (overrides: Partial<Task> = {}): Task => ({
   pvcName: "pvc-1",
   prUrls: [],
   lastObservedEventSeq: 0,
+  previewManifest: null,
+  previewReadyAt: null,
   createdAt: new Date(),
   updatedAt: new Date(),
   ...overrides,

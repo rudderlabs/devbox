@@ -8,6 +8,8 @@ export type ApiRoundOutcome = "completed" | "partial_failure" | "no_action" | "f
 
 export type ApiCreator = { id: string; name: string };
 export type ApiPr = { repo: string; url: string; branch: string };
+// A task's preview: when it first became ready, and the link to open.
+export type ApiPreview = { ready_at: string; url: string };
 
 export type ApiRound = {
   id: string;
@@ -31,6 +33,8 @@ export type ApiTask = {
   state: ApiTaskState;
   sandbox_live: boolean;
   prs: ApiPr[];
+  // Absent when the task has no preview, or previews are turned off.
+  preview?: ApiPreview;
   // Newest first, at most 20.
   rounds: ApiRound[];
   created_at: string;

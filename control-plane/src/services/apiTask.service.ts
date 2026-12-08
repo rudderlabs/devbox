@@ -5,6 +5,7 @@ import type { TaskEventRepository, TaskEventRow } from "../repositories/taskEven
 import type {
   ApiEventEnvelope,
   ApiPr,
+  ApiPreview,
   ApiTask,
   ApiTaskState,
   ListEventsResponse,
@@ -12,7 +13,9 @@ import type {
   SendMessageResponse,
   SseStateData,
 } from "../types/api";
+import { parsePreviewManifest } from "../types/preview";
 import { extractExperimentalFlags } from "./experimentalFlags";
+import { previewUrl } from "./previewLinks";
 import type { TaskService } from "./task.service";
 
 export type Principal = { tokenId: string; name: string };
@@ -32,6 +35,9 @@ export type ApiTaskServiceOptions = {
   publicBaseUrl: string;
   taskKeyPrefix: string;
   now: () => Date;
+  // config.preview.publicBaseUrl when previews are on. Without it no task
+  // shows a preview.
+  previewBaseUrl?: string;
 };
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -154,6 +160,20 @@ export class ApiTaskService {
     return task;
   }
 
+  // The preview field, or nothing: previews are off, the task has had none,
+  // or the stored manifest no longer fits.
+  private previewOf(r: ApiTaskRecord): { preview?: ApiPreview } {
+    if (!this.opts.previewBaseUrl || !r.preview_ready_at) return {};
+    const manifest = parsePreviewManifest(r.preview_manifest);
+    if (!manifest) return {};
+    return {
+      preview: {
+        ready_at: new Date(r.preview_ready_at).toISOString(),
+        url: previewUrl(r.id, manifest, this.opts.previewBaseUrl),
+      },
+    };
+  }
+
   private toApiTask(r: ApiTaskRecord): ApiTask {
     return {
       id: r.id,
@@ -168,6 +188,7 @@ export class ApiTaskService {
       state: r.state,
       sandbox_live: r.sandbox_id !== null,
       prs: prsOf(r.pr_urls),
+      ...this.previewOf(r),
       rounds: r.rounds,
       created_at: r.created_at.toISOString(),
       updated_at: r.updated_at.toISOString(),

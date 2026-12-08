@@ -38,6 +38,7 @@ import {
 } from "../errors";
 import type { GitIdentity } from "../sandboxConfig";
 import type { HarnessEvent } from "../types/harnessEvent";
+import { parsePreviewManifest } from "../types/preview";
 import { experimentalEnvName } from "./experimentalFlags";
 
 export type SandboxCreateParams = {
@@ -1008,6 +1009,16 @@ function storable(v: string): string {
   return v.replaceAll("\u0000", "").toWellFormed();
 }
 
+// storable() for every string inside a parsed JSON value.
+function storableDeep(v: unknown): unknown {
+  if (typeof v === "string") return storable(v);
+  if (Array.isArray(v)) return v.map(storableDeep);
+  if (isObject(v)) {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [storable(k), storableDeep(x)]));
+  }
+  return v;
+}
+
 // A cut can split a surrogate pair, so the capped text is made storable again.
 function capString(v: unknown, maxLen: number): string | undefined {
   if (typeof v !== "string") return undefined;
@@ -1124,6 +1135,22 @@ export function validateHarnessEvent(
         type: "completed",
         inbox_id: parsed.inbox_id,
         ...(status !== undefined ? { status } : {}),
+      };
+    }
+
+    case "preview_ready": {
+      // inbox_id is optional: a sandbox may report outside any round. When it
+      // is there it must be a usable id, since the dispatcher resolves it.
+      if (parsed.inbox_id !== undefined && !isNonEmptyString(parsed.inbox_id)) return null;
+      // Strings inside the manifest are made storable too: it goes into jsonb.
+      const manifest = parsePreviewManifest(storableDeep(parsed.manifest));
+      if (!manifest) return null;
+      return {
+        seq: parsed.seq,
+        ts,
+        type: "preview_ready",
+        ...(parsed.inbox_id !== undefined ? { inbox_id: parsed.inbox_id } : {}),
+        manifest,
       };
     }
 

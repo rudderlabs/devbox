@@ -14,6 +14,8 @@ export type ApiTaskRecord = {
   metadata: unknown;
   sandbox_id: string | null;
   pr_urls: unknown;
+  preview_manifest: unknown;
+  preview_ready_at: Date | null;
   created_by: string | null;
   creator_name: string | null;
   state: ApiTaskState;
@@ -62,7 +64,7 @@ const isoUtc = (col: SQL) =>
 
 const RESOURCE_SELECT = sql`
   SELECT t.id, t.key, t.source, t.title, t.external_url, t.metadata, t.sandbox_id, t.pr_urls,
-         t.created_by, t.created_at, t.updated_at,
+         t.preview_manifest, t.preview_ready_at, t.created_by, t.created_at, t.updated_at,
          tok.name AS creator_name,
          assignment.payload->>'description' AS description,
          ${STATE_SQL} AS state,

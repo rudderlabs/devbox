@@ -19,6 +19,7 @@
 //   - review: a review_body or inline-comment target_id (the agent picks one
 //     per item for response; for thought/action it conventionally targets
 //     the primary item — the first reply_target).
+import type { PreviewManifest } from "./preview";
 
 type AgentEmitOf<T extends string> = {
   seq: number;
@@ -64,4 +65,15 @@ export type HarnessEvent =
       // `status` is stored as the round's `inbox.outcome`. Optional because
       // comment/review rounds don't carry one (only assignment does).
       status?: "completed" | "partial_failure" | "no_action" | "failed";
+    }
+  | {
+      seq: number;
+      ts: string;
+      type: "preview_ready";
+      // The round the sandbox was working on when its services came up.
+      // Absent when it reports outside any round.
+      inbox_id?: string;
+      // What the sandbox serves. Checked when the event is read
+      // (parsePreviewManifest): a manifest that does not fit drops the event.
+      manifest: PreviewManifest;
     };

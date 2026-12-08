@@ -125,6 +125,72 @@ describe("ApiTaskService", () => {
     ]);
   });
 
+  describe("preview", () => {
+    const BASE = "https://devbox.example";
+    const withPreviews = () =>
+      new ApiTaskService(
+        new ApiTaskRepository(),
+        new BoundTaskService("api", {
+          createsTasks: true,
+          taskRepo: new TaskRepository(),
+          inboxRepo: new InboxRepository(),
+          sandboxManager: { killSandbox },
+          background: { track: () => {} },
+        }),
+        new TaskEventRepository(),
+        {
+          publicBaseUrl: "https://api.example",
+          taskKeyPrefix: "DBX-API-",
+          now: () => new Date(T0),
+          previewBaseUrl: BASE,
+        },
+      );
+    const newTask = async () =>
+      (await service.create(null, { title: "T", description: null, experimentalFlags: [] })).id;
+    const setPreview = (id: string, manifest: unknown) =>
+      db.execute(sql`
+        UPDATE tasks
+           SET preview_manifest = ${JSON.stringify(manifest)}::text::jsonb,
+               preview_ready_at = '2026-01-02T03:04:05.678Z'
+         WHERE id = ${id}`);
+    const web = { name: "web", port: 3000, protocol: "http" };
+
+    it("is absent for a task that has had none", async () => {
+      const id = await newTask();
+      expect("preview" in (await withPreviews().get(id))).toBe(false);
+    });
+
+    it("links to the primary service", async () => {
+      const id = await newTask();
+      await setPreview(id, { version: 1, services: [{ ...web, primary: true }] });
+      expect((await withPreviews().get(id)).preview).toEqual({
+        ready_at: "2026-01-02T03:04:05.678Z",
+        url: `${BASE}/preview/${id}/svc/web`,
+      });
+    });
+
+    it("links to the task's page when no service is primary", async () => {
+      const id = await newTask();
+      await setPreview(id, { version: 1, services: [web] });
+      expect((await withPreviews().get(id)).preview?.url).toBe(`${BASE}/preview/${id}`);
+    });
+
+    it("is absent while previews are off, and for a stored manifest that does not fit", async () => {
+      const id = await newTask();
+      await setPreview(id, { version: 1, services: [{ ...web, primary: true }] });
+      expect("preview" in (await service.get(id))).toBe(false);
+      await setPreview(id, { version: 1, services: [{ ...web, port: 0 }] });
+      expect("preview" in (await withPreviews().get(id))).toBe(false);
+    });
+
+    it("is in the list too", async () => {
+      const id = await newTask();
+      await setPreview(id, { version: 1, services: [web] });
+      const { tasks } = await withPreviews().list(null, { limit: 10 });
+      expect(tasks.find((t) => t.id === id)?.preview?.url).toBe(`${BASE}/preview/${id}`);
+    });
+  });
+
   it("sendMessage returns the round id; Linear tasks are 409 not_api_task", async () => {
     await service.create(null, { title: "T", description: null, experimentalFlags: [] });
     const { round_id } = await service.sendMessage("DBX-API-1", "more");

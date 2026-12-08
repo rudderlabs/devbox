@@ -1,0 +1,48 @@
+// Preview settings. Pure: takes the env, so it is testable without mocking
+// ../config. config.ts calls it at startup; a bad value fails boot.
+//
+// A preview is a link to what a task's sandbox serves. It is off unless
+// PREVIEW_ENABLED is exactly "true", and with it off nothing here is required.
+
+export type PreviewConfig = {
+  enabled: boolean;
+  // The wildcard domain the deployer runs in front of sandbox ports, for
+  // example "preview.example.com". A service is reached at
+  // https://<sandbox id>-<port>.<gatewayDomain>. Empty when preview is off.
+  gatewayDomain: string;
+  // No trailing slash. The base of the task links that are published, for
+  // example "https://devbox.example.com". Empty when preview is off.
+  publicBaseUrl: string;
+};
+
+// A DNS name: labels of letters, digits and hyphens, at least two of them.
+const DOMAIN_RE = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$/;
+
+export function parsePreviewConfig(env: Record<string, string | undefined>): PreviewConfig {
+  const enabled = env.PREVIEW_ENABLED === "true";
+  const gatewayDomain = (env.PREVIEW_GATEWAY_DOMAIN ?? "").trim().toLowerCase();
+  const publicBaseUrl = (env.PREVIEW_PUBLIC_BASE_URL ?? "").trim().replace(/\/+$/, "");
+
+  if (enabled && !gatewayDomain) {
+    throw new Error("PREVIEW_GATEWAY_DOMAIN is required when PREVIEW_ENABLED=true");
+  }
+  if (gatewayDomain && !DOMAIN_RE.test(gatewayDomain)) {
+    throw new Error("PREVIEW_GATEWAY_DOMAIN must be a domain name, without a scheme or a port");
+  }
+  if (enabled && !publicBaseUrl) {
+    throw new Error("PREVIEW_PUBLIC_BASE_URL is required when PREVIEW_ENABLED=true");
+  }
+  if (publicBaseUrl) {
+    let url: URL | null = null;
+    try {
+      url = new URL(publicBaseUrl);
+    } catch {}
+    if (!url || (url.protocol !== "https:" && url.protocol !== "http:")) {
+      throw new Error("PREVIEW_PUBLIC_BASE_URL must be an absolute http or https URL");
+    }
+    if (url.search || url.hash) {
+      throw new Error("PREVIEW_PUBLIC_BASE_URL must not have a query or a fragment");
+    }
+  }
+  return { enabled, gatewayDomain, publicBaseUrl };
+}

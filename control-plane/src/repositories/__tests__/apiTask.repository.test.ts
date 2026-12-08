@@ -115,6 +115,8 @@ describe("ApiTaskRepository", () => {
         metadata: { experimentalFlags: ["FOO"] },
         sandbox_id: null,
         pr_urls: [],
+        preview_manifest: null,
+        preview_ready_at: null,
         created_by: null,
         creator_name: null,
         state: "queued",

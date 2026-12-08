@@ -49,6 +49,9 @@ export class EventDispatcher {
     private registry: Pick<IntegrationRegistry, "for" | "onPrOpenedOnHost">,
     private holds: ReplyHolds,
     private background: Pick<BackgroundWork, "track">,
+    // config.preview.enabled. A parameter, so a test turns it on without
+    // replacing the config module.
+    private previewEnabled = false,
   ) {}
 
   async handle(event: HarnessEvent, task: Task): Promise<DispatchResult> {
@@ -58,6 +61,8 @@ export class EventDispatcher {
       // The owner's onPrOpened failed before anything was sent: hold on the
       // task's own integration. deliver holds on the round's integration itself.
       if (!(err instanceof RetryableError)) throw err;
+      // Only pr_opened's onPrOpened raises it here, and that event has a round.
+      if (event.type !== "pr_opened") throw err;
       this.holds.hold(task.id, event, task.source, err);
       return "hold";
     }
@@ -189,6 +194,46 @@ export class EventDispatcher {
               .catch((err) => logErr("slack completion notify failed", err, { taskId: task.id })),
           );
         }
+        break;
+      }
+
+      case "preview_ready": {
+        // With preview off, a sandbox that reports one is ignored: nothing
+        // would serve the link, and the task must not look as if it had one.
+        if (!this.previewEnabled) {
+          logger.info("preview_ready ignored: preview is off", {
+            event: "preview.ready",
+            status: "skipped",
+            taskId: task.id,
+            seq: event.seq,
+          });
+          break;
+        }
+        // Owner-guarded like appendPrUrl: 0 rows means the lease was taken
+        // over, so stop before the cursor advances. A replay of the event
+        // writes the same manifest again and keeps the first ready time.
+        const [saved] = await this.taskRepo.setPreviewReady({
+          taskId: task.id,
+          ownerId: config.podId,
+          manifest: event.manifest,
+        });
+        if (!saved) {
+          logger.warn("setPreviewReady returned 0 rows (lease lost); self-evicting", {
+            event: "preview.ready",
+            status: "self_evict",
+            taskId: task.id,
+            seq: event.seq,
+          });
+          return "self_evict";
+        }
+        logger.info("preview_ready stored", {
+          event: "preview.ready",
+          status: "ok",
+          taskId: task.id,
+          seq: event.seq,
+          firstTime: saved.firstTime,
+          services: event.manifest.services.map((s) => s.name),
+        });
         break;
       }
 
