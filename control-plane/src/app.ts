@@ -87,7 +87,12 @@ export function createApp(integrationConfigs: ReadonlyMap<string, unknown>): App
   // works a task whose source it doesn't know.
   const taskSources = registry.taskSources;
 
-  const inboxService = new InboxService(inboxRepository, sandboxManager, registry);
+  const inboxService = new InboxService(
+    inboxRepository,
+    sandboxManager,
+    registry,
+    config.preview.enabled ? { gatewayDomain: config.preview.gatewayDomain } : null,
+  );
 
   const slackNotifier = new SlackNotifierService(
     taskRepository,

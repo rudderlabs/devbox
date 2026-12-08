@@ -228,6 +228,61 @@ describe("InboxService", () => {
       expect(markDelivered).toHaveBeenCalledTimes(2);
     });
 
+    describe("preview config", () => {
+      const withPreviews = () =>
+        new InboxService(inboxRepo, sandboxManager, {} as never, {
+          gatewayDomain: "preview.example.com",
+        });
+      const configWrites = () =>
+        (writeHarnessFile.mock.calls as unknown as [string, string, string][]).filter(
+          (c) => c[1] === "preview-config.json",
+        );
+
+      it("is not written while previews are off", async () => {
+        listPendingByTask.mockResolvedValue([ghCommentRow("a")]);
+        await service.sweepUndelivered(makeTask());
+        expect(configWrites()).toEqual([]);
+      });
+
+      it("is written before the first message, with the task, sandbox and gateway", async () => {
+        listPendingByTask.mockResolvedValue([ghCommentRow("a")]);
+        await withPreviews().sweepUndelivered(makeTask());
+        const calls = writeHarnessFile.mock.calls as unknown as [string, string, string][];
+        expect(calls.map((c) => c[1])).toEqual(["preview-config.json", "inbox/a.json"]);
+        expect(calls[0]?.[0]).toBe("sbx-1");
+        expect(JSON.parse(calls[0]?.[2] ?? "")).toEqual({
+          task_id: "task-1",
+          sandbox_id: "sbx-1",
+          gateway_domain: "preview.example.com",
+        });
+      });
+
+      it("is written with nothing pending, once per sandbox, and again for a new sandbox", async () => {
+        const previews = withPreviews();
+        await previews.sweepUndelivered(makeTask());
+        await previews.sweepUndelivered(makeTask());
+        expect(configWrites().length).toBe(1);
+        await previews.sweepUndelivered(makeTask({ sandboxId: "sbx-2" }));
+        expect(configWrites().map((c) => c[0])).toEqual(["sbx-1", "sbx-2"]);
+      });
+
+      it("a failed write delivers nothing and is tried again on the next sweep", async () => {
+        listPendingByTask.mockResolvedValue([ghCommentRow("a")]);
+        writeHarnessFile.mockRejectedValueOnce(new Error("sandbox busy"));
+        const previews = withPreviews();
+        await expect(previews.sweepUndelivered(makeTask())).rejects.toThrow("sandbox busy");
+        expect(markDelivered).not.toHaveBeenCalled();
+        await previews.sweepUndelivered(makeTask());
+        expect(configWrites().length).toBe(2);
+        expect(markDelivered).toHaveBeenCalledTimes(1);
+      });
+
+      it("is skipped for a task with no sandbox", async () => {
+        await withPreviews().sweepUndelivered(makeTask({ sandboxId: null }));
+        expect(writeHarnessFile).not.toHaveBeenCalled();
+      });
+    });
+
     it("throws when the task has no attached sandbox (caller must recreate first)", async () => {
       listPendingByTask.mockResolvedValue([ghCommentRow("a")]);
 

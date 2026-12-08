@@ -12,11 +12,42 @@ import type { SandboxManager } from "./sandboxManager.service";
 // PVC-missing per-row dead-letter. Integrations build their own rounds and
 // queue them through their TaskService.
 export class InboxService {
+  // The sandbox the preview config was last written for, by task. In memory
+  // only: after a restart each config is written once more, with the same
+  // content. Keyed by task, so a task with a new sandbox replaces its entry.
+  private previewConfigWritten = new Map<string, string>();
+
   constructor(
     private inboxRepo: InboxRepository,
     private sandboxManager: SandboxManager,
     private registry: Pick<IntegrationRegistry, "for">,
+    // Set when previews are on (config.preview): the gateway domain a sandbox
+    // is told. Null leaves every sandbox without a preview config.
+    private preview: { gatewayDomain: string } | null = null,
   ) {}
+
+  // Writes .harness/preview-config.json into the sandbox, once per task and
+  // sandbox. It tells the harness that previews are on, and which task and
+  // sandbox it is. A failed write throws and is tried again on the next tick:
+  // the sandbox is only remembered after a write that worked.
+  private async writePreviewConfigOnce(
+    taskId: string,
+    sandboxId: string,
+    gatewayDomain: string,
+  ): Promise<void> {
+    if (this.previewConfigWritten.get(taskId) === sandboxId) return;
+    await this.sandboxManager.writeHarnessFile(
+      sandboxId,
+      "preview-config.json",
+      JSON.stringify({ task_id: taskId, sandbox_id: sandboxId, gateway_domain: gatewayDomain }),
+    );
+    this.previewConfigWritten.set(taskId, sandboxId);
+    logger.info("preview config written", {
+      event: "preview.config_written",
+      taskId,
+      sandboxId,
+    });
+  }
 
   // ──── Sweep ────
 
@@ -29,6 +60,17 @@ export class InboxService {
   // A writeFile failure propagates and aborts the current reconcile tick; the
   // row stays 'pending' and is re-swept next tick (at-least-once delivery).
   async sweepUndelivered(task: Task): Promise<void> {
+    // The harness must know its preview config before it reads a message, so
+    // the config is written before any message is. Every delivery goes
+    // through this sweep, for a new sandbox and for one made again from the
+    // task's volume, so this one place covers both. It comes before the
+    // "nothing pending" return on purpose: a sandbox made again after a
+    // failure has only delivered rows, its volume still holds their files,
+    // and the config on that volume still names the sandbox that is gone.
+    if (this.preview && task.sandboxId) {
+      await this.writePreviewConfigOnce(task.id, task.sandboxId, this.preview.gatewayDomain);
+    }
+
     const pending = await this.inboxRepo.listPendingByTask(task.id);
     if (pending.length === 0) return;
 

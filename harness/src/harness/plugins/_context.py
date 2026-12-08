@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from harness.paths import HARNESS_DIR
 from harness.plugins._agents import (
     MODEL_STAGES,
     AgentOutput,
@@ -20,6 +21,7 @@ from harness.plugins._agents import (
     agent_thread_id,
 )
 from harness.plugins._api import TaskInfo
+from harness.preview import PreviewConfig, preview_config, report_ready
 
 if TYPE_CHECKING:
     from harness.events import RoundEvents
@@ -123,6 +125,49 @@ def _pid_alive(pid: int, started: str | None = None) -> bool:
 
 
 @dataclass(frozen=True)
+class PluginPreview:
+    """A plugin's way to report what the sandbox serves, as the task's preview.
+
+    A preview is a link the control plane publishes for the task. It opens a
+    service this sandbox runs. The plugin starts the services; this tells the
+    control plane which there are.
+    """
+
+    _harness_dir: Path
+    _env: Mapping[str, str]
+    _inbox_id: str | None
+    _log: logging.Logger
+
+    @property
+    def config(self) -> PreviewConfig | None:
+        """The sandbox's preview config, or ``None`` when previews are off
+        for it. Check it before starting anything only a preview needs."""
+        return preview_config(self._harness_dir, self._env)
+
+    def ready(self, manifest: Mapping[str, Any]) -> bool:
+        """Report that the services in ``manifest`` are up. Returns whether a
+        report was written: ``False`` when previews are off.
+
+        For services that already answer when the hook runs. A hook has
+        seconds and a stack can take minutes: a process started with
+        ``spawn`` reports with the command ``harness preview-ready``, which
+        can wait for the services first.
+
+        ``manifest`` is ``{"version": 1, "services": [{"name", "port",
+        "protocol", "primary"?, "source"?}], "notes"?: [str]}``. A manifest
+        that does not fit raises ``ValueError``. Safe to call again: the last
+        report is what counts.
+        """
+        if self.config is None:
+            return False
+        seq = report_ready(
+            manifest, inbox_id=self._inbox_id, harness_dir=self._harness_dir
+        )
+        self._log.info("preview reported (event %d)", seq)
+        return True
+
+
+@dataclass(frozen=True)
 class PluginContext:
     """One plugin's view of the sandbox. Built fresh for every hook call."""
 
@@ -152,6 +197,20 @@ class PluginContext:
     # ``run_agent`` conversation. None for a context no hook call was made
     # with.
     _hook: str | None = field(default=None, repr=False)
+    # The harness's own directory, where the preview config and the events
+    # file are, and the environment the kill switch is read from.
+    _harness_dir: Path = field(default=HARNESS_DIR, repr=False)
+    _env: Mapping[str, str] = field(default_factory=lambda: os.environ, repr=False)
+
+    @property
+    def preview(self) -> PluginPreview:
+        """Reports what the sandbox serves; see ``PluginPreview``."""
+        return PluginPreview(
+            self._harness_dir,
+            self._env,
+            self.task.inbox_id if self.task is not None else None,
+            self.log,
+        )
 
     def run_agent[T: AgentOutput](
         self,

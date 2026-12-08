@@ -28,7 +28,7 @@ from harness.plugins._api import (
     TaskInfo,
     hook,
 )
-from harness.plugins._context import PluginContext
+from harness.plugins._context import PluginContext, PluginPreview
 from harness.plugins._registry import (
     LoadedPlugin,
     PluginProblem,
@@ -50,6 +50,7 @@ __all__ = [
     "LoadedPlugin",
     "Plugin",
     "PluginContext",
+    "PluginPreview",
     "PluginProblem",
     "PluginRegistry",
     "PrSection",

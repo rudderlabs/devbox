@@ -56,11 +56,21 @@ def run_plugins_cli(argv: list[str]) -> int:
     return plugins_main(argv)
 
 
+def run_preview_ready_cli(argv: list[str]) -> int:
+    from harness.preview import preview_ready_main
+
+    return preview_ready_main(argv)
+
+
 ROOT_SUBCOMMANDS: dict[str, tuple[str, Callable[[list[str]], int]]] = {
     "daemon": ("Run inbox event loop", run_daemon_cli),
     "memory": ("Append a harness memory entry", memory_main),
     "archive": ("Archive harness artifacts into a tar.gz", archive_main),
     "plugins": ("List or check installed plugins", run_plugins_cli),
+    "preview-ready": (
+        "Report what this sandbox serves, as the task's preview",
+        run_preview_ready_cli,
+    ),
 }
 
 

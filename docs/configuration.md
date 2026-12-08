@@ -776,7 +776,7 @@ way.
 | `CLICKUP_BOT_USER_ID`, `CLICKUP_BOT_NAME` | | The bot's numeric user ID (a positive integer) and its username. |
 | `CLICKUP_STATUS_STARTED`, `CLICKUP_STATUS_DONE`, `CLICKUP_STATUS_FAILED` | | The statuses devbox moves a task to. Unset: no move. |
 | `CLICKUP_API_TOKEN`, `CLICKUP_WEBHOOK_SECRET` | | The bot's personal API token, and the webhook's secret, which signs each delivery (`X-Signature`). |
-| `PREVIEW_ENABLED` | `false` | `true` turns previews on: the control plane stores what a sandbox reports that it serves, and shows a task's preview link through the API. Only the exact value `true` does; with anything else such a report is ignored. Nothing serves the link yet: this release only stores it. Environment only: on Kubernetes, set it with `extraEnv`; on Compose, in the shell you run `bun run up` from. |
+| `PREVIEW_ENABLED` | `false` | `true` turns previews on: the control plane stores what a sandbox reports that it serves, and shows a task's preview link through the API. Only the exact value `true` does; with anything else such a report is ignored. With it on the control plane also writes a preview config into each sandbox before the first message, which is what lets a [harness plugin](plugins.md#report-a-preview) report one. Nothing serves the link yet. Environment only: on Kubernetes, set it with `extraEnv`; on Compose, in the shell you run `bun run up` from. |
 | `PREVIEW_GATEWAY_DOMAIN` | | Required with `PREVIEW_ENABLED=true`. The wildcard domain you run in front of sandbox ports, such as `preview.example.com`, without a scheme or a port. Environment only. |
 | `PREVIEW_PUBLIC_BASE_URL` | | Required with `PREVIEW_ENABLED=true`. The base of the preview links that are published, such as `https://devbox.example.com`. `http` or `https`, with no query. Environment only. |
 | `SHUTDOWN_DRAIN_MS` | `10000` | How long shutdown waits, in milliseconds, for in-flight provisions and integration hooks once it has finished the task it was reconciling. On Kubernetes, set it with `extraEnv` and raise `controlPlane.terminationGracePeriodSeconds` by as much. |
@@ -819,6 +819,7 @@ These are the forwarded `HARNESS_*` variables worth knowing. Empty counts as uns
 | `HARNESS_REVIEW_MAX_PARALLEL_LENSES` | `6` | The most review agents that run at once. |
 | `HARNESS_SYNC_REPOS_BEFORE_PLANNING` | `true` | `false` skips fetching the latest commits before planning. |
 | `HARNESS_POLL_INTERVAL_SECONDS` | `1.0` | How often the harness checks its inbox. |
+| `HARNESS_PREVIEW_KILL_SWITCH` | | `true` makes the harness ignore the preview config in a sandbox, so no plugin reports a [preview](plugins.md#report-a-preview). A task's volume keeps that config, so this is how previews are turned off in sandboxes made again from a volume. |
 | `HARNESS_PLUGINS_ENABLED` | `true` | `false` runs no [harness plugin](plugins.md). |
 | `HARNESS_PLUGINS` | every installed plugin | The [harness plugins](plugins.md) that run, comma-separated and in that order. |
 | `HARNESS_DEEPAGENTS_MODEL_TIMEOUT_SECONDS` | `180` | How long a model response may stay silent before the request fails and is retried. |
