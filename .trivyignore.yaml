@@ -64,7 +64,7 @@ vulnerabilities:
   # finding and 8.0.0 or 8.0.2 for the rest, and npm and pnpm both require
   # tar 7, so the bundled copy cannot be swapped for 8 in the image.
   #
-  # All 20 are flaws in reading an archive: entries that escape the directory
+  # All 22 are flaws in reading an archive: entries that escape the directory
   # being extracted into, forged entry attributes, memory exhaustion, or a
   # hang or crash. In this
   # image the two copies only unpack packages that npm or pnpm installs inside
@@ -216,4 +216,18 @@ vulnerabilities:
       - "usr/local/lib/node_modules/npm/node_modules/tar/package.json"
       - "root/.cache/node/corepack/v1/pnpm/10.34.9/dist/node_modules/tar/package.json"
     statement: Bundled by npm 11.21.2 and pnpm 10.34.9, fixed in node-tar 8.0.0 which neither bundles yet; sync extraction never completes after a failing entry, reachable only by a package installed inside a sandbox.
+    expired_at: 2026-12-21
+  - id: CVE-2026-140118
+    purls: ["pkg:npm/tar@7.5.22"]
+    paths:
+      - "usr/local/lib/node_modules/npm/node_modules/tar/package.json"
+      - "root/.cache/node/corepack/v1/pnpm/10.34.9/dist/node_modules/tar/package.json"
+    statement: Bundled by npm 11.21.2 and pnpm 10.34.9, fixed in node-tar 8.0.0 which neither bundles yet; a deeply nested link target in a long-linkpath entry exhausts the heap during async extraction, reachable only by a package installed inside a sandbox.
+    expired_at: 2026-12-21
+  - id: CVE-2026-140119
+    purls: ["pkg:npm/tar@7.5.22"]
+    paths:
+      - "usr/local/lib/node_modules/npm/node_modules/tar/package.json"
+      - "root/.cache/node/corepack/v1/pnpm/10.34.9/dist/node_modules/tar/package.json"
+    statement: Bundled by npm 11.21.2 and pnpm 10.34.9, fixed in node-tar 8.0.0 which neither bundles yet; the depth limit is not applied to a link's target, so a deep symlink target exhausts the heap during async extraction, reachable only by a package installed inside a sandbox.
     expired_at: 2026-12-21
