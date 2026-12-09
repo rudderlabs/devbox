@@ -203,8 +203,8 @@ Things to know:
 | starting | The sandbox runs and the service does not answer yet | Waits, then opens it. After 30 seconds it asks the plugin to restart the service |
 | waking | The sandbox was removed, or is gone | Wakes it, waits, then opens it |
 | unavailable | The task never reported a preview | "No preview yet" |
-| failed | The task's assignment failed and its sandbox is gone | "Preview not available", `410`. It is not woken: a new sandbox would run the failed assignment again. Assign the task again |
-| expired | The task's volume is gone | "Preview expired", `410` |
+| failed | A round of the task failed, its assignment or a later one, and its sandbox is gone | "Preview not available", `410`. It is not woken: a new sandbox could run the failed round again. Assign the task again |
+| expired | The task's volume is gone | "Preview expired", `410`. Known from the first wake that finds no volume |
 
 A script that asks for a service gets JSON, not pages: `302` when live, and
 `503` with `Retry-After` and the wake's path otherwise.
