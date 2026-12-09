@@ -1299,14 +1299,29 @@ describe("SandboxManager", () => {
         type: "preview_ready",
         manifest: {
           version: 1,
-          services: [{ name: "we\u0000b", port: 3000, protocol: "http" }],
+          services: [{ name: "web", port: 3000, protocol: "http", source: "a\u0000b" }],
           notes: ["a\u0000b\ud800"],
         },
       });
       const [event] = await mgrWith(raw).readEvents("sbx", 0);
       expect(event).toMatchObject({
-        manifest: { services: [{ name: "web" }], notes: ["ab\ufffd"] },
+        manifest: { services: [{ name: "web", source: "ab" }], notes: ["ab\ufffd"] },
       });
+    });
+
+    it("drops a preview manifest that does not fit, however deep it is nested", async () => {
+      // Checked before its strings are cleaned: cleaning walks the whole
+      // value, and this one would overflow the stack.
+      const deep = `${'{"d":'.repeat(50_000)}1${"}".repeat(50_000)}`;
+      const line = (manifest: string) =>
+        `{"seq":1,"ts":"t","type":"preview_ready","manifest":${manifest}}`;
+      expect(await mgrWith(line(deep)).readEvents("sbx", 0)).toEqual([]);
+      const nested = `{"version":1,"services":[{"name":"web","port":3000,"protocol":"http","x":${deep}}]}`;
+      const [event] = await mgrWith(line(nested)).readEvents("sbx", 0);
+      expect(event).toMatchObject({ manifest: { services: [{ name: "web" }] } });
+      // A name that needs cleaning is no name.
+      const bad = '{"version":1,"services":[{"name":"we\\u0000b","port":3000,"protocol":"http"}]}';
+      expect(await mgrWith(line(bad)).readEvents("sbx", 0)).toEqual([]);
     });
 
     it("drops an event with a fractional or negative seq", async () => {
