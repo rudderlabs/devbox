@@ -879,19 +879,46 @@ describe("InboxRepository", () => {
       expect(await repo.countPendingPreviewResumes()).toBe(2);
     });
 
-    it("lastPreviewWakeAt: the newest wake of the task, whatever became of it", async () => {
+    it("lastPreviewWake: the newest wake of the task, with what became of it", async () => {
       const t = await insertTask();
-      expect(await repo.lastPreviewWakeAt(t.id)).toBeNull();
+      expect(await repo.lastPreviewWake(t.id)).toBeNull();
       await insertRow(t.id, { source: "github", kind: "comment", status: "responded" });
-      expect(await repo.lastPreviewWakeAt(t.id)).toBeNull();
+      expect(await repo.lastPreviewWake(t.id)).toBeNull();
       const before = Date.now() - 2000;
-      const row = await wake(t.id, "repair");
+      const first = await wake(t.id, "repair");
+      if (!first) throw new Error("no row");
+      await setStatus(first.id, "responded");
+      const last = await repo.lastPreviewWake(t.id);
+      expect(last).toMatchObject({ status: "responded", failureReason: null });
+      expect(last?.at.getTime()).toBeGreaterThan(before);
+      // A newer one that was dead-lettered for a missing volume.
+      const second = await wake(t.id);
+      if (!second) throw new Error("no second row");
+      await db.execute(
+        sql`UPDATE inbox SET status = 'failed', failure_reason = 'workspace_missing',
+                   created_at = now() + interval '1 second' WHERE id = ${second.id}`,
+      );
+      expect(await repo.lastPreviewWake(t.id)).toMatchObject({
+        status: "failed",
+        failureReason: "workspace_missing",
+      });
+      expect(await repo.lastPreviewWake((await insertTask()).id)).toBeNull();
+    });
+
+    it("hasFailedRound: any failed round of the task, and never a wake", async () => {
+      const t = await insertTask();
+      await insertRow(t.id, { source: "linear", kind: "assignment", status: "responded" });
+      await insertRow(t.id, { source: "github", kind: "comment", status: "pending" });
+      const row = await wake(t.id);
       if (!row) throw new Error("no row");
-      await setStatus(row.id, "responded");
-      const at = await repo.lastPreviewWakeAt(t.id);
-      expect(at).toBeInstanceOf(Date);
-      expect(at?.getTime()).toBeGreaterThan(before);
-      expect(await repo.lastPreviewWakeAt((await insertTask()).id)).toBeNull();
+      await setStatus(row.id, "failed");
+      expect(await repo.hasFailedRound(t.id)).toBe(false);
+      for (const kind of ["assignment", "comment", "review", "ci_result"]) {
+        const other = await insertTask();
+        await insertRow(other.id, { source: "github", kind, status: "failed" });
+        expect(await repo.hasFailedRound(other.id)).toBe(true);
+      }
+      expect(await repo.hasFailedRound(t.id)).toBe(false);
     });
 
     it("a task failure dead-letters an open wake like any other row", async () => {

@@ -255,15 +255,34 @@ export class InboxRepository {
     return asRows<{ present: boolean }>(result)[0]?.present ?? false;
   }
 
-  // When the task's last preview wake was queued, in any mode and whatever
+  // The task's last preview wake, in any mode: when it was queued and what
   // became of it. Null when it never had one.
-  async lastPreviewWakeAt(taskId: string): Promise<Date | null> {
-    const result = await db.execute<{ at: Date | null }>(sql`
-      SELECT max(created_at) AS at FROM inbox
-       WHERE task_id = ${taskId} AND kind = 'preview_wake';
+  async lastPreviewWake(
+    taskId: string,
+  ): Promise<{ at: Date; status: InboxStatus; failureReason: string | null } | null> {
+    const result = await db.execute<{ at: Date | string; status: string; reason: string | null }>(
+      sql`
+      SELECT created_at AS at, status, failure_reason AS reason FROM inbox
+       WHERE task_id = ${taskId} AND kind = 'preview_wake'
+       ORDER BY created_at DESC, id DESC
+       LIMIT 1;
+    `,
+    );
+    const row = asRows<{ at: Date | string; status: string; reason: string | null }>(result)[0];
+    if (!row) return null;
+    return { at: new Date(row.at), status: row.status as InboxStatus, failureReason: row.reason };
+  }
+
+  // Whether any round of the task failed: an assignment, a comment, a review
+  // or a CI result. Not a wake, which is no round.
+  async hasFailedRound(taskId: string): Promise<boolean> {
+    const result = await db.execute<{ present: boolean }>(sql`
+      SELECT EXISTS (
+        SELECT 1 FROM inbox
+         WHERE task_id = ${taskId} AND status = 'failed' AND kind <> 'preview_wake'
+      ) AS present;
     `);
-    const at = asRows<{ at: Date | string | null }>(result)[0]?.at ?? null;
-    return at === null ? null : new Date(at);
+    return asRows<{ present: boolean }>(result)[0]?.present ?? false;
   }
 
   // How many wakes, over all tasks, still wait for a sandbox to be made. A

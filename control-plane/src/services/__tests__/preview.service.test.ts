@@ -29,8 +29,8 @@ describe("PreviewService", () => {
   let appendPreviewWakeIfAbsent: ReturnType<typeof mock>;
   let countPendingPreviewResumes: ReturnType<typeof mock>;
   let clearStaleSandboxForPreviewWake: ReturnType<typeof mock>;
-  let lastPreviewWakeAt: ReturnType<typeof mock>;
-  let getAssignment: ReturnType<typeof mock>;
+  let lastPreviewWake: ReturnType<typeof mock>;
+  let hasFailedRound: ReturnType<typeof mock>;
   let now: number;
   let service: PreviewService;
 
@@ -43,16 +43,16 @@ describe("PreviewService", () => {
     appendPreviewWakeIfAbsent = mock(() => Promise.resolve({ id: "wake-1" }));
     countPendingPreviewResumes = mock(() => Promise.resolve(0));
     clearStaleSandboxForPreviewWake = mock(() => Promise.resolve([{ id: ID }]));
-    lastPreviewWakeAt = mock(() => Promise.resolve(null as Date | null));
-    getAssignment = mock(() => Promise.resolve({ status: "responded" }));
+    lastPreviewWake = mock(() => Promise.resolve(null as unknown));
+    hasFailedRound = mock(() => Promise.resolve(false));
     service = new PreviewService(
       { getById, clearStaleSandboxForPreviewWake } as never,
       {
         hasPendingPreviewWake,
         appendPreviewWakeIfAbsent,
         countPendingPreviewResumes,
-        lastPreviewWakeAt,
-        getAssignment,
+        lastPreviewWake,
+        hasFailedRound,
       } as never,
       { isSandboxAlive, isPortServing } as never,
       { gatewayDomain: "preview.example.com", maxConcurrentResumes: 2, now: () => now },
@@ -117,8 +117,8 @@ describe("PreviewService", () => {
       expect(hasPendingPreviewWake).not.toHaveBeenCalled();
     });
 
-    it("failed: the assignment failed, so a stopped preview is not brought back", async () => {
-      getAssignment.mockResolvedValue({ status: "failed" });
+    it("failed: a round of the task failed, so a stopped preview is not brought back", async () => {
+      hasFailedRound.mockResolvedValue(true);
       getById.mockResolvedValue(task({ sandboxId: null }));
       expect((await service.getState(ID)).kind).toBe("failed");
       isSandboxAlive.mockResolvedValue(false);
@@ -130,6 +130,32 @@ describe("PreviewService", () => {
       // With no volume it is expired, as any task.
       getById.mockResolvedValue(task({ sandboxId: null, pvcName: null }));
       expect((await service.getState(ID)).kind).toBe("expired");
+    });
+
+    it("expired: the last wake found no volume, though the task still names one", async () => {
+      getById.mockResolvedValue(task({ sandboxId: null }));
+      lastPreviewWake.mockResolvedValue({
+        at: new Date(now - 1000),
+        status: "failed",
+        failureReason: "workspace_missing",
+      });
+      expect((await service.getState(ID)).kind).toBe("expired");
+      // No wake is queued for it again.
+      expect(await service.wake(ID)).toBe("expired");
+      expect(appendPreviewWakeIfAbsent).not.toHaveBeenCalled();
+      // A wake that failed for another reason, or that worked, expires nothing.
+      lastPreviewWake.mockResolvedValue({
+        at: new Date(now - 1000),
+        status: "failed",
+        failureReason: "sandbox crashed",
+      });
+      expect((await service.getState(ID)).kind).toBe("dormant");
+      lastPreviewWake.mockResolvedValue({
+        at: new Date(now - 1000),
+        status: "responded",
+        failureReason: null,
+      });
+      expect((await service.getState(ID)).kind).toBe("dormant");
     });
 
     it("expired: the volume is gone, with or without a sandbox that is gone", async () => {
@@ -246,23 +272,22 @@ describe("PreviewService", () => {
 
     it("no repair within five minutes of the task's last wake, of either mode", async () => {
       isPortServing.mockResolvedValue(false);
-      lastPreviewWakeAt.mockResolvedValue(new Date(now - 4 * 60_000));
+      lastPreviewWake.mockResolvedValue({ at: new Date(now - 4 * 60_000), status: "responded" });
       expect(await service.wake(ID, "web")).toBe("already_waking");
       expect(appendPreviewWakeIfAbsent).not.toHaveBeenCalled();
-      lastPreviewWakeAt.mockResolvedValue(new Date(now - 6 * 60_000));
+      lastPreviewWake.mockResolvedValue({ at: new Date(now - 6 * 60_000), status: "responded" });
       expect(await service.wake(ID, "web")).toBe("woken");
     });
 
     it("a resume is not held back by an earlier wake", async () => {
       dormant();
-      lastPreviewWakeAt.mockResolvedValue(new Date(now - 1000));
+      lastPreviewWake.mockResolvedValue({ at: new Date(now - 1000), status: "responded" });
       expect(await service.wake(ID)).toBe("woken");
-      expect(lastPreviewWakeAt).not.toHaveBeenCalled();
     });
 
-    it("a task whose assignment failed is never woken", async () => {
+    it("a task with a failed round is never woken", async () => {
       dormant();
-      getAssignment.mockResolvedValue({ status: "failed" });
+      hasFailedRound.mockResolvedValue(true);
       expect(await service.wake(ID, "web")).toBe("failed");
       expect(appendPreviewWakeIfAbsent).not.toHaveBeenCalled();
       expect(countPendingPreviewResumes).not.toHaveBeenCalled();
