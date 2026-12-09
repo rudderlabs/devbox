@@ -92,8 +92,8 @@ export const WAKE_HEADER = "x-devbox-preview";
 // wake: 0 for a stopped sandbox, longer for a running one, whose service is
 // most often still starting and needs no repair. Told that too many previews
 // are starting, it asks again every 30 seconds. After 5 minutes it says so
-// and keeps asking. After 20 it stops: each ask renews the sandbox, and a
-// forgotten tab must not keep one alive.
+// and keeps asking. After 20 it stops, so a forgotten tab does not ask for
+// ever.
 //
 // Only the script wakes. Fetching the page does not, so a link that a chat
 // client unfurls or a crawler follows starts nothing.

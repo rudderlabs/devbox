@@ -58,7 +58,7 @@ export type PreviewServiceOptions = {
 export class PreviewService {
   // "sandbox:port" → until when it is known to serve. Only a yes is kept:
   // the pages ask every few seconds while a service starts, and each answer
-  // costs a call that also renews the sandbox. A no is never kept, so the
+  // costs a call to the server. A no is never kept, so the
   // change to yes shows on the next ask.
   private readonly readyUntil = new Map<string, number>();
   // One call per sandbox and port at a time, however many pages are asking.

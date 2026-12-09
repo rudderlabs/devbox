@@ -948,8 +948,9 @@ export class SandboxManager {
   // rejects with a TimeoutError the caller can tell from a server it could
   // not reach. Both errors are thrown, for the caller to tell apart.
   //
-  // Each call renews the sandbox's lifetime on the server, which is what
-  // keeps a preview that someone is looking at from expiring.
+  // This does not lengthen the sandbox's lifetime. The server can renew a
+  // sandbox on such a call, and that is off in the config the chart ships
+  // (renew_intent), so a preview ends when its sandbox's lifetime does.
   async isPortServing(sandboxId: string, port: number): Promise<boolean> {
     const url = `${this.connectionConfig.getBaseUrl()}/sandboxes/${encodeURIComponent(
       sandboxId,
@@ -1211,9 +1212,13 @@ export function validateHarnessEvent(
       // inbox_id is optional: a sandbox may report outside any round. When it
       // is there it must be a usable id, since the dispatcher resolves it.
       if (parsed.inbox_id !== undefined && !isNonEmptyString(parsed.inbox_id)) return null;
-      // Strings inside the manifest are made storable too: it goes into jsonb.
-      const manifest = parsePreviewManifest(storableDeep(parsed.manifest));
-      if (!manifest) return null;
+      // Checked first: the check reads only the fields it knows, at a fixed
+      // depth, so what it returns is safe to walk. A manifest nested
+      // thousands of levels deep would overflow the stack in storableDeep.
+      // Then its strings are made storable: it goes into jsonb.
+      const checked = parsePreviewManifest(parsed.manifest);
+      if (!checked) return null;
+      const manifest = storableDeep(checked) as typeof checked;
       return {
         seq: parsed.seq,
         ts,
