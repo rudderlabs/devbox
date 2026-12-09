@@ -1021,6 +1021,48 @@ describe("TaskRepository", () => {
     });
   });
 
+  describe("setPreviewReady", () => {
+    const manifest = (port: number) => ({
+      version: 1,
+      services: [{ name: "web", port, protocol: "http", primary: true as const }],
+    });
+    const read = async (id: string) => {
+      const [row] = await db.execute<{ preview_manifest: unknown; preview_ready_at: Date | null }>(
+        sql`SELECT preview_manifest, preview_ready_at FROM tasks WHERE id = ${id}`,
+      );
+      return row as { preview_manifest: unknown; preview_ready_at: Date | null };
+    };
+
+    it("stores the manifest as an object and sets the ready time once", async () => {
+      const t = await insertTask({ ownerId: "pod-a" });
+      expect((await read(t.id)).preview_ready_at).toBeNull();
+
+      expect(
+        await repo.setPreviewReady({ taskId: t.id, ownerId: "pod-a", manifest: manifest(3000) }),
+      ).toEqual([{ id: t.id, firstTime: true }]);
+      const first = await read(t.id);
+      // An object, not a JSON string inside jsonb.
+      expect(first.preview_manifest).toEqual(manifest(3000));
+      expect(first.preview_ready_at).not.toBeNull();
+
+      // A later report replaces the manifest and keeps the first ready time.
+      expect(
+        await repo.setPreviewReady({ taskId: t.id, ownerId: "pod-a", manifest: manifest(3001) }),
+      ).toEqual([{ id: t.id, firstTime: false }]);
+      const second = await read(t.id);
+      expect(second.preview_manifest).toEqual(manifest(3001));
+      expect(second.preview_ready_at).toEqual(first.preview_ready_at);
+    });
+
+    it("owner-guarded: returns 0 rows on stale-lease takeover and writes nothing", async () => {
+      const t = await insertTask({ ownerId: "pod-a" });
+      expect(
+        await repo.setPreviewReady({ taskId: t.id, ownerId: "pod-other", manifest: manifest(1) }),
+      ).toEqual([]);
+      expect(await read(t.id)).toEqual({ preview_manifest: null, preview_ready_at: null });
+    });
+  });
+
   describe("appendPrUrl", () => {
     it("appends to pr_urls, dedupes on url, returns the row id", async () => {
       const t = await insertTask({ ownerId: "pod-a" });

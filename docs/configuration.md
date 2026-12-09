@@ -776,6 +776,9 @@ way.
 | `CLICKUP_BOT_USER_ID`, `CLICKUP_BOT_NAME` | | The bot's numeric user ID (a positive integer) and its username. |
 | `CLICKUP_STATUS_STARTED`, `CLICKUP_STATUS_DONE`, `CLICKUP_STATUS_FAILED` | | The statuses devbox moves a task to. Unset: no move. |
 | `CLICKUP_API_TOKEN`, `CLICKUP_WEBHOOK_SECRET` | | The bot's personal API token, and the webhook's secret, which signs each delivery (`X-Signature`). |
+| `PREVIEW_ENABLED` | `false` | `true` turns previews on: the control plane stores what a sandbox reports that it serves, and shows a task's preview link through the API. Only the exact value `true` does; with anything else such a report is ignored. Nothing serves the link yet: this release only stores it. Environment only: on Kubernetes, set it with `extraEnv`; on Compose, in the shell you run `bun run up` from. |
+| `PREVIEW_GATEWAY_DOMAIN` | | Required with `PREVIEW_ENABLED=true`. The wildcard domain you run in front of sandbox ports, such as `preview.example.com`, without a scheme or a port. Environment only. |
+| `PREVIEW_PUBLIC_BASE_URL` | | Required with `PREVIEW_ENABLED=true`. The base of the preview links that are published, such as `https://devbox.example.com`. `http` or `https`, with no query. Environment only. |
 | `SHUTDOWN_DRAIN_MS` | `10000` | How long shutdown waits, in milliseconds, for in-flight provisions and integration hooks once it has finished the task it was reconciling. On Kubernetes, set it with `extraEnv` and raise `controlPlane.terminationGracePeriodSeconds` by as much. |
 
 ### Settings for the token minter

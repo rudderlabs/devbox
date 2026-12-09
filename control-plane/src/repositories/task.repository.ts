@@ -6,6 +6,7 @@ import { logger } from "../logger";
 import type { TaskRef } from "../services/task.service";
 import type { HarnessEvent } from "../types/harnessEvent";
 import type { AssignmentPayload } from "../types/inboxMessage";
+import type { PreviewManifest } from "../types/preview";
 import {
   type AssignmentContent,
   isUniqueViolation,
@@ -604,6 +605,32 @@ export class TaskRepository {
       });
   }
 
+  // Stores what the task's sandbox serves, from a `preview_ready` event. The
+  // manifest is always replaced: the sandbox reports again each time its
+  // services come up, and the last report is what is running. The ready time
+  // is set once and kept. Owner-guarded: 0 rows means the lease was taken
+  // over. `firstTime` is true on the report that set the ready time.
+  async setPreviewReady(params: {
+    taskId: string;
+    ownerId: string;
+    manifest: PreviewManifest;
+  }): Promise<{ id: string; firstTime: boolean }[]> {
+    return db
+      .update(schema.tasks)
+      .set({
+        // ::text::jsonb: the driver encodes a string parameter as JSON, so a
+        // bare ::jsonb would store a JSON string, not an object.
+        previewManifest: sql`${JSON.stringify(params.manifest)}::text::jsonb`,
+        previewReadyAt: sql`COALESCE(${schema.tasks.previewReadyAt}, now())`,
+        updatedAt: new Date(),
+      })
+      .where(this.ownedByUs(params.taskId, params.ownerId))
+      .returning({
+        id: schema.tasks.id,
+        firstTime: sql<boolean>`old.preview_ready_at IS NULL`,
+      });
+  }
+
   // GitHub webhook PR → task lookup. GIN-indexed. LIMIT 2 (not 1) so that a PR
   // url claimed by more than one task — the signature of pr_urls cross-pollution
   // (a foreign pr_opened written to the wrong task) — is detectable. We can't
@@ -763,6 +790,8 @@ type RawTaskRow = {
   pvc_name: string | null;
   pr_urls: unknown;
   last_observed_event_seq: number | string;
+  preview_manifest: unknown;
+  preview_ready_at: Date | null;
   created_at: Date;
   updated_at: Date;
 };
@@ -783,6 +812,8 @@ function mapTaskRow(row: RawTaskRow): Task {
     pvcName: row.pvc_name,
     prUrls: row.pr_urls,
     lastObservedEventSeq: Number(row.last_observed_event_seq),
+    previewManifest: row.preview_manifest,
+    previewReadyAt: row.preview_ready_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };

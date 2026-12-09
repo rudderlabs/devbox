@@ -38,6 +38,7 @@ import {
 } from "../errors";
 import type { GitIdentity } from "../sandboxConfig";
 import type { HarnessEvent } from "../types/harnessEvent";
+import { parsePreviewManifest } from "../types/preview";
 import { experimentalEnvName } from "./experimentalFlags";
 
 export type SandboxCreateParams = {
@@ -1008,6 +1009,18 @@ function storable(v: string): string {
   return v.replaceAll("\u0000", "").toWellFormed();
 }
 
+// storable() for every string inside a parsed JSON value.
+const PREVIEW_INBOX_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function storableDeep(v: unknown): unknown {
+  if (typeof v === "string") return storable(v);
+  if (Array.isArray(v)) return v.map(storableDeep);
+  if (isObject(v)) {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [storable(k), storableDeep(x)]));
+  }
+  return v;
+}
+
 // A cut can split a surrogate pair, so the capped text is made storable again.
 function capString(v: unknown, maxLen: number): string | undefined {
   if (typeof v !== "string") return undefined;
@@ -1124,6 +1137,32 @@ export function validateHarnessEvent(
         type: "completed",
         inbox_id: parsed.inbox_id,
         ...(status !== undefined ? { status } : {}),
+      };
+    }
+
+    case "preview_ready": {
+      // inbox_id is optional: a sandbox may report outside any round. It is
+      // a plugin's input, and the dispatcher looks it up in a uuid column:
+      // anything that is not a UUID would make that query throw on every
+      // tick and stop the task. Such an id is left out, and the report is
+      // kept as one made outside any round.
+      const inboxId =
+        typeof parsed.inbox_id === "string" && PREVIEW_INBOX_ID_RE.test(parsed.inbox_id)
+          ? parsed.inbox_id
+          : undefined;
+      // Checked first: the check reads only the fields it knows, at a fixed
+      // depth, so what it returns is safe to walk. A manifest nested
+      // thousands of levels deep would overflow the stack in storableDeep.
+      // Then its strings are made storable: it goes into jsonb.
+      const checked = parsePreviewManifest(parsed.manifest);
+      if (!checked) return null;
+      const manifest = storableDeep(checked) as typeof checked;
+      return {
+        seq: parsed.seq,
+        ts,
+        type: "preview_ready",
+        ...(inboxId !== undefined ? { inbox_id: inboxId } : {}),
+        manifest,
       };
     }
 

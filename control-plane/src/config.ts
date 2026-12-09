@@ -3,6 +3,7 @@ import { pickForwardedEnv } from "./forwardedEnv";
 import { optionalNumber, parseTrustList } from "./integrations/env";
 import { parseGithubTokenSettings } from "./integrations/github/token";
 import { parseSlackConfig } from "./integrationsConfig";
+import { parsePreviewConfig } from "./previewConfig";
 import {
   parseGitlabBaseUrl,
   parseSandboxExtraEnv,
@@ -191,4 +192,7 @@ export const config = {
   },
   // /api settings. Parsed by apiConfig.ts; a bad value fails boot.
   api: parseApiConfig(process.env),
+  // Preview settings, off by default. Parsed by previewConfig.ts; a bad value
+  // fails boot.
+  preview: parsePreviewConfig(process.env),
 };

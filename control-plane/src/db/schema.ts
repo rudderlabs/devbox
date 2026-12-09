@@ -68,6 +68,13 @@ export const tasks = pgTable(
     lastObservedEventSeq: bigint("last_observed_event_seq", { mode: "number" })
       .notNull()
       .default(0),
+    // What the task's sandbox serves, from its last `preview_ready` event
+    // (types/preview.ts). Null until the first one. Written again on each
+    // event, so it follows what is running.
+    previewManifest: jsonb("preview_manifest"),
+    // When the task's preview first became ready. Never cleared: it also
+    // records that the task has had a preview.
+    previewReadyAt: timestamp("preview_ready_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

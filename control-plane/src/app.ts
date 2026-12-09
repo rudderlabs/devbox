@@ -104,6 +104,7 @@ export function createApp(integrationConfigs: ReadonlyMap<string, unknown>): App
     registry,
     replyHolds,
     background,
+    config.preview.enabled,
   );
 
   const taskProcessor = new TaskProcessorService(
@@ -137,6 +138,7 @@ export function createApp(integrationConfigs: ReadonlyMap<string, unknown>): App
         publicBaseUrl: config.api.publicBaseUrl,
         taskKeyPrefix: config.api.taskKeyPrefix,
         now: () => new Date(),
+        previewBaseUrl: config.preview.enabled ? config.preview.publicBaseUrl : undefined,
       },
     );
     const apiController = new ApiController(apiTaskService, {

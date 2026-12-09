@@ -1,6 +1,5 @@
 import type { RetryableError } from "../integrations/outbound";
 import { logger } from "../logger";
-import type { HarnessEvent } from "../types/harnessEvent";
 
 const WARN_EVERY_MS = 10 * 60 * 1000;
 
@@ -25,7 +24,8 @@ export class ReplyHolds {
   // is the next tick. Warns `reply_held` at most every 10 min per task.
   hold(
     taskId: string,
-    event: Pick<HarnessEvent, "inbox_id" | "seq">,
+    // An event of a round: only those are sent anywhere, so only those hold.
+    event: { inbox_id: string; seq: number },
     integration: string,
     err: RetryableError,
   ): void {

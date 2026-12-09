@@ -122,6 +122,8 @@ const makeTask = (overrides: Partial<Task> = {}): Task => ({
   pvcName: null,
   prUrls: [],
   lastObservedEventSeq: 0,
+  previewManifest: null,
+  previewReadyAt: null,
   createdAt: new Date(),
   updatedAt: new Date(),
   ...overrides,
@@ -170,6 +172,7 @@ describe("EventDispatcher", () => {
   let sandboxManager: SandboxManager;
   let linearTokenProvider: Pick<LinearTokenProvider, "getAuthorizedLinearClient">;
   let appendPrUrl: ReturnType<typeof mock>;
+  let setPreviewReady: ReturnType<typeof mock>;
   // The row the task-scoped lookup finds (null: none).
   let findRow: ReturnType<typeof mock>;
   let markResponded: ReturnType<typeof mock>;
@@ -213,6 +216,7 @@ describe("EventDispatcher", () => {
   const dispatcherOver = (
     registry: InstanceType<typeof IntegrationRegistry>,
     replyHolds: InstanceType<typeof ReplyHolds> = holds,
+    previewEnabled = false,
   ) =>
     new EventDispatcher(
       taskRepo,
@@ -222,6 +226,7 @@ describe("EventDispatcher", () => {
       registry,
       replyHolds,
       background,
+      previewEnabled,
     );
   const withGithubOff = () => dispatcherOver(makeRegistry(false));
 
@@ -252,7 +257,8 @@ describe("EventDispatcher", () => {
     requestReviewers.mockResolvedValue(undefined);
 
     appendPrUrl = mock(() => Promise.resolve([{ id: "task-1", firstTime: true }]));
-    taskRepo = { appendPrUrl } as unknown as TaskRepository;
+    setPreviewReady = mock(() => Promise.resolve([{ id: "task-1", firstTime: true }]));
+    taskRepo = { appendPrUrl, setPreviewReady } as unknown as TaskRepository;
 
     findRow = mock(() => Promise.resolve(linearRow()));
     markResponded = mock(() => Promise.resolve([{ id: "inbox-1" }]));
@@ -1066,6 +1072,70 @@ describe("EventDispatcher", () => {
       expect(appendPrUrl).not.toHaveBeenCalled();
       expect(attachUrlToIssue).not.toHaveBeenCalled();
       expect(postIssueComment).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("preview_ready", () => {
+    const manifest = {
+      version: 1,
+      services: [{ name: "web", port: 3000, protocol: "http", primary: true as const }],
+    };
+    const ready = (inboxId?: string): Extract<HarnessEvent, { type: "preview_ready" }> => ({
+      seq: 4,
+      ts: "t",
+      type: "preview_ready",
+      ...(inboxId ? { inbox_id: inboxId } : {}),
+      manifest,
+    });
+    const withPreviewOn = () => dispatcherOver(makeRegistry(true), holds, true);
+
+    it("is ignored while preview is off", async () => {
+      expect(await dispatcher.handle(ready("inbox-1"), makeTask())).toBe("ok");
+      expect(setPreviewReady).not.toHaveBeenCalled();
+    });
+
+    it("stores the manifest on the task, as its owner", async () => {
+      expect(await withPreviewOn().handle(ready("inbox-1"), makeTask())).toBe("ok");
+      expect(setPreviewReady).toHaveBeenCalledWith({
+        taskId: "task-1",
+        ownerId: "pod-test",
+        manifest,
+      });
+      // Nothing is sent anywhere for it.
+      expect(emitThought).not.toHaveBeenCalled();
+      expect(postIssueComment).not.toHaveBeenCalled();
+    });
+
+    it("needs no round: one reported outside any round is stored too", async () => {
+      expect(await withPreviewOn().handle(ready(), makeTask())).toBe("ok");
+      expect(findRow).not.toHaveBeenCalled();
+      expect(setPreviewReady).toHaveBeenCalledTimes(1);
+    });
+
+    it("self-evicts when the lease was lost", async () => {
+      setPreviewReady.mockResolvedValue([]);
+      expect(await withPreviewOn().handle(ready("inbox-1"), makeTask())).toBe("self_evict");
+    });
+
+    it("a round id the task does not have halts nothing: the report is stored without it", async () => {
+      // The id is a plugin's input. Any other event with a foreign id aborts.
+      findRow.mockResolvedValue(null);
+      expect(await withPreviewOn().handle(ready("not-a-round"), makeTask())).toBe("ok");
+      expect(setPreviewReady).toHaveBeenCalledTimes(1);
+      expect(
+        await withPreviewOn().handle(
+          { seq: 5, ts: "t", type: "completed", inbox_id: "not-a-round" },
+          makeTask(),
+        ),
+      ).toBe("abort");
+    });
+
+    it("a replay stores the same manifest again", async () => {
+      const on = withPreviewOn();
+      await on.handle(ready("inbox-1"), makeTask());
+      setPreviewReady.mockResolvedValue([{ id: "task-1", firstTime: false }]);
+      expect(await on.handle(ready("inbox-1"), makeTask())).toBe("ok");
+      expect(setPreviewReady).toHaveBeenCalledTimes(2);
     });
   });
 
