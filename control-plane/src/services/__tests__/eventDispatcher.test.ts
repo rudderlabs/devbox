@@ -51,7 +51,9 @@ mock.module("../../integrations/linear/client", () => ({
   },
 }));
 
-const getPullRequestBody = mock(() => Promise.resolve(null as string | null));
+const getPullRequestBody = mock(() =>
+  Promise.resolve({ body: null as string | null, publicRepo: false }),
+);
 const updatePullRequestBody = mock(() => Promise.resolve());
 const postIssueComment = mock(() => Promise.resolve({ id: 1, url: "u" }));
 const postReviewCommentReply = mock(() => Promise.resolve({ id: 1, url: "u" }));
@@ -261,7 +263,7 @@ describe("EventDispatcher", () => {
     requestReviewers.mockReset();
     requestReviewers.mockResolvedValue(undefined);
     getPullRequestBody.mockReset();
-    getPullRequestBody.mockResolvedValue("## Summary");
+    getPullRequestBody.mockResolvedValue({ body: "## Summary", publicRepo: false });
     updatePullRequestBody.mockReset();
     updatePullRequestBody.mockResolvedValue(undefined);
 
@@ -1140,7 +1142,8 @@ describe("EventDispatcher", () => {
         expect(body).toContain(`- all services: ${PAGE}`);
       });
 
-      it("a later report that changes nothing published publishes nothing", async () => {
+      it("a later report goes to the code host again, and not to the issue", async () => {
+        // The block is read each time, so one that was lost comes back.
         setPreviewReady.mockResolvedValue([{ id: "task-1", firstTime: false }]);
         const task = makeTask({
           prUrls: [PR1],
@@ -1150,21 +1153,16 @@ describe("EventDispatcher", () => {
         await withPreviewOn().handle(ready("inbox-1"), task);
         await settle();
         expect(attachUrlToIssue).not.toHaveBeenCalled();
-        expect(getPullRequestBody).not.toHaveBeenCalled();
+        expect(patched()).toHaveLength(1);
       });
 
-      it("a later report with another primary service updates the pull request, not the issue", async () => {
-        setPreviewReady.mockResolvedValue([{ id: "task-1", firstTime: false }]);
-        const before = { version: 1, services: [{ name: "web", port: 3000, protocol: "http" }] };
-        const task = makeTask({
-          prUrls: [PR1],
-          previewManifest: before,
-          previewReadyAt: new Date(),
-        });
-        await withPreviewOn().handle(ready("inbox-1"), task);
+      it("a pull request on a public repository gets no block", async () => {
+        getPullRequestBody.mockResolvedValue({ body: "## Summary", publicRepo: true });
+        await withPreviewOn().handle(ready("inbox-1"), makeTask({ prUrls: [PR1] }));
         await settle();
-        expect(attachUrlToIssue).not.toHaveBeenCalled();
-        expect(patched()).toHaveLength(1);
+        expect(updatePullRequestBody).not.toHaveBeenCalled();
+        // The issue still gets its links.
+        expect(attachUrlToIssue).toHaveBeenCalledTimes(2);
       });
 
       it("a description that already has the block is not written again", async () => {
@@ -1173,7 +1171,7 @@ describe("EventDispatcher", () => {
         await on.handle(ready("inbox-1"), task);
         await settle();
         const [, , , written] = patched()[0] as [string, string, number, string];
-        getPullRequestBody.mockResolvedValue(written);
+        getPullRequestBody.mockResolvedValue({ body: written, publicRepo: false });
         updatePullRequestBody.mockClear();
         await on.handle(ready("inbox-1"), task);
         await settle();
@@ -1181,7 +1179,10 @@ describe("EventDispatcher", () => {
       });
 
       it("damaged markers leave the description alone", async () => {
-        getPullRequestBody.mockResolvedValue("text <!-- harness-preview:start --> more");
+        getPullRequestBody.mockResolvedValue({
+          body: "text <!-- harness-preview:start --> more",
+          publicRepo: false,
+        });
         await withPreviewOn().handle(ready("inbox-1"), makeTask({ prUrls: [PR1] }));
         await settle();
         expect(updatePullRequestBody).not.toHaveBeenCalled();

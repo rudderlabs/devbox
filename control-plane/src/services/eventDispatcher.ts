@@ -264,22 +264,17 @@ export class EventDispatcher {
           firstTime: saved.firstTime,
           services: event.manifest.services.map((s) => s.name),
         });
-        // Publish the link: on the task's first report, and again only when
-        // what is published changed, which is when the primary service did or
-        // notes came or went. A sandbox reports each time its services come
-        // up, and the links hold the task's id, so most reports change
-        // nothing that was published.
-        const base = this.preview.publicBaseUrl;
-        const preview = previewRef(task.id, event.manifest, base);
-        const before = parsePreviewManifest(task.previewManifest);
-        const changed =
-          !before || JSON.stringify(previewRef(task.id, before, base)) !== JSON.stringify(preview);
-        if (saved.firstTime || changed) {
-          this.registry.onPreviewReady(task, runId, preview, {
-            firstTime: saved.firstTime,
-            prs: prRefs(task.prUrls),
-          });
-        }
+        // Publish the link on every report. An integration that only adds
+        // once goes by firstTime. A code host is told each time: a block
+        // that a failed call never wrote, or that a rewritten description
+        // lost, comes back with the next report, and a description that
+        // already holds it is read and left alone.
+        this.registry.onPreviewReady(
+          task,
+          runId,
+          previewRef(task.id, event.manifest, this.preview.publicBaseUrl),
+          { firstTime: saved.firstTime, prs: prRefs(task.prUrls) },
+        );
         break;
       }
 

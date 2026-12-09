@@ -74,6 +74,10 @@ network limit:
 
 A task id is a UUID and is not a secret: it is in every published link.
 
+So that a link does not end up where anyone can read it, the GitHub
+integration puts it only in pull requests on private repositories. A pull
+request on a public repository gets none.
+
 ## Settings
 
 All are environment variables of the control plane
@@ -83,7 +87,7 @@ All are environment variables of the control plane
 |---|---|---|
 | `PREVIEW_ENABLED` | `false` | `true` turns previews on. |
 | `PREVIEW_GATEWAY_DOMAIN` | | Required. The gateway's wildcard domain, such as `preview.example.com`. |
-| `PREVIEW_PUBLIC_BASE_URL` | | Required. The base of the published links, such as `https://devbox.example.com`. It must reach the control plane's `/preview/` routes. |
+| `PREVIEW_PUBLIC_BASE_URL` | | Required. The base of the published links, such as `https://devbox.example.com`, with no path: the preview pages are served at its root. It must reach the control plane's `/preview/` routes. |
 | `PREVIEW_MAX_CONCURRENT_RESUMES` | `5` | How many wakes may wait for a sandbox at once. |
 | `IDLE_SANDBOX_KILL_MS_PREVIEW` | `3600000` | Idle time before the sandbox of a task with a preview is removed. |
 | `PREVIEW_ACCESS_NOTE` | | A line shown under the link in the Slack message, such as how to get on the VPN. |
@@ -92,9 +96,11 @@ All are environment variables of the control plane
 Two more settings matter once previews are on:
 
 - **`SANDBOX_TIMEOUT_SECONDS`** is a sandbox's own lifetime, 30 minutes by
-  default. The idle time above does not lengthen it. Raise it to at least the
-  time a task runs plus the idle time, or a preview ends while the task still
-  counts as idle.
+  default, counted from when the sandbox is made. Nothing lengthens it: not
+  the idle time above, and not someone looking at the preview. Raise it to at
+  least the time a task runs plus the idle time, or a preview ends while the
+  task still counts as idle. A preview that ended this way comes back with a
+  wake, like any other.
 - **`MAX_CONCURRENT_SANDBOXES`** counts a woken preview's sandbox like any
   other. A preview that is kept for an hour holds a slot for that hour.
 
@@ -167,7 +173,7 @@ sandbox containers.
 | Place | What | When |
 |---|---|---|
 | The API | `preview: {ready_at, url}` on the task | From the first report. |
-| A GitHub pull request | A "Live preview" block at the end of the description | When the task first reports, for each pull request it has; and when a pull request opens later. |
+| A GitHub pull request, on a private repository | A "Live preview" block at the end of the description | Each time the task reports, for each pull request it has; and when a pull request opens later. A description that already holds the block is left alone. |
 | A Linear issue | Link attachments: the primary service and the page of all services | When the task first reports. |
 | The Slack message | A "Preview" line, and your `PREVIEW_ACCESS_NOTE` under it | With the message a task ends on. |
 
@@ -181,8 +187,10 @@ Things to know:
   `<!-- harness-preview:start -->` and `<!-- harness-preview:end -->`. They
   are how the block is found and replaced. If one of them is removed by hand,
   the description is left alone from then on.
-- **Publishing is best-effort.** A failed call to GitHub or Linear is logged
-  and not tried again. The link is always in the API.
+- **Publishing is best-effort.** A failed call to GitHub or Linear is logged.
+  The pull request block is written again with the task's next report, so a
+  lost one comes back; the Linear attachments are added once. The link is
+  always in the API.
 - **GitLab merge requests, Jira and ClickUp do not get the link yet.**
 - **The GitHub App needs `Pull requests: write`**, which
   [github.md](github.md) already asks for.
@@ -195,6 +203,7 @@ Things to know:
 | starting | The sandbox runs and the service does not answer yet | Waits, then opens it. After 30 seconds it asks the plugin to restart the service |
 | waking | The sandbox was removed, or is gone | Wakes it, waits, then opens it |
 | unavailable | The task never reported a preview | "No preview yet" |
+| failed | The task's assignment failed and its sandbox is gone | "Preview not available", `410`. It is not woken: a new sandbox would run the failed assignment again. Assign the task again |
 | expired | The task's volume is gone | "Preview expired", `410` |
 
 A script that asks for a service gets JSON, not pages: `302` when live, and

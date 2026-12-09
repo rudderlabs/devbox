@@ -150,7 +150,9 @@ export class GithubIntegration implements Integration {
   }
 
   // The task has a preview: its links go into the description of each of the
-  // task's pull requests on github.com, as a marked block. Reading and writing
+  // task's pull requests on github.com, as a marked block. Never on a public
+  // repository: the link names the deployment's own host and the task, and a
+  // preview route asks for no login. Reading and writing
   // the description are two calls, so an edit someone makes between them is
   // lost; the window is one round trip. Safe to repeat: a description that
   // already holds the block is not written. Each pull request on its own: one
@@ -161,7 +163,19 @@ export class GithubIntegration implements Integration {
       const gh = parsePrUrl(pr.url);
       if (!gh) continue;
       try {
-        const body = await getPullRequestBody(gh.owner, gh.repo, gh.prNumber, ctx.signal);
+        const { body, publicRepo } = await getPullRequestBody(
+          gh.owner,
+          gh.repo,
+          gh.prNumber,
+          ctx.signal,
+        );
+        if (publicRepo) {
+          ctx.log.info("preview links not added: the repository is public", {
+            taskId: task.id,
+            prUrl: pr.url,
+          });
+          continue;
+        }
         const next = splicePreviewBlock(body, block, PR_BODY_MAX);
         if (next === null) {
           ctx.log.warn(

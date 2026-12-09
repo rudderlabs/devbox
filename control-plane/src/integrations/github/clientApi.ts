@@ -148,21 +148,26 @@ export async function postIssueComment(
 export const PR_BODY_MAX = 65_536;
 
 // GET /repos/{owner}/{repo}/pulls/{prNumber} — the description, null when the
-// pull request has none.
+// pull request has none, and whether the repository it is in is public.
+// Anything but an explicit `private: true` counts as public.
 export async function getPullRequestBody(
   owner: string,
   repo: string,
   prNumber: number,
   signal?: AbortSignal,
-): Promise<string | null> {
+): Promise<{ body: string | null; publicRepo: boolean }> {
   const { json } = await githubFetch(
     "GET",
     `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${prNumber}`,
     undefined,
     signal,
   );
-  const body = asRecord(json).body;
-  return typeof body === "string" ? body : null;
+  const pull = asRecord(json);
+  const repository = asRecord(asRecord(pull.base).repo);
+  return {
+    body: typeof pull.body === "string" ? pull.body : null,
+    publicRepo: repository.private !== true,
+  };
 }
 
 // PATCH /repos/{owner}/{repo}/pulls/{prNumber} — replaces the description.

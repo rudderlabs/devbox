@@ -28,7 +28,7 @@ const addReviewCommentReaction = mock(() => Promise.resolve());
 // now runs with --isolate (package.json "test"), which gives every file a fresh
 // module registry, so this cannot leak. Do not drop that flag.
 mock.module("../client", () => ({
-  getPullRequestBody: mock(() => Promise.resolve(null)),
+  getPullRequestBody: mock(() => Promise.resolve({ body: null, publicRepo: false })),
   updatePullRequestBody: mock(() => Promise.resolve()),
   PR_BODY_MAX: 65_536,
   getReviewComments,

@@ -424,14 +424,20 @@ describe("pull request description", () => {
     return seen;
   };
 
-  it("getPullRequestBody GETs /pulls/{n} and returns the body, null when there is none", async () => {
-    const seen = answer({ body: "## Summary" });
-    expect(await getPullRequestBody("o", "r", 5)).toBe("## Summary");
+  it("getPullRequestBody GETs /pulls/{n}: the body, null when there is none, and whether the repository is public", async () => {
+    const seen = answer({ body: "## Summary", base: { repo: { private: true } } });
+    expect(await getPullRequestBody("o", "r", 5)).toEqual({
+      body: "## Summary",
+      publicRepo: false,
+    });
     expect(seen).toEqual([
       { url: "https://api.github.com/repos/o/r/pulls/5", method: "GET", body: "" },
     ]);
-    answer({ body: null });
-    expect(await getPullRequestBody("o", "r", 5)).toBeNull();
+    answer({ body: null, base: { repo: { private: false } } });
+    expect(await getPullRequestBody("o", "r", 5)).toEqual({ body: null, publicRepo: true });
+    // Not said to be private: public, so nothing is published there.
+    answer({ body: "x" });
+    expect((await getPullRequestBody("o", "r", 5)).publicRepo).toBe(true);
   });
 
   it("updatePullRequestBody PATCHes /pulls/{n} with the body only", async () => {
