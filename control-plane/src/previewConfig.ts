@@ -17,9 +17,14 @@ export type PreviewConfig = {
   // tasks. Each wake starts a sandbox, so this keeps a burst of opened links
   // from taking every sandbox slot.
   maxConcurrentResumes: number;
+  // How long, in milliseconds, a task that has reported a preview may be idle
+  // before its sandbox is removed. The reaper never uses less than the normal
+  // idle time (IDLE_SANDBOX_KILL_MS), whatever this says.
+  idleKillMs: number;
 };
 
 const DEFAULT_MAX_CONCURRENT_RESUMES = 5;
+const DEFAULT_IDLE_KILL_MS = 60 * 60_000;
 
 // A DNS name: labels of letters, digits and hyphens, at least two of them.
 const DOMAIN_RE = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$/;
@@ -60,5 +65,10 @@ export function parsePreviewConfig(env: Record<string, string | undefined>): Pre
   if (!Number.isInteger(maxConcurrentResumes) || maxConcurrentResumes < 1) {
     throw new Error("PREVIEW_MAX_CONCURRENT_RESUMES must be a whole number, 1 or more");
   }
-  return { enabled, gatewayDomain, publicBaseUrl, maxConcurrentResumes };
+  const rawIdle = (env.IDLE_SANDBOX_KILL_MS_PREVIEW ?? "").trim();
+  const idleKillMs = rawIdle ? Number(rawIdle) : DEFAULT_IDLE_KILL_MS;
+  if (!Number.isInteger(idleKillMs) || idleKillMs < 0) {
+    throw new Error("IDLE_SANDBOX_KILL_MS_PREVIEW must be a whole number of milliseconds");
+  }
+  return { enabled, gatewayDomain, publicBaseUrl, maxConcurrentResumes, idleKillMs };
 }

@@ -30,6 +30,7 @@ mock.module("../../config", () => ({
     // Small so the retry-cap test trips after a couple attempts.
     maxTaskRetries: 2,
     opensandbox: { sandboxResourceMemory: "256Mi" },
+    preview: { enabled: false, idleKillMs: 3_600_000 },
   },
 }));
 
@@ -104,7 +105,11 @@ const { EventDispatcher: RealEventDispatcher } = await import("../eventDispatche
 const { InboxService: RealInboxService } = await import("../inbox.service");
 const { WORKSPACE_MISSING_MESSAGE } = await import("../../integrations/outbound");
 const { config: mockedConfig } = (await import("../../config")) as unknown as {
-  config: { shutdownDrainMs: number; leaseTimeoutMs: number };
+  config: {
+    shutdownDrainMs: number;
+    leaseTimeoutMs: number;
+    preview: { enabled: boolean; idleKillMs: number };
+  };
 };
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const { RetryableError } = await import("../../integrations/outbound");
@@ -2039,6 +2044,23 @@ describe("TaskProcessorService", () => {
       const killed = killSandbox.mock.calls.map((c: unknown[]) => c[0]);
       expect(killed).toContain("sbx-a");
       expect(killed).toContain("sbx-b");
+    });
+
+    it("gives the reaper the preview idle time only while previews are on", async () => {
+      const lastCall = async () => {
+        reapIdleTasks.mockClear();
+        service.start();
+        await waitFor(() => reapIdleTasks.mock.calls.length >= 1);
+        await service.stop();
+        return reapIdleTasks.mock.calls.at(-1)?.[0];
+      };
+      try {
+        expect(await lastCall()).toMatchObject({ idleMs: 900_000, previewIdleMs: undefined });
+        mockedConfig.preview.enabled = true;
+        expect(await lastCall()).toMatchObject({ idleMs: 900_000, previewIdleMs: 3_600_000 });
+      } finally {
+        mockedConfig.preview.enabled = false;
+      }
     });
   });
 

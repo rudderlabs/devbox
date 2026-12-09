@@ -1436,6 +1436,61 @@ describe("TaskRepository", () => {
       expect(row?.heartbeatAt).toBeNull();
     });
 
+    describe("a task that has reported a preview", () => {
+      // Two idle tasks, both with a sandbox and a row that finished
+      // `idleSeconds` ago; one has reported a preview.
+      const pair = async (idleSeconds: number) => {
+        const plain = await insertTask({ ownerId: "pod-a", sandboxId: "sbx-plain" });
+        const preview = await insertTask({ ownerId: "pod-a", sandboxId: "sbx-preview" });
+        await db.execute(sql`UPDATE tasks SET preview_ready_at = now() WHERE id = ${preview.id}`);
+        for (const t of [plain, preview]) {
+          await insertInboxRow(t.id, { status: "responded", updatedAtSecondsAgo: idleSeconds });
+        }
+        return { plain, preview };
+      };
+      const reap = async (previewIdleMs?: number) =>
+        (
+          await repo.reapIdleTasks({
+            ownerId: "pod-a",
+            leaseTimeoutMs: 60_000,
+            idleMs: 10_000,
+            previewIdleMs,
+          })
+        )
+          .map((r) => r.sandboxId)
+          .sort();
+
+      it("keeps its sandbox past the normal idle time, up to its own", async () => {
+        await pair(60);
+        expect(await reap(120_000)).toEqual(["sbx-plain"]);
+      });
+
+      it("loses it once idle past its own time", async () => {
+        await pair(180);
+        expect(await reap(120_000)).toEqual(["sbx-plain", "sbx-preview"]);
+      });
+
+      it("is never removed sooner than another task, whatever its time says", async () => {
+        // Idle for 5 seconds: under the normal 10, over a preview time of 1.
+        await pair(5);
+        expect(await reap(1_000)).toEqual([]);
+      });
+
+      it("has the normal idle time when no preview time is given", async () => {
+        await pair(60);
+        expect(await reap()).toEqual(["sbx-plain", "sbx-preview"]);
+      });
+
+      it("counts from its last finished row, so a wake starts the time again", async () => {
+        const { preview } = await pair(180);
+        await db.execute(sql`
+          INSERT INTO inbox (task_id, source, kind, external_id, payload, status, updated_at)
+               VALUES (${preview.id}, 'preview', 'preview_wake', 'preview-wake:x:1', '{}'::jsonb,
+                       'responded', now() - interval '30 seconds')`);
+        expect(await reap(120_000)).toEqual(["sbx-plain"]);
+      });
+    });
+
     it("does NOT reap a task with a pending inbox row, even when idle", async () => {
       const pinned = await insertTask({
         externalId: "pinned",
