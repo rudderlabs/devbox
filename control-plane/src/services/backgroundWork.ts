@@ -1,7 +1,7 @@
 import { logger } from "../logger";
 
 // What tracked work is, as its logs name it (the `hook` field at shutdown).
-type Work = "onRoundFinished" | "assignee" | "killSandbox" | "slack";
+type Work = "onRoundFinished" | "onPreviewReady" | "assignee" | "killSandbox" | "slack";
 
 // Work that goes on after its caller returned: an integration's
 // onRoundFinished, the PR assignee mirror, a Slack post, a restart's sandbox

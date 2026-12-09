@@ -25,6 +25,8 @@ const github = {
   getUserById: mock(),
   getUserIdByLogin: mock(),
   requestReviewers: mock(),
+  getPullRequestBody: mock(),
+  updatePullRequestBody: mock(),
   parsePrUrl: mock(),
   githubTokenState: mock(),
 };
@@ -67,7 +69,7 @@ describe("SlackNotifierService", () => {
   let getById: ReturnType<typeof mock>;
   let taskRepo: TaskRepository;
 
-  const make = (botToken = "xoxb-test", channel = "C1") =>
+  const make = (botToken = "xoxb-test", channel = "C1", preview: Ctor[6] = null) =>
     new SlackNotifierService(
       taskRepo,
       botToken,
@@ -75,6 +77,7 @@ describe("SlackNotifierService", () => {
       assignee as unknown as Ctor[3],
       post as unknown as Ctor[4],
       lookupSlackUser as unknown as Ctor[5],
+      preview,
     );
 
   // The text posted by the single post() call.
@@ -100,6 +103,80 @@ describe("SlackNotifierService", () => {
     expect(text).toContain("✅");
     expect(text).toContain("<https://linear.app/acme/issue/ABC-1/fix|Fix the thing>");
     expect(text).toContain("<https://github.com/acme/api/pull/1|acme/api#1>");
+  });
+
+  describe("the preview line", () => {
+    const ON = { publicBaseUrl: "https://devbox.example", accessNote: "" };
+    const manifest = (primary: boolean, notes?: string[]) => ({
+      version: 1,
+      services: [
+        { name: "web", port: 3000, protocol: "http", ...(primary ? { primary: true } : {}) },
+      ],
+      ...(notes ? { notes } : {}),
+    });
+    const withPreview = (m: unknown) =>
+      getById.mockImplementation((id: string) =>
+        Promise.resolve(
+          makeTask({ id, prUrls: [PR], previewManifest: m, previewReadyAt: new Date() }),
+        ),
+      );
+    const text = async (
+      preview: Ctor[6],
+      status: "completed" | "partial_failure" | "no_action" | "failed" = "completed",
+    ) => {
+      await make("xoxb-test", "C1", preview).notifyTerminal(makeTask(), status, "boom");
+      return postedText();
+    };
+
+    it("links the primary service, after the PRs", async () => {
+      withPreview(manifest(true));
+      const t = await text(ON);
+      expect(
+        t.endsWith("\n*Preview:* <https://devbox.example/preview/task-1/svc/web|live preview>"),
+      ).toBe(true);
+      expect(t.indexOf("PR for review")).toBeLessThan(t.indexOf("*Preview:*"));
+    });
+
+    it("links the page when there is no primary service", async () => {
+      withPreview(manifest(false, ["Sign in as demo"]));
+      expect(await text(ON)).toContain(
+        "*Preview:* <https://devbox.example/preview/task-1|live preview>",
+      );
+      expect(postedText()).not.toContain("sign-in details");
+    });
+
+    it("points to the page for sign-in details when the link goes to a service and there are notes", async () => {
+      withPreview(manifest(true, ["Sign in as demo"]));
+      expect(await text(ON)).toContain(
+        "live preview> (sign-in details: <https://devbox.example/preview/task-1|all services>)",
+      );
+    });
+
+    it("ends with the access note, as written", async () => {
+      withPreview(manifest(true));
+      const t = await text({ ...ON, accessNote: "🔒 Needs the <https://x.example|VPN>." });
+      expect(t.endsWith("live preview>\n🔒 Needs the <https://x.example|VPN>.")).toBe(true);
+    });
+
+    it("is on a failed and a partly failed message too, and not on one with no changes", async () => {
+      withPreview(manifest(true));
+      expect(await text(ON, "failed")).toContain("*Preview:*");
+      post.mockClear();
+      expect(await text(ON, "partial_failure")).toContain("*Preview:*");
+      post.mockClear();
+      expect(await text(ON, "no_action")).not.toContain("*Preview:*");
+    });
+
+    it("is absent with previews off, with no preview, and with a manifest that does not fit", async () => {
+      withPreview(manifest(true));
+      expect(await text(null)).not.toContain("*Preview:*");
+      post.mockClear();
+      getById.mockImplementation((id: string) => Promise.resolve(makeTask({ id, prUrls: [PR] })));
+      expect(await text(ON)).not.toContain("*Preview:*");
+      post.mockClear();
+      withPreview({ version: 1, services: "x" });
+      expect(await text(ON)).not.toContain("*Preview:*");
+    });
   });
 
   it("uses singular 'PR' with no bullet for a single PR", async () => {

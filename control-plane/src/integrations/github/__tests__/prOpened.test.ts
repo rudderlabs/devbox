@@ -8,6 +8,9 @@ const getUserById = mock(() => Promise.resolve({ login: "", id: 0 }));
 // The full export surface of the GitHub integration's client barrel; the suite runs
 // with --isolate, so this cannot leak.
 mock.module("../client", () => ({
+  getPullRequestBody: mock(() => Promise.resolve({ body: null, publicRepo: false })),
+  updatePullRequestBody: mock(() => Promise.resolve()),
+  PR_BODY_MAX: 65_536,
   postIssueComment,
   postReviewCommentReply: mock(() => Promise.resolve({ id: 1, url: "u" })),
   addIssueCommentReaction: mock(() => Promise.resolve()),

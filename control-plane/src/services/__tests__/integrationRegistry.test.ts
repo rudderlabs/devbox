@@ -86,12 +86,13 @@ describe("IntegrationRegistry", () => {
     expect(b.created).toHaveLength(1);
   });
 
-  it("bounds each call by default: deliver 20 s, onTaskStarted 20 s, onPrOpened 30 s, onRoundFinished 120 s, assignee 15 s", () => {
+  it("bounds each call by default: deliver 20 s, onTaskStarted 20 s, onPrOpened 30 s, onRoundFinished 120 s, onPreviewReady 30 s, assignee 15 s", () => {
     expect(TIMEOUT_MS).toEqual({
       deliver: 20_000,
       onTaskStarted: 20_000,
       onPrOpened: 30_000,
       onRoundFinished: 120_000,
+      onPreviewReady: 30_000,
       assignee: 15_000,
     });
   });
@@ -134,6 +135,87 @@ describe("IntegrationRegistry", () => {
     const hooks = r.webhooks();
     expect(hooks.map((w) => w.name)).toEqual(["a"]);
     expect(await (await (hooks[0] as (typeof hooks)[0]).webhook({} as never)).text()).toBe("a");
+  });
+
+  describe("onPreviewReady", () => {
+    const preview = {
+      url: "https://devbox.example/preview/t/svc/web",
+      pageUrl: "https://devbox.example/preview/t",
+      primary: "web",
+      hasNotes: false,
+    };
+    const prA = { url: "https://a.example/pr/1", repo: "r", branch: "x" };
+    const prB = { url: "https://b.example/pr/2", repo: "r", branch: "x" };
+    const seen: unknown[] = [];
+    // An integration that records the call; a code host when `hosts`.
+    const listener = (name: string, hosts: boolean, fail = false) =>
+      definition(name, {
+        createsTasks: !hosts,
+        create: () => ({
+          ...integration(),
+          ...(hosts
+            ? { hostsPr: (url: string) => url.startsWith(`https://${name}.example/`) }
+            : {}),
+          onPreviewReady: async (ctx, _task, p, prs) => {
+            if (fail) throw new Error("boom");
+            seen.push([name, ctx.firstTime, p.url, prs.map((pr) => pr.url)]);
+          },
+        }),
+      });
+    const run = async (
+      defs: IntegrationDefinition[],
+      source: string,
+      opts: { firstTime: boolean; prs: (typeof prA)[] },
+    ) => {
+      seen.length = 0;
+      const background = new BackgroundWork();
+      const env = Object.fromEntries(defs.map((d) => [d.name, "on"]));
+      const r = new IntegrationRegistry(defs, parseIntegrationConfigs(defs, env), {
+        taskRepo,
+        inboxRepo: {} as InboxRepository,
+        sandboxManager: {} as never,
+        background,
+        holds: new ReplyHolds(),
+      });
+      r.onPreviewReady({ id: "task-1", source } as never, null, preview, opts);
+      await background.drain(new Promise((resolve) => setTimeout(resolve, 500)));
+    };
+
+    it("tells the task's own integration, and each code host the pull requests it hosts", async () => {
+      const defs = [
+        listener("src", false),
+        listener("a", true),
+        listener("b", true),
+        listener("c", true),
+      ];
+      await run(defs, "src", { firstTime: true, prs: [prA, prB] });
+      expect(seen).toEqual([
+        ["src", true, preview.url, []],
+        ["a", true, preview.url, [prA.url]],
+        ["b", true, preview.url, [prB.url]],
+      ]);
+    });
+
+    it("tells an integration that is both the task's own and a code host once", async () => {
+      await run([listener("a", true)], "a", { firstTime: false, prs: [prA] });
+      expect(seen).toEqual([["a", false, preview.url, [prA.url]]]);
+    });
+
+    it("tells no other task source, and nobody for a source that is off or unknown", async () => {
+      await run([listener("src", false), listener("other", false)], "gone", {
+        firstTime: true,
+        prs: [],
+      });
+      expect(seen).toEqual([]);
+    });
+
+    it("one that fails does not stop the next", async () => {
+      await run([listener("src", false, true), listener("a", true)], "src", {
+        firstTime: true,
+        prs: [prA],
+      });
+      expect(seen).toEqual([["a", true, preview.url, [prA.url]]]);
+    });
   });
 
   describe("onPrOpenedOnHost", () => {

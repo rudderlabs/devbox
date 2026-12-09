@@ -21,6 +21,7 @@ const SHARED = [
   "integrations/http",
   "integrations/env",
   "integrations/markdown",
+  "integrations/previewBlock",
   "services/experimentalFlags",
 ];
 const TYPES_ONLY = ["db/schema"];

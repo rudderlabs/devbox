@@ -1,12 +1,15 @@
 import { config } from "../config";
 import type { Task } from "../db/schema";
 import { type Outbound, RetryableError } from "../integrations/outbound";
+import type { PrRef } from "../integrations/types";
 import { logger } from "../logger";
 import type { InboxRepository, InboxRow } from "../repositories/inbox.repository";
 import type { TaskRepository } from "../repositories/task.repository";
 import type { AgentEmit, HarnessEvent } from "../types/harnessEvent";
+import { parsePreviewManifest } from "../types/preview";
 import type { BackgroundWork } from "./backgroundWork";
 import type { IntegrationRegistry } from "./integrationRegistry";
+import { previewRef } from "./previewLinks";
 import type { ReplyHolds } from "./replyHolds";
 import type { SandboxManager } from "./sandboxManager.service";
 import type { SlackNotifierService } from "./slackNotifier.service";
@@ -46,12 +49,13 @@ export class EventDispatcher {
     private inboxRepo: InboxRepository,
     private sandboxManager: SandboxManager,
     private slackNotifier: Pick<SlackNotifierService, "notifyTerminal">,
-    private registry: Pick<IntegrationRegistry, "for" | "onPrOpenedOnHost">,
+    private registry: Pick<IntegrationRegistry, "for" | "onPrOpenedOnHost" | "onPreviewReady">,
     private holds: ReplyHolds,
     private background: Pick<BackgroundWork, "track">,
-    // config.preview.enabled. A parameter, so a test turns it on without
+    // Set when previews are on (config.preview): the base of the links that
+    // are published. A parameter, so a test turns previews on without
     // replacing the config module.
-    private previewEnabled = false,
+    private preview: { publicBaseUrl: string } | null = null,
   ) {}
 
   async handle(event: HarnessEvent, task: Task): Promise<DispatchResult> {
@@ -164,6 +168,20 @@ export class EventDispatcher {
           });
           return "self_evict";
         }
+        // A pull request that opens after the task reported its preview, which
+        // is the usual order, gets the link now. Once, when the PR is recorded
+        // and before the owner's onPrOpened, which can hold the event.
+        if (this.preview && appended.firstTime && task.previewReadyAt) {
+          const manifest = parsePreviewManifest(task.previewManifest);
+          if (manifest) {
+            this.registry.onPreviewReady(
+              task,
+              runId,
+              previewRef(task.id, manifest, this.preview.publicBaseUrl),
+              { firstTime: false, prs: [pr] },
+            );
+          }
+        }
         // The owner's onPrOpened (Linear: attach the PR to the issue) runs on
         // every dispatch and is idempotent. Unlike other hooks, its
         // RetryableError escapes to handle(), which holds pr_opened.
@@ -212,7 +230,7 @@ export class EventDispatcher {
       case "preview_ready": {
         // With preview off, a sandbox that reports one is ignored: nothing
         // would serve the link, and the task must not look as if it had one.
-        if (!this.previewEnabled) {
+        if (!this.preview) {
           logger.info("preview_ready ignored: preview is off", {
             event: "preview.ready",
             status: "skipped",
@@ -246,6 +264,17 @@ export class EventDispatcher {
           firstTime: saved.firstTime,
           services: event.manifest.services.map((s) => s.name),
         });
+        // Publish the link on every report. An integration that only adds
+        // once goes by firstTime. A code host is told each time: a block
+        // that a failed call never wrote, or that a rewritten description
+        // lost, comes back with the next report, and a description that
+        // already holds it is read and left alone.
+        this.registry.onPreviewReady(
+          task,
+          runId,
+          previewRef(task.id, event.manifest, this.preview.publicBaseUrl),
+          { firstTime: saved.firstTime, prs: prRefs(task.prUrls) },
+        );
         break;
       }
 
@@ -344,6 +373,16 @@ export class EventDispatcher {
       return false;
     }
   }
+}
+
+// The task's pull requests, from its untyped pr_urls column.
+function prRefs(raw: unknown): PrRef[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((p) =>
+    p && typeof p.url === "string" && p.url
+      ? [{ url: p.url, repo: String(p.repo ?? ""), branch: String(p.branch ?? "") }]
+      : [],
+  );
 }
 
 // What an agent emit is, as the integration sees it. A non-retryable

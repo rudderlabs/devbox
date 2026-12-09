@@ -8,6 +8,7 @@ import type {
   Integration,
   IntegrationDefinition,
   Person,
+  PreviewRef,
   PrRef,
   ReplyTarget,
   Round,
@@ -135,6 +136,35 @@ export class LinearIntegration implements Integration {
     } catch (err) {
       throw linearRetryable(err) ?? err;
     }
+  }
+
+  // The task has a preview: its links are attached to the issue, once, when
+  // the task first reports one. An attachment is found by its URL, and the
+  // links hold the task's id, so a repeat updates the attachment and adds
+  // none. Later changes of the primary service are not followed here: the
+  // page link, which lists every service, stays right.
+  async onPreviewReady(
+    ctx: HookCtx & { firstTime: boolean },
+    task: Task,
+    preview: PreviewRef,
+  ): Promise<void> {
+    if (!ctx.firstTime) return;
+    const client = await this.client(ctx.signal);
+    const kept = "resumable while this task is open";
+    if (preview.primary) {
+      await attachUrlToIssue(
+        client,
+        task.externalId,
+        preview.url,
+        `Preview: ${preview.primary} (${kept})`,
+      );
+    }
+    await attachUrlToIssue(
+      client,
+      task.externalId,
+      preview.pageUrl,
+      `Preview: all services${preview.hasNotes ? " and sign-in details" : ""} (${kept})`,
+    );
   }
 
   // Uploads the run archive to the issue once, when this call finished the

@@ -21,6 +21,10 @@ export type PreviewConfig = {
   // before its sandbox is removed. The reaper never uses less than the normal
   // idle time (IDLE_SANDBOX_KILL_MS), whatever this says.
   idleKillMs: number;
+  // Shown with the preview link in the Slack message: who can open it, for
+  // example that it needs the VPN. Slack mrkdwn, sent as written. Empty for
+  // none.
+  accessNote: string;
 };
 
 const DEFAULT_MAX_CONCURRENT_RESUMES = 5;
@@ -70,5 +74,9 @@ export function parsePreviewConfig(env: Record<string, string | undefined>): Pre
   if (!Number.isInteger(idleKillMs) || idleKillMs < 0) {
     throw new Error("IDLE_SANDBOX_KILL_MS_PREVIEW must be a whole number of milliseconds");
   }
-  return { enabled, gatewayDomain, publicBaseUrl, maxConcurrentResumes, idleKillMs };
+  const accessNote = (env.PREVIEW_ACCESS_NOTE ?? "").trim();
+  if (accessNote.length > 500) {
+    throw new Error("PREVIEW_ACCESS_NOTE must be 500 characters or fewer");
+  }
+  return { enabled, gatewayDomain, publicBaseUrl, maxConcurrentResumes, idleKillMs, accessNote };
 }

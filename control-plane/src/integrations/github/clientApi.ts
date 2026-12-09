@@ -144,6 +144,48 @@ export async function postIssueComment(
   return { id: Number(r.id), url: String(r.html_url ?? "") };
 }
 
+// GitHub refuses a pull request description longer than this.
+export const PR_BODY_MAX = 65_536;
+
+// GET /repos/{owner}/{repo}/pulls/{prNumber} — the description, null when the
+// pull request has none, and whether the repository it is in is public.
+// Anything but an explicit `private: true` counts as public.
+export async function getPullRequestBody(
+  owner: string,
+  repo: string,
+  prNumber: number,
+  signal?: AbortSignal,
+): Promise<{ body: string | null; publicRepo: boolean }> {
+  const { json } = await githubFetch(
+    "GET",
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${prNumber}`,
+    undefined,
+    signal,
+  );
+  const pull = asRecord(json);
+  const repository = asRecord(asRecord(pull.base).repo);
+  return {
+    body: typeof pull.body === "string" ? pull.body : null,
+    publicRepo: repository.private !== true,
+  };
+}
+
+// PATCH /repos/{owner}/{repo}/pulls/{prNumber} — replaces the description.
+export async function updatePullRequestBody(
+  owner: string,
+  repo: string,
+  prNumber: number,
+  body: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  await githubFetch(
+    "PATCH",
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${prNumber}`,
+    { body },
+    signal,
+  );
+}
+
 // POST /repos/{owner}/{repo}/pulls/{prNumber}/requested_reviewers — request
 // review from one or more users. GitHub treats already-requested reviewers as
 // idempotent/no-op for our best-effort completion signal.
