@@ -879,6 +879,21 @@ describe("InboxRepository", () => {
       expect(await repo.countPendingPreviewResumes()).toBe(2);
     });
 
+    it("lastPreviewWakeAt: the newest wake of the task, whatever became of it", async () => {
+      const t = await insertTask();
+      expect(await repo.lastPreviewWakeAt(t.id)).toBeNull();
+      await insertRow(t.id, { source: "github", kind: "comment", status: "responded" });
+      expect(await repo.lastPreviewWakeAt(t.id)).toBeNull();
+      const before = Date.now() - 2000;
+      const row = await wake(t.id, "repair");
+      if (!row) throw new Error("no row");
+      await setStatus(row.id, "responded");
+      const at = await repo.lastPreviewWakeAt(t.id);
+      expect(at).toBeInstanceOf(Date);
+      expect(at?.getTime()).toBeGreaterThan(before);
+      expect(await repo.lastPreviewWakeAt((await insertTask()).id)).toBeNull();
+    });
+
     it("a task failure dead-letters an open wake like any other row", async () => {
       const t = await insertTask({ ownerId: "pod-a" });
       const row = await wake(t.id);

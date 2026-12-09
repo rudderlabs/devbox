@@ -2,6 +2,7 @@ import type { Context } from "hono";
 import type { PreviewService, PreviewState } from "../services/preview.service";
 import {
   expiredPage,
+  failedPage,
   notFoundPage,
   servicesPage,
   startingPage,
@@ -39,6 +40,8 @@ export class PreviewController {
         return c.html(notFoundPage(), 404);
       case "expired":
         return c.html(expiredPage(), 410);
+      case "failed":
+        return c.html(failedPage(), 410);
       case "unavailable":
         return c.html(unavailablePage(), 200);
       case "live":
@@ -63,6 +66,8 @@ export class PreviewController {
         return html ? c.html(notFoundPage(), 404) : c.json({ status: "unknown" }, 404);
       case "expired":
         return html ? c.html(expiredPage(), 410) : c.json({ status: "expired" }, 410);
+      case "failed":
+        return html ? c.html(failedPage(), 410) : c.json({ status: "failed" }, 410);
       case "unavailable":
         return html ? c.html(unavailablePage(), 200) : c.json({ status: "unavailable" }, 404);
       case "live": {
@@ -105,7 +110,8 @@ export class PreviewController {
   //   202 waking — a wake is in flight; ask /status.
   //   503 capacity, with Retry-After — too many previews are starting.
   //   403 — the request lacks the header the starting page sends.
-  //   404 unknown, 409 unavailable (it never reported a preview), 410 expired.
+  //   404 unknown, 409 unavailable (it never reported a preview), 410 expired
+  //   or failed (the task's assignment failed).
   async wake(c: Context): Promise<Response> {
     if (!c.req.header(WAKE_HEADER)) return c.json({ status: "forbidden" }, 403);
     const taskId = c.req.param("taskId") ?? "";
@@ -123,6 +129,8 @@ export class PreviewController {
         return c.json({ status: "unknown" }, 404);
       case "unavailable":
         return c.json({ status: "unavailable" }, 409);
+      case "failed":
+        return c.json({ status: "failed" }, 410);
       case "expired":
         return c.json({ status: "expired" }, 410);
     }

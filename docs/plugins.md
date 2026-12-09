@@ -584,9 +584,10 @@ calls `preview_wake`, and the plugin starts its services again:
         app = ctx.workspace / "app"
         if mode == "repair":
             # The same sandbox, and the server no longer answers: replace it.
-            ctx.spawn(["sh", "-c", f"pkill -f 'npm start'; npm start & {report}"], log="server.log", cwd=app)
+            # "[n]pm" keeps pkill from matching, and killing, this very shell.
+            ctx.spawn(["sh", "-c", f"pkill -f '[n]pm start'; {report} & exec npm start"], log="server.log", cwd=app)
         else:
-            ctx.spawn(["sh", "-c", f"npm start & {report}"], log="server.log", once="server", cwd=app)
+            ctx.spawn(["sh", "-c", f"{report} & exec npm start"], log="server.log", once="server", cwd=app)
 ```
 
 - **`mode` is `resume` or `repair`.** A `resume` runs in a sandbox that was
@@ -608,6 +609,13 @@ calls `preview_wake`, and the plugin starts its services again:
   the preview should be up then. In `daemon_start` the config can still name
   the sandbox before this one: the control plane writes the new one before
   it delivers the first message, which can be after the daemon starts.
+- **A repair is asked for at most once in five minutes**, and never within
+  five minutes of a wake. A page asks on each load, and a stack that is
+  still coming up would be restarted over and over. Still, check in the hook
+  that the service is really down before replacing it: a repair can be
+  delivered after the round that was running has ended, by which time the
+  service may answer again.
+- **A task whose assignment failed gets no wake.** Its link says so.
 - With no plugin that handles `preview_wake`, the sandbox still comes back,
   nothing starts, and the link's page reports after 20 minutes that the
   preview did not come up.
