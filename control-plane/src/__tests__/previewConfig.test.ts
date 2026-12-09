@@ -28,12 +28,12 @@ describe("parsePreviewConfig", () => {
       parsePreviewConfig({
         PREVIEW_ENABLED: "true",
         PREVIEW_GATEWAY_DOMAIN: " Preview.Example.com ",
-        PREVIEW_PUBLIC_BASE_URL: " https://devbox.example.com/base// ",
+        PREVIEW_PUBLIC_BASE_URL: " https://devbox.example.com// ",
       }),
     ).toEqual({
       enabled: true,
       gatewayDomain: "preview.example.com",
-      publicBaseUrl: "https://devbox.example.com/base",
+      publicBaseUrl: "https://devbox.example.com",
     });
   });
 
@@ -66,6 +66,11 @@ describe("parsePreviewConfig", () => {
     for (const v of ["devbox.example.com", "ftp://devbox.example.com", "javascript:alert(1)"]) {
       expect(() => parsePreviewConfig({ ...ON, PREVIEW_PUBLIC_BASE_URL: v })).toThrow(
         "must be an absolute http or https URL",
+      );
+    }
+    for (const v of ["https://devbox.example.com/devbox", "https://devbox.example.com/a/"]) {
+      expect(() => parsePreviewConfig({ ...ON, PREVIEW_PUBLIC_BASE_URL: v })).toThrow(
+        "must not have a path",
       );
     }
     for (const v of ["https://devbox.example.com?x=1", "https://devbox.example.com#top"]) {

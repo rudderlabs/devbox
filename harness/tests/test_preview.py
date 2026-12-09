@@ -73,7 +73,7 @@ class ValidateManifestTests(unittest.TestCase):
                 "extra": 1,
                 "services": [
                     {**WEB, "primary": True, "source": "compose", "pid": 7},
-                    {"name": "api", "port": 8080, "protocol": "", "primary": False},
+                    {"name": "api", "port": 8080, "protocol": "ws", "primary": False},
                 ],
                 "notes": ["Sign in as demo@example.com"],
             }),
@@ -81,7 +81,7 @@ class ValidateManifestTests(unittest.TestCase):
                 "version": 1,
                 "services": [
                     {**WEB, "source": "compose", "primary": True},
-                    {"name": "api", "port": 8080, "protocol": ""},
+                    {"name": "api", "port": 8080, "protocol": "ws"},
                 ],
                 "notes": ["Sign in as demo@example.com"],
             },
@@ -90,13 +90,13 @@ class ValidateManifestTests(unittest.TestCase):
     def test_empty_notes_are_left_out(self) -> None:
         self.assertNotIn(
             "notes",
-            preview.validate_manifest({"version": 1, "services": [], "notes": []}),
+            preview.validate_manifest({"version": 1, "services": [WEB], "notes": []}),
         )
 
     def test_what_does_not_fit_is_named(self) -> None:
         cases = {
             "a manifest is an object": [],
-            "version must be an integer": {"version": True, "services": []},
+            "version must be 1": {"version": True, "services": [WEB]},
             "services must be a list": {"version": 1, "services": {}},
             "services[0] must be an object": {"version": 1, "services": [3]},
             "services[0].name": {"version": 1, "services": [{**WEB, "name": ""}]},
@@ -118,8 +118,9 @@ class ValidateManifestTests(unittest.TestCase):
                     {"name": "api", "port": 1, "protocol": "http", "primary": True},
                 ],
             },
-            "notes must be a list": {"version": 1, "services": [], "notes": "x"},
-            "notes[0]": {"version": 1, "services": [], "notes": [""]},
+            "notes must be a list": {"version": 1, "services": [WEB], "notes": "x"},
+            "notes[0]": {"version": 1, "services": [WEB], "notes": [""]},
+            "services must be a list of 1 to 50": {"version": 1, "services": []},
         }
         for message, manifest in cases.items():
             with (
@@ -140,14 +141,81 @@ class ValidateManifestTests(unittest.TestCase):
         with self.assertRaises(preview.ManifestError):
             preview.validate_manifest({
                 "version": 1,
-                "services": [],
+                "services": [WEB],
                 "notes": ["n"] * (preview.MAX_NOTES + 1),
             })
         with self.assertRaises(preview.ManifestError):
             preview.validate_manifest({
                 "version": 1,
-                "services": [],
+                "services": [WEB],
                 "notes": ["n" * (preview.MAX_NOTE_LEN + 1)],
+            })
+
+    def test_only_version_1(self) -> None:
+        for version in (0, 2, 1.0, "1", None):
+            with (
+                self.subTest(version=version),
+                self.assertRaises(preview.ManifestError),
+            ):
+                preview.validate_manifest({"version": version, "services": [WEB]})
+
+    def test_a_name_is_letters_digits_underscore_and_hyphen(self) -> None:
+        for name in ("web", "billing-service", "node_2", "A1", "n" * 63):
+            preview.validate_manifest({
+                "version": 1,
+                "services": [{**WEB, "name": name}],
+            })
+        for name in (
+            "www.example.com",
+            "a/b",
+            "a b",
+            "-a",
+            "web](https://evil.example)",
+            "<img>",
+            "\u00e9",
+            "n" * 64,
+            "web\n",
+            3,
+        ):
+            with self.subTest(name=name), self.assertRaises(preview.ManifestError):
+                preview.validate_manifest({
+                    "version": 1,
+                    "services": [{**WEB, "name": name}],
+                })
+
+    def test_a_protocol_is_one_of_the_list(self) -> None:
+        for protocol in preview.PROTOCOLS:
+            preview.validate_manifest({
+                "version": 1,
+                "services": [{**WEB, "protocol": protocol}],
+            })
+        for protocol in ("", "HTTP", "ftp", None):
+            with (
+                self.subTest(protocol=protocol),
+                self.assertRaises(preview.ManifestError),
+            ):
+                preview.validate_manifest({
+                    "version": 1,
+                    "services": [{**WEB, "protocol": protocol}],
+                })
+
+    def test_lengths_are_counted_as_the_control_plane_counts_them(self) -> None:
+        # One character outside the basic plane is two units there.
+        def notes(text: str) -> dict:
+            return {"version": 1, "services": [WEB], "notes": [text]}
+
+        preview.validate_manifest(notes("\U0001f52d" * (preview.MAX_NOTE_LEN // 2)))
+        with self.assertRaises(preview.ManifestError):
+            preview.validate_manifest(
+                notes("\U0001f52d" * (preview.MAX_NOTE_LEN // 2) + "x")
+            )
+        # The control plane would remove a NUL, and the text would differ.
+        with self.assertRaises(preview.ManifestError):
+            preview.validate_manifest(notes("a\x00b"))
+        with self.assertRaises(preview.ManifestError):
+            preview.validate_manifest({
+                "version": 1,
+                "services": [{**WEB, "source": "a\x00b"}],
             })
 
 
