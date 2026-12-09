@@ -174,13 +174,13 @@ opens it when it answers.</p>
   );
 }
 
-// The task's assignment failed, so its preview is not started again.
+// A round of the task failed, so its preview is not started again.
 export function failedPage(): string {
   return page(
     "Preview not available",
     `<h1>Preview not available</h1>
-<p>This task failed, so its preview is not started again. Assign the task
-again to get a new one.</p>`,
+<p>A round of this task failed, so its preview is not started again. Assign
+the task again to get a new one.</p>`,
   );
 }
 

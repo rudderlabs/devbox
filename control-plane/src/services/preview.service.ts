@@ -15,11 +15,17 @@ import type { SandboxManager } from "./sandboxManager.service";
 //   waking      — a wake is queued and no sandbox has been handed it yet.
 //   stale       — the task names a sandbox that is gone. Its volume remains.
 //   dormant     — the task has no sandbox. Its volume remains.
-//   failed      — the task's assignment failed. Its preview is not brought
-//                 back: a new sandbox on that volume would find the failed
-//                 assignment's file and run it again, and a link visit, which
-//                 asks for no login, must not be able to start that.
-//   expired     — the volume is gone: there is nothing to bring back.
+//   failed      — a round of the task failed: its assignment, or a comment,
+//                 review or CI round. Its preview is not brought back: the
+//                 failed round's file can still be in the inbox on the
+//                 volume, a new sandbox there would run it again, and a link
+//                 visit, which asks for no login, must not be able to start
+//                 that. This also refuses a task whose failed round left no
+//                 file, which is the safe side.
+//   expired     — the volume is gone: there is nothing to bring back. Either
+//                 the task names none, or its last wake found none. The
+//                 volume's name stays on the task either way: a task with no
+//                 volume name is provisioned afresh on its next round.
 export type PreviewState =
   | { kind: "unknown" }
   | { kind: "unavailable"; task: Task }
@@ -54,6 +60,8 @@ export type WakeResult =
 // that a repair is restarting, takes minutes to answer: a repair then would
 // restart it again and it would never come up.
 const REPAIR_SPACING_MS = 5 * 60_000;
+// The reason InboxService gives a row it dead-letters for a missing volume.
+const WORKSPACE_MISSING = "workspace_missing";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // How long a "this port is serving" answer is reused.
@@ -85,8 +93,8 @@ export class PreviewService {
       | "hasPendingPreviewWake"
       | "appendPreviewWakeIfAbsent"
       | "countPendingPreviewResumes"
-      | "lastPreviewWakeAt"
-      | "getAssignment"
+      | "lastPreviewWake"
+      | "hasFailedRound"
     >,
     private sandboxManager: Pick<SandboxManager, "isSandboxAlive" | "isPortServing">,
     private opts: PreviewServiceOptions,
@@ -191,9 +199,12 @@ export class PreviewService {
     }
     if (unsure) return { kind: "checking", task, manifest };
     if (!task.pvcName) return { kind: "expired" };
-    if ((await this.inboxRepo.getAssignment(taskId))?.status === "failed") {
-      return { kind: "failed", task };
+    // The last wake was dead-lettered because the volume was not there.
+    const lastWake = await this.inboxRepo.lastPreviewWake(taskId);
+    if (lastWake?.status === "failed" && lastWake.failureReason === WORKSPACE_MISSING) {
+      return { kind: "expired" };
     }
+    if (await this.inboxRepo.hasFailedRound(taskId)) return { kind: "failed", task };
     if (staleSandboxId) return { kind: "stale", task, manifest, sandboxId: staleSandboxId };
     return { kind: "dormant", task, manifest };
   }
@@ -230,8 +241,8 @@ export class PreviewService {
         if (port === null || (await this.isServiceReady(state.sandboxId, port))) {
           return this.wakeResult(taskId, "already_live", state.kind);
         }
-        const last = await this.inboxRepo.lastPreviewWakeAt(taskId);
-        if (last && this.now() - last.getTime() < REPAIR_SPACING_MS) {
+        const last = await this.inboxRepo.lastPreviewWake(taskId);
+        if (last && this.now() - last.at.getTime() < REPAIR_SPACING_MS) {
           return this.wakeResult(taskId, "already_waking", state.kind, { tooSoon: true });
         }
         mode = "repair";

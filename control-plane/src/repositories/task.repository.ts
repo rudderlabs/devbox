@@ -605,17 +605,6 @@ export class TaskRepository {
       });
   }
 
-  // The task's volume is gone: forget its name, so nothing tries to make a
-  // sandbox from it again. A preview link then says "expired", and does not
-  // queue a wake on every visit. Owner-guarded.
-  async clearMissingPvc(params: { taskId: string; ownerId: string }): Promise<{ id: string }[]> {
-    return db
-      .update(schema.tasks)
-      .set({ pvcName: null, updatedAt: new Date() })
-      .where(this.ownedByUs(params.taskId, params.ownerId))
-      .returning({ id: schema.tasks.id });
-  }
-
   // Before a preview wake is queued for a task that still names a sandbox
   // that is gone: drops that sandbox and the lease, so the task is claimed
   // and its sandbox made again from the volume, like any task with a pending
