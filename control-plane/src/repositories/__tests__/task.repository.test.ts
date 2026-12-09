@@ -1063,6 +1063,18 @@ describe("TaskRepository", () => {
     });
   });
 
+  describe("clearMissingPvc", () => {
+    it("forgets the volume's name for the task's owner only", async () => {
+      const t = await insertTask({ ownerId: "pod-a", pvcName: "vol-gone" });
+      expect(await repo.clearMissingPvc({ taskId: t.id, ownerId: "pod-b" })).toEqual([]);
+      expect(await repo.clearMissingPvc({ taskId: t.id, ownerId: "pod-a" })).toEqual([
+        { id: t.id },
+      ]);
+      const [row] = await db.execute(sql`SELECT pvc_name FROM tasks WHERE id = ${t.id}`);
+      expect(row).toEqual({ pvc_name: null });
+    });
+  });
+
   describe("clearStaleSandboxForPreviewWake", () => {
     const read = async (id: string) => {
       const [row] = await db.execute(

@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import {
   escapeHtml,
   expiredPage,
+  failedPage,
   notFoundPage,
   servicePath,
   servicesPage,
@@ -68,6 +69,8 @@ describe("preview pages", () => {
     expect(html).toContain(`headers: { ${JSON.stringify(WAKE_HEADER)}: "wake" }`);
     expect(html).toContain("var wakeAfter = 30000;");
     expect(startingPage(ID, null)).toContain("var wakeAfter = 0;");
+    // It asks again when the status says the sandbox is stopped again.
+    expect(html).toContain('d.status === "dormant" || d.status === "stale"');
     // Nothing but the script wakes: no form, no link and no image points there.
     expect(html).not.toMatch(/(href|src|action)="[^"]*\/wake/);
   });
@@ -79,6 +82,7 @@ describe("preview pages", () => {
   it("every page is a whole document that asks not to be indexed", () => {
     for (const html of [
       unavailablePage(),
+      failedPage(),
       expiredPage(),
       notFoundPage(),
       startingPage(ID, null),

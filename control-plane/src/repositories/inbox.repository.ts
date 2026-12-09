@@ -255,6 +255,17 @@ export class InboxRepository {
     return asRows<{ present: boolean }>(result)[0]?.present ?? false;
   }
 
+  // When the task's last preview wake was queued, in any mode and whatever
+  // became of it. Null when it never had one.
+  async lastPreviewWakeAt(taskId: string): Promise<Date | null> {
+    const result = await db.execute<{ at: Date | null }>(sql`
+      SELECT max(created_at) AS at FROM inbox
+       WHERE task_id = ${taskId} AND kind = 'preview_wake';
+    `);
+    const at = asRows<{ at: Date | string | null }>(result)[0]?.at ?? null;
+    return at === null ? null : new Date(at);
+  }
+
   // How many wakes, over all tasks, still wait for a sandbox to be made. A
   // repair runs in a sandbox that exists, so it is not counted. A delivered
   // wake is not either: its sandbox is counted by the claim, like any other.

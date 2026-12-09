@@ -30,32 +30,77 @@ describe("parsePreviewManifest", () => {
     });
   });
 
-  it("accepts a manifest with no services, and leaves empty notes out", () => {
-    expect(parsePreviewManifest({ version: 1, services: [], notes: [] })).toEqual({
+  it("leaves empty notes out", () => {
+    expect(parsePreviewManifest({ version: 1, services: [web], notes: [] })).toEqual({
       version: 1,
-      services: [],
+      services: [web],
     });
+  });
+
+  it("takes version 1 only, and at least one service", () => {
+    for (const version of [0, 2, 1.5, "1"]) {
+      expect(parsePreviewManifest({ version, services: [web] })).toBeNull();
+    }
+    expect(parsePreviewManifest({ version: 1, services: [] })).toBeNull();
+  });
+
+  it("takes a name of letters, digits, _ and - only", () => {
+    for (const name of ["web", "billing-service", "node_2", "A1", "n".repeat(63)]) {
+      expect(parsePreviewManifest({ version: 1, services: [{ ...web, name }] })).not.toBeNull();
+    }
+    for (const name of [
+      "www.example.com",
+      "a/b",
+      "a b",
+      "-a",
+      "_a",
+      "a.",
+      "web](https://evil.example)",
+      "<img src=x>",
+      "a?b",
+      "a#b",
+      "é",
+      "n".repeat(64),
+    ]) {
+      expect(parsePreviewManifest({ version: 1, services: [{ ...web, name }] })).toBeNull();
+    }
+  });
+
+  it("takes a protocol from the short list only", () => {
+    for (const protocol of ["http", "https", "ws", "wss", "grpc", "tcp"]) {
+      expect(parsePreviewManifest({ version: 1, services: [{ ...web, protocol }] })).not.toBeNull();
+    }
+    for (const protocol of ["", "HTTP", "javascript", "ftp"]) {
+      expect(parsePreviewManifest({ version: 1, services: [{ ...web, protocol }] })).toBeNull();
+    }
+  });
+
+  it("does not walk into what it does not know, however deep it is nested", () => {
+    let deep: unknown = "x";
+    for (let i = 0; i < 50_000; i++) deep = { deep };
+    expect(parsePreviewManifest({ version: 1, services: [{ ...web, deep }], deep })).toEqual({
+      version: 1,
+      services: [web],
+    });
+    expect(parsePreviewManifest(deep)).toBeNull();
   });
 
   it("rejects what is not a manifest", () => {
     for (const v of [null, "x", [], {}, { version: 1 }, { services: [] }]) {
       expect(parsePreviewManifest(v)).toBeNull();
     }
-    expect(parsePreviewManifest({ version: 1.5, services: [] })).toBeNull();
     expect(parsePreviewManifest({ version: 1, services: [[]] })).toBeNull();
   });
 
   it("rejects a service with a bad name, port, protocol, source or primary", () => {
     const bad = [
       { ...web, name: "" },
-      { ...web, name: "n".repeat(101) },
       { ...web, name: 3 },
       { ...web, port: 0 },
       { ...web, port: 65536 },
       { ...web, port: 80.5 },
       { ...web, port: "3000" },
       { ...web, protocol: 1 },
-      { ...web, protocol: "p".repeat(21) },
       { ...web, source: 1 },
       { ...web, source: "s".repeat(101) },
       { ...web, primary: "yes" },

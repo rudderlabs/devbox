@@ -91,9 +91,10 @@ export const WAKE_HEADER = "x-devbox-preview";
 // the service when it is live. `wakeAfterMs` is how long it waits before the
 // wake: 0 for a stopped sandbox, longer for a running one, whose service is
 // most often still starting and needs no repair. Told that too many previews
-// are starting, it asks again every 30 seconds. After 5 minutes it says so
-// and keeps asking. After 20 it stops: each ask renews the sandbox, and a
-// forgotten tab must not keep one alive.
+// are starting, it asks again every 30 seconds, and so it does when the
+// status says the sandbox is stopped again. After 5 minutes it says so
+// and keeps asking. After 20 it stops, so a forgotten tab does not ask for
+// ever.
 //
 // Only the script wakes. Fetching the page does not, so a link that a chat
 // client unfurls or a crawler follows starts nothing.
@@ -123,8 +124,10 @@ opens it when it answers.</p>
     notice.appendChild(a);
     notice.style.display = "";
   }
+  var lastWake = 0;
   function requestWake() {
     if (stopped) return;
+    lastWake = Date.now();
     fetch(wake, { method: "POST", headers: { ${JSON.stringify(WAKE_HEADER)}: "wake" } })
       .then(function (r) {
         if (r.status === 503) {
@@ -152,9 +155,14 @@ opens it when it answers.</p>
           if (d.url) window.location.href = d.url; else window.location.reload();
           return;
         }
-        if (d.status === "expired" || d.status === "unknown" || d.status === "unavailable") {
+        if (d.status === "expired" || d.status === "unknown" || d.status === "unavailable" || d.status === "failed") {
           window.location.reload();
           return;
+        }
+        // Stopped again, or the wake never got through: ask once more, at
+        // most every 30 seconds.
+        if ((d.status === "dormant" || d.status === "stale") && Date.now() - lastWake > 30000) {
+          requestWake();
         }
         setTimeout(poll, 3000);
       })
@@ -163,6 +171,16 @@ opens it when it answers.</p>
   setTimeout(poll, 3000);
 })();
 </script>`,
+  );
+}
+
+// The task's assignment failed, so its preview is not started again.
+export function failedPage(): string {
+  return page(
+    "Preview not available",
+    `<h1>Preview not available</h1>
+<p>This task failed, so its preview is not started again. Assign the task
+again to get a new one.</p>`,
   );
 }
 

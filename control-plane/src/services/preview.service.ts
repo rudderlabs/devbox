@@ -15,6 +15,10 @@ import type { SandboxManager } from "./sandboxManager.service";
 //   waking      — a wake is queued and no sandbox has been handed it yet.
 //   stale       — the task names a sandbox that is gone. Its volume remains.
 //   dormant     — the task has no sandbox. Its volume remains.
+//   failed      — the task's assignment failed. Its preview is not brought
+//                 back: a new sandbox on that volume would find the failed
+//                 assignment's file and run it again, and a link visit, which
+//                 asks for no login, must not be able to start that.
 //   expired     — the volume is gone: there is nothing to bring back.
 export type PreviewState =
   | { kind: "unknown" }
@@ -24,6 +28,7 @@ export type PreviewState =
   | { kind: "waking"; task: Task; manifest: PreviewManifest }
   | { kind: "stale"; task: Task; manifest: PreviewManifest; sandboxId: string }
   | { kind: "dormant"; task: Task; manifest: PreviewManifest }
+  | { kind: "failed"; task: Task }
   | { kind: "expired" };
 
 // What a wake request did:
@@ -32,7 +37,8 @@ export type PreviewState =
 //   already_waking — one was in flight already, or the sandbox could not be
 //                    asked about; nothing was queued.
 //   capacity       — too many previews wait for a sandbox; nothing was queued.
-//   unknown, unavailable, expired — the state says no preview can come back.
+//   unknown, unavailable, failed, expired — the state says no preview can
+//                    come back.
 export type WakeResult =
   | "already_live"
   | "woken"
@@ -40,7 +46,14 @@ export type WakeResult =
   | "capacity"
   | "unknown"
   | "unavailable"
+  | "failed"
   | "expired";
+
+// A repair is not queued within this long of the task's last wake. A page
+// asks for one on each load, and a stack that a wake has just started, or
+// that a repair is restarting, takes minutes to answer: a repair then would
+// restart it again and it would never come up.
+const REPAIR_SPACING_MS = 5 * 60_000;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // How long a "this port is serving" answer is reused.
@@ -58,7 +71,7 @@ export type PreviewServiceOptions = {
 export class PreviewService {
   // "sandbox:port" → until when it is known to serve. Only a yes is kept:
   // the pages ask every few seconds while a service starts, and each answer
-  // costs a call that also renews the sandbox. A no is never kept, so the
+  // costs a call to the server. A no is never kept, so the
   // change to yes shows on the next ask.
   private readonly readyUntil = new Map<string, number>();
   // One call per sandbox and port at a time, however many pages are asking.
@@ -69,7 +82,11 @@ export class PreviewService {
     private taskRepo: Pick<TaskRepository, "getById" | "clearStaleSandboxForPreviewWake">,
     private inboxRepo: Pick<
       InboxRepository,
-      "hasPendingPreviewWake" | "appendPreviewWakeIfAbsent" | "countPendingPreviewResumes"
+      | "hasPendingPreviewWake"
+      | "appendPreviewWakeIfAbsent"
+      | "countPendingPreviewResumes"
+      | "lastPreviewWakeAt"
+      | "getAssignment"
     >,
     private sandboxManager: Pick<SandboxManager, "isSandboxAlive" | "isPortServing">,
     private opts: PreviewServiceOptions,
@@ -174,6 +191,9 @@ export class PreviewService {
     }
     if (unsure) return { kind: "checking", task, manifest };
     if (!task.pvcName) return { kind: "expired" };
+    if ((await this.inboxRepo.getAssignment(taskId))?.status === "failed") {
+      return { kind: "failed", task };
+    }
     if (staleSandboxId) return { kind: "stale", task, manifest, sandboxId: staleSandboxId };
     return { kind: "dormant", task, manifest };
   }
@@ -199,6 +219,7 @@ export class PreviewService {
     switch (state.kind) {
       case "unknown":
       case "unavailable":
+      case "failed":
       case "expired":
         return this.wakeResult(taskId, state.kind, state.kind);
       case "waking":
@@ -208,6 +229,10 @@ export class PreviewService {
         const port = targetService ? this.resolveService(state.manifest, targetService) : null;
         if (port === null || (await this.isServiceReady(state.sandboxId, port))) {
           return this.wakeResult(taskId, "already_live", state.kind);
+        }
+        const last = await this.inboxRepo.lastPreviewWakeAt(taskId);
+        if (last && this.now() - last.getTime() < REPAIR_SPACING_MS) {
+          return this.wakeResult(taskId, "already_waking", state.kind, { tooSoon: true });
         }
         mode = "repair";
         target = targetService;
