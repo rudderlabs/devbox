@@ -144,7 +144,9 @@ mock.module("@alibaba-group/opensandbox", () => ({
   SandboxManager: { create: () => sdkManagerInstance },
 }));
 
-const { SandboxManager, K8S_EGRESS_ENV } = await import("../sandboxManager.service");
+const { SandboxManager, K8S_EGRESS_ENV, isProxyConnectError } = await import(
+  "../sandboxManager.service"
+);
 const { pickForwardedEnv } = await import("../../forwardedEnv");
 const { sandboxExtraEnvNameError } = await import("../../sandboxConfig");
 
@@ -1011,6 +1013,77 @@ describe("SandboxManager", () => {
       await expect(mgr.writeHarnessFile("sbx-1", "session.json", "{}")).rejects.toBeInstanceOf(
         SandboxFilesTimeoutError,
       );
+    });
+  });
+
+  describe("isPortServing", () => {
+    const answer = (status: number, body = "") => {
+      const fetchMock = mock((_url: string | URL | Request, _init?: RequestInit) =>
+        Promise.resolve(new Response(body, { status })),
+      );
+      const real = globalThis.fetch;
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+      return { fetchMock, restore: () => (globalThis.fetch = real) };
+    };
+    const serving = async (status: number, body = "") => {
+      const { fetchMock, restore } = answer(status, body);
+      try {
+        return {
+          result: await new SandboxManager(baseOpts).isPortServing("sbx/1", 3000),
+          fetchMock,
+        };
+      } finally {
+        restore();
+      }
+    };
+
+    it("asks the server's proxy route for the port, without following redirects", async () => {
+      const { result, fetchMock } = await serving(200);
+      expect(result).toBe(true);
+      const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect(url).toEndWith("/sandboxes/sbx%2F1/proxy/3000/");
+      expect(init.redirect).toBe("manual");
+      expect(init.signal).toBeInstanceOf(AbortSignal);
+    });
+
+    it("any status the service itself returned is serving", async () => {
+      for (const status of [204, 301, 401, 426, 500]) {
+        expect((await serving(status)).result).toBe(true);
+      }
+      expect((await serving(404, "<html>not here</html>")).result).toBe(true);
+      expect((await serving(502, JSON.stringify({ message: "upstream is down" }))).result).toBe(
+        true,
+      );
+      // The server's default error code alone does not mean the dial failed.
+      expect(
+        (await serving(502, JSON.stringify({ code: "GENERAL::UNKNOWN_ERROR", message: "x" })))
+          .result,
+      ).toBe(true);
+    });
+
+    it("the proxy's own error is not serving", async () => {
+      for (const code of ["KUBERNETES::POD_IP_NOT_AVAILABLE", "SANDBOX::NOT_FOUND", "DOCKER::X"]) {
+        expect((await serving(404, JSON.stringify({ code, message: "m" }))).result).toBe(false);
+      }
+      expect(
+        (
+          await serving(
+            502,
+            JSON.stringify({
+              code: "GENERAL::UNKNOWN_ERROR",
+              message: "Could not connect to the backend sandbox",
+            }),
+          )
+        ).result,
+      ).toBe(false);
+    });
+
+    it("isProxyConnectError only reads a 404 or a 502", () => {
+      const own = JSON.stringify({ code: "KUBERNETES::X", message: "m" });
+      expect(isProxyConnectError(404, own)).toBe(true);
+      expect(isProxyConnectError(500, own)).toBe(false);
+      expect(isProxyConnectError(404, "[]")).toBe(false);
+      expect(isProxyConnectError(404, "null")).toBe(false);
     });
   });
 

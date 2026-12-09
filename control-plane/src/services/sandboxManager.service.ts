@@ -934,6 +934,42 @@ export class SandboxManager {
   // Narrow check — 404 only. The SDK has other codes (e.g. INVALID_ARGUMENT)
   // that may also indicate a tombstoned id; extend this mapping when real
   // traffic surfaces them rather than guessing upfront.
+  // Whether something is listening on `port` inside the sandbox. A live
+  // sandbox says nothing about that: a server in it may still be starting.
+  //
+  // It asks the OpenSandbox server's /proxy/{port} route, which dials the
+  // port. (/endpoints/{port} only reports that the sandbox has an address.)
+  // - A 404 or 502 that is the proxy's own error means the dial failed: not
+  //   serving.
+  // - Any other status, a 404 or 502 from the service itself included, means
+  //   the dial reached it: serving.
+  //
+  // A plain fetch with AbortSignal.timeout, not the SDK's: on a timeout this
+  // rejects with a TimeoutError the caller can tell from a server it could
+  // not reach. Both errors are thrown, for the caller to tell apart.
+  //
+  // This does not lengthen the sandbox's lifetime. The server can renew a
+  // sandbox on such a call, and that is off in the config the chart ships
+  // (renew_intent), so a preview ends when its sandbox's lifetime does.
+  async isPortServing(sandboxId: string, port: number): Promise<boolean> {
+    const url = `${this.connectionConfig.getBaseUrl()}/sandboxes/${encodeURIComponent(
+      sandboxId,
+    )}/proxy/${port}/`;
+    const res = await fetch(url, {
+      method: "GET",
+      headers: this.connectionConfig.headers,
+      redirect: "manual",
+      signal: AbortSignal.timeout(PORT_PROBE_TIMEOUT_MS),
+    });
+    if (res.status !== 404 && res.status !== 502) {
+      // Something answered. Its body is not read: let the connection go.
+      await res.body?.cancel().catch(() => {});
+      return true;
+    }
+    const body = await res.text().catch(() => "");
+    return !isProxyConnectError(res.status, body);
+  }
+
   static isNotFoundError(err: unknown): boolean {
     if (err instanceof SandboxApiException) {
       return err.statusCode === 404;
@@ -1049,6 +1085,40 @@ function isCodeHostPrUrl(v: unknown, hosts: ReadonlySet<string>): v is string {
     return false;
   }
   return url.protocol === "https:" && hosts.has(url.hostname);
+}
+
+const PORT_PROBE_TIMEOUT_MS = 2500;
+
+// Whether a 404 or 502 from the server's /proxy/{port} route is the proxy's
+// own error, and not a status the service in the sandbox returned.
+//
+// The server answers its own errors as {code, message}. Two things mark one:
+// - a code under KUBERNETES::, SANDBOX:: or DOCKER::, such as "the sandbox
+//   has no address yet" or "no such sandbox";
+// - the message "Could not connect to the backend sandbox", which is how a
+//   refused connection comes back.
+// The server's default code for any other error is deliberately not matched:
+// a service's own 502 wrapped that way would read as "not serving" for ever.
+// A body that is not JSON is the service's own: serving.
+export function isProxyConnectError(status: number, body: string): boolean {
+  if (status !== 404 && status !== 502) return false;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return false;
+  }
+  if (!isObject(parsed)) return false;
+  const { code, message } = parsed;
+  if (
+    typeof code === "string" &&
+    (code.startsWith("KUBERNETES::") || code.startsWith("SANDBOX::") || code.startsWith("DOCKER::"))
+  ) {
+    return true;
+  }
+  return (
+    typeof message === "string" && message.includes("Could not connect to the backend sandbox")
+  );
 }
 
 // Runtime discriminated-union shape check for one parsed events.jsonl line.
