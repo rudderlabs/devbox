@@ -210,6 +210,9 @@ export class TaskProcessorService {
       ownerId: config.podId,
       leaseTimeoutMs: config.leaseTimeoutMs,
       idleMs: config.idleSandboxKillMs,
+      // With previews off no task is kept longer, also not one that reported
+      // a preview while they were on.
+      previewIdleMs: config.preview.enabled ? config.preview.idleKillMs : undefined,
     });
     for (const row of reaped) {
       if (row.sandboxId) await this.killSandboxQuietly(row.sandboxId);

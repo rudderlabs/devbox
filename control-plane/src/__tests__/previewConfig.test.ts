@@ -14,6 +14,7 @@ describe("parsePreviewConfig", () => {
       gatewayDomain: "",
       publicBaseUrl: "",
       maxConcurrentResumes: 5,
+      idleKillMs: 3_600_000,
     });
   });
 
@@ -36,6 +37,7 @@ describe("parsePreviewConfig", () => {
       gatewayDomain: "preview.example.com",
       publicBaseUrl: "https://devbox.example.com/base",
       maxConcurrentResumes: 5,
+      idleKillMs: 3_600_000,
     });
   });
 
@@ -57,6 +59,18 @@ describe("parsePreviewConfig", () => {
     expect(() => parsePreviewConfig({ ...ON, PREVIEW_PUBLIC_BASE_URL: undefined })).toThrow(
       "PREVIEW_PUBLIC_BASE_URL is required",
     );
+  });
+
+  it("takes the preview idle time as a whole number of milliseconds", () => {
+    expect(parsePreviewConfig({ IDLE_SANDBOX_KILL_MS_PREVIEW: " 7200000 " }).idleKillMs).toBe(
+      7_200_000,
+    );
+    expect(parsePreviewConfig({ IDLE_SANDBOX_KILL_MS_PREVIEW: "0" }).idleKillMs).toBe(0);
+    for (const v of ["-1", "1.5", "1h"]) {
+      expect(() => parsePreviewConfig({ IDLE_SANDBOX_KILL_MS_PREVIEW: v })).toThrow(
+        "IDLE_SANDBOX_KILL_MS_PREVIEW must be a whole number",
+      );
+    }
   });
 
   it("rejects a gateway domain that is not a bare domain name, on or off", () => {

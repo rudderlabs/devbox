@@ -735,8 +735,11 @@ export class TaskRepository {
 
   // Idle reaper. Kills the sandbox of a task whose every inbox row has reached
   // a terminal status ('responded' / 'failed') and whose most recent inbox-row
-  // activity is older than `idleMs`. Clears owner_id + sandbox_id +
-  // heartbeat_at; PVC stays. Returns the sandbox ids for the caller to kill.
+  // activity is older than the task's idle time: `previewIdleMs` for a task
+  // that has reported a preview (preview_ready_at is set), since someone may
+  // be looking at it, and `idleMs` for every other. Clears owner_id +
+  // sandbox_id + heartbeat_at; PVC stays. Returns the sandbox ids for the
+  // caller to kill.
   //
   // The idle clock is `max(inbox.updated_at)` for the task — that column is
   // last bumped when the round's inbox row reached its terminal status
@@ -751,8 +754,14 @@ export class TaskRepository {
     ownerId: string;
     leaseTimeoutMs: number;
     idleMs: number;
+    // Absent when previews are off: every task then has `idleMs`.
+    previewIdleMs?: number;
   }): Promise<Array<{ id: string; sandboxId: string }>> {
     const idle = `${params.idleMs} milliseconds`;
+    // Never below idleMs: a preview keeps its sandbox longer, and a setting
+    // that says shorter must not remove such a task's sandbox sooner than any
+    // other's.
+    const previewIdle = `${Math.max(params.previewIdleMs ?? params.idleMs, params.idleMs)} milliseconds`;
     const leaseCutoff = `${params.leaseTimeoutMs} milliseconds`;
     const rows = await db.execute<{ id: string; sandbox_id: string }>(sql`
       WITH claimed AS (
@@ -771,7 +780,9 @@ export class TaskRepository {
               AND i.status IN ('pending', 'delivered')
           )
           AND (SELECT max(i.updated_at) FROM inbox i WHERE i.task_id = tasks.id)
-              < now() - (${idle})::interval
+              < now() - (CASE WHEN tasks.preview_ready_at IS NOT NULL
+                              THEN (${previewIdle})::interval
+                              ELSE (${idle})::interval END)
         ORDER BY (SELECT max(i.updated_at) FROM inbox i WHERE i.task_id = tasks.id) ASC
         LIMIT 20
         FOR UPDATE SKIP LOCKED
