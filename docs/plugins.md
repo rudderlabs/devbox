@@ -70,6 +70,7 @@ plugin as a complete package.
 | `after_implementation` | `ctx`, `plan`, `implementation` | 30 minutes | Once per assignment, after every repository's implementation is complete. Before the review, except after a failed first try ([Restarts](#restarts)). |
 | `before_commit` | `ctx`, `plan`, `implementation` | 30 minutes | Once per assignment, after the review and distillation, just before the change is committed ([below](#check-the-change-that-is-committed)), except after a failed first try ([Restarts](#restarts)). It does not run when no repository has a change to commit. |
 | `followup_start` | `ctx`, `kind` | 30 seconds | Each time the daemon is about to run or resume a follow-up round, before its agent runs. `kind` is the round's inbox kind: `comment`, `review` or `ci_result`. It does not run for a round whose agent has already finished. |
+| `preview_wake` | `ctx`, `mode`, `target_service` | 30 seconds | Each time someone opens the task's preview link while its services are not running ([below](#bring-a-preview-back)). No agent runs. |
 | `prompt_fragments` | `ctx`, `stage` | 10 seconds | Each time the daemon is about to start the agents of a stage. Returns text for their system prompt ([below](#add-text-to-an-agents-system-prompt)). |
 
 Every hook follows the same rules:
@@ -553,6 +554,52 @@ class Server(Plugin):
   `service_url(port)`, the address the gateway serves a port at. That address
   changes when the sandbox is made again: use it to configure a service that
   must know its own origin, and never publish it.
+
+### Bring a preview back
+
+A sandbox is removed when its task has been idle for a while, and its
+services go with it. The task's volume stays, and so does the preview link.
+When someone opens the link, the control plane makes the sandbox again from
+the volume and sends it a wake. The harness runs no agent for a wake. It
+calls `preview_wake`, and the plugin starts its services again:
+
+```python
+    @hook("preview_wake")
+    def wake(self, ctx: PluginContext, mode: str, target_service: str | None) -> None:
+        if ctx.preview.config is None:
+            return
+        manifest = ctx.state_dir / "manifest.json"
+        report = f"harness preview-ready --manifest {manifest} --wait --inbox-id {ctx.task.inbox_id}"
+        app = ctx.workspace / "app"
+        if mode == "repair":
+            # The same sandbox, and the server no longer answers: replace it.
+            ctx.spawn(["sh", "-c", f"pkill -f 'npm start'; npm start & {report}"], log="server.log", cwd=app)
+        else:
+            ctx.spawn(["sh", "-c", f"npm start & {report}"], log="server.log", once="server", cwd=app)
+```
+
+- **`mode` is `resume` or `repair`.** A `resume` runs in a sandbox that was
+  just made again: nothing of the plugin's is running, and the volume holds
+  what earlier hooks saved under `ctx.state_dir`. A `repair` runs in the same
+  sandbox as before, when it is alive and a service has stopped answering:
+  stop what is left of the service and start it again.
+- **`target_service`** is the name of the service the link was opened for, or
+  `None` for the task's page. On a `repair` it is the service that does not
+  answer.
+- **Start in the background and report as before.** The hook has 30 seconds.
+  The link's page waits for the ready report, not for the hook, and opens the
+  service when it answers.
+- **The gateway address is new after a `resume`.** `ctx.preview.config`
+  already holds the new sandbox's. A service that was configured with its own
+  origin must be configured again.
+- **A sandbox can also come back without a wake**, when the task gets a
+  message or its pod is replaced. Start the services in `daemon_start` too if
+  the preview should be up then. In `daemon_start` the config can still name
+  the sandbox before this one: the control plane writes the new one before
+  it delivers the first message, which can be after the daemon starts.
+- With no plugin that handles `preview_wake`, the sandbox still comes back,
+  nothing starts, and the link's page reports after 20 minutes that the
+  preview did not come up.
 
 ### Restarts
 

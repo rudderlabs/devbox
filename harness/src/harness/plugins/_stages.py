@@ -211,6 +211,15 @@ class RoundPlugins:
         for plugin in self._handlers("followup_start"):
             self.registry.invoke(plugin, "followup_start", self._context(plugin), kind)
 
+    def preview_wake(self, mode: str, target_service: str | None) -> int:
+        """Run preview_wake. Returns how many plugins handle it."""
+        handlers = self._handlers("preview_wake")
+        for plugin in handlers:
+            self.registry.invoke(
+                plugin, "preview_wake", self._context(plugin), mode, target_service
+            )
+        return len(handlers)
+
     def prompt_fragments(self, stage: str) -> str | None:
         """Run prompt_fragments. Returns the text to add to the system prompt
         of the stage's agents, or None when no plugin has any.

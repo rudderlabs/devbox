@@ -778,4 +778,114 @@ describe("InboxRepository", () => {
       expect(await db.execute(sql`SELECT 1 FROM inbox`)).toHaveLength(0);
     });
   });
+
+  describe("preview wakes", () => {
+    const wake = (taskId: string, mode: "resume" | "repair" = "resume") =>
+      repo.appendPreviewWakeIfAbsent({
+        taskId,
+        externalId: `preview-wake:${taskId}:${crypto.randomUUID()}`,
+        payload: {
+          task_id: taskId,
+          task_key: "T-1",
+          requested_at: "2026-12-09T00:00:00.000Z",
+          mode,
+        },
+      });
+    const setStatus = (id: string, status: string) =>
+      db.execute(sql`UPDATE inbox SET status = ${status} WHERE id = ${id}`);
+
+    it("stores a pending row from the preview source, with no reply targets and no event", async () => {
+      const t = await insertTask();
+      const row = await wake(t.id);
+      if (!row) throw new Error("no row");
+      expect(await repo.getById(row.id)).toMatchObject({
+        task_id: t.id,
+        source: "preview",
+        kind: "preview_wake",
+        status: "pending",
+        reply_targets: [],
+        // An object, not a JSON string inside jsonb.
+        payload: { task_id: t.id, task_key: "T-1", mode: "resume" },
+      });
+      expect(await repo.listPendingByTask(t.id)).toHaveLength(1);
+      expect(await db.execute(sql`SELECT 1 FROM task_events`)).toHaveLength(0);
+    });
+
+    it("one in flight per task: a second is refused while the first is pending or delivered", async () => {
+      const t = await insertTask();
+      const other = await insertTask();
+      const first = await wake(t.id);
+      if (!first) throw new Error("no row");
+      expect(await wake(t.id)).toBeNull();
+      await setStatus(first.id, "delivered");
+      expect(await wake(t.id)).toBeNull();
+      // Another task is not held back.
+      expect(await wake(other.id)).not.toBeNull();
+      // Once the first is done, in either way, the task can be woken again.
+      await setStatus(first.id, "responded");
+      const second = await wake(t.id);
+      if (!second) throw new Error("no second row");
+      await setStatus(second.id, "failed");
+      expect(await wake(t.id)).not.toBeNull();
+    });
+
+    it("of many requests at the same moment, one row is stored", async () => {
+      const t = await insertTask();
+      const results = await Promise.all(Array.from({ length: 8 }, () => wake(t.id)));
+      expect(results.filter(Boolean)).toHaveLength(1);
+      expect(
+        await db.execute(
+          sql`SELECT 1 FROM inbox WHERE task_id = ${t.id} AND kind = 'preview_wake'`,
+        ),
+      ).toHaveLength(1);
+    });
+
+    it("a wake does not stand in the way of a round, nor a round in the way of a wake", async () => {
+      const t = await insertTask();
+      await insertRow(t.id, { source: "github", kind: "comment", status: "pending" });
+      await insertRow(t.id, { source: "github", kind: "comment", status: "pending" });
+      expect(await wake(t.id)).not.toBeNull();
+      await insertRow(t.id, { source: "github", kind: "comment", status: "delivered" });
+    });
+
+    it("hasPendingPreviewWake: only a wake no sandbox has been handed yet", async () => {
+      const t = await insertTask();
+      await insertRow(t.id, { source: "github", kind: "comment", status: "pending" });
+      expect(await repo.hasPendingPreviewWake(t.id)).toBe(false);
+      const row = await wake(t.id);
+      if (!row) throw new Error("no row");
+      expect(await repo.hasPendingPreviewWake(t.id)).toBe(true);
+      expect(await repo.hasPendingPreviewWake((await insertTask()).id)).toBe(false);
+      await setStatus(row.id, "delivered");
+      expect(await repo.hasPendingPreviewWake(t.id)).toBe(false);
+    });
+
+    it("countPendingPreviewResumes: pending resumes over all tasks, not repairs, not delivered", async () => {
+      expect(await repo.countPendingPreviewResumes()).toBe(0);
+      const [a, b, c, d] = await Promise.all([
+        insertTask(),
+        insertTask(),
+        insertTask(),
+        insertTask(),
+      ]);
+      if (!a || !b || !c || !d) throw new Error("no tasks");
+      await wake(a.id);
+      await wake(b.id);
+      await wake(c.id, "repair");
+      const delivered = await wake(d.id);
+      if (!delivered) throw new Error("no row");
+      await setStatus(delivered.id, "delivered");
+      await insertRow(a.id, { source: "github", kind: "comment", status: "pending" });
+      expect(await repo.countPendingPreviewResumes()).toBe(2);
+    });
+
+    it("a task failure dead-letters an open wake like any other row", async () => {
+      const t = await insertTask({ ownerId: "pod-a" });
+      const row = await wake(t.id);
+      const failed = await repo.failTaskInbox({ taskId: t.id, ownerId: "pod-a", reason: "boom" });
+      expect(failed.map((r) => r.id)).toEqual([row?.id ?? ""]);
+      expect(failed[0]?.reply_targets).toEqual([]);
+      expect(await wake(t.id)).not.toBeNull();
+    });
+  });
 });

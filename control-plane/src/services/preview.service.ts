@@ -1,5 +1,6 @@
 import type { Task } from "../db/schema";
 import { logger } from "../logger";
+import type { InboxRepository } from "../repositories/inbox.repository";
 import type { TaskRepository } from "../repositories/task.repository";
 import { type PreviewManifest, parsePreviewManifest } from "../types/preview";
 import type { SandboxManager } from "./sandboxManager.service";
@@ -11,6 +12,7 @@ import type { SandboxManager } from "./sandboxManager.service";
 //   live        — the task has a sandbox and it is running.
 //   checking    — the task names a sandbox, and asking about it failed. It may
 //                 well be running, so nothing is concluded yet.
+//   waking      — a wake is queued and no sandbox has been handed it yet.
 //   stale       — the task names a sandbox that is gone. Its volume remains.
 //   dormant     — the task has no sandbox. Its volume remains.
 //   expired     — the volume is gone: there is nothing to bring back.
@@ -19,9 +21,26 @@ export type PreviewState =
   | { kind: "unavailable"; task: Task }
   | { kind: "live"; task: Task; manifest: PreviewManifest; sandboxId: string }
   | { kind: "checking"; task: Task; manifest: PreviewManifest }
+  | { kind: "waking"; task: Task; manifest: PreviewManifest }
   | { kind: "stale"; task: Task; manifest: PreviewManifest; sandboxId: string }
   | { kind: "dormant"; task: Task; manifest: PreviewManifest }
   | { kind: "expired" };
+
+// What a wake request did:
+//   already_live   — the preview runs; nothing was queued.
+//   woken          — a wake was queued.
+//   already_waking — one was in flight already, or the sandbox could not be
+//                    asked about; nothing was queued.
+//   capacity       — too many previews wait for a sandbox; nothing was queued.
+//   unknown, unavailable, expired — the state says no preview can come back.
+export type WakeResult =
+  | "already_live"
+  | "woken"
+  | "already_waking"
+  | "capacity"
+  | "unknown"
+  | "unavailable"
+  | "expired";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // How long a "this port is serving" answer is reused.
@@ -31,6 +50,8 @@ const READY_CACHE_MAX = 256;
 export type PreviewServiceOptions = {
   // config.preview.gatewayDomain.
   gatewayDomain: string;
+  // config.preview.maxConcurrentResumes.
+  maxConcurrentResumes: number;
   now?: () => number;
 };
 
@@ -45,7 +66,11 @@ export class PreviewService {
   private readonly now: () => number;
 
   constructor(
-    private taskRepo: Pick<TaskRepository, "getById">,
+    private taskRepo: Pick<TaskRepository, "getById" | "clearStaleSandboxForPreviewWake">,
+    private inboxRepo: Pick<
+      InboxRepository,
+      "hasPendingPreviewWake" | "appendPreviewWakeIfAbsent" | "countPendingPreviewResumes"
+    >,
     private sandboxManager: Pick<SandboxManager, "isSandboxAlive" | "isPortServing">,
     private opts: PreviewServiceOptions,
   ) {
@@ -122,11 +147,14 @@ export class PreviewService {
     const manifest = parsePreviewManifest(task.previewManifest);
     if (!manifest) return { kind: "unavailable", task };
 
+    let staleSandboxId: string | null = null;
+    let unsure = false;
     if (task.sandboxId) {
       try {
         if (await this.sandboxManager.isSandboxAlive(task.sandboxId)) {
           return { kind: "live", task, manifest, sandboxId: task.sandboxId };
         }
+        staleSandboxId = task.sandboxId;
       } catch (err) {
         // The answer is not "gone". Acting on a failed question could start a
         // second sandbox for a task whose first is still running.
@@ -136,12 +164,114 @@ export class PreviewService {
           sandboxId: task.sandboxId,
           message: err instanceof Error ? err.message : String(err),
         });
-        return { kind: "checking", task, manifest };
+        unsure = true;
       }
-      if (task.pvcName) return { kind: "stale", task, manifest, sandboxId: task.sandboxId };
-      return { kind: "expired" };
     }
-    if (task.pvcName) return { kind: "dormant", task, manifest };
-    return { kind: "expired" };
+    // A wake that waits for its sandbox. A delivered one has a sandbox, and
+    // was answered above as live.
+    if (await this.inboxRepo.hasPendingPreviewWake(taskId)) {
+      return { kind: "waking", task, manifest };
+    }
+    if (unsure) return { kind: "checking", task, manifest };
+    if (!task.pvcName) return { kind: "expired" };
+    if (staleSandboxId) return { kind: "stale", task, manifest, sandboxId: staleSandboxId };
+    return { kind: "dormant", task, manifest };
+  }
+
+  // Asks for the task's preview to be brought back. The only thing here that
+  // changes anything, and only POST /wake calls it.
+  //
+  // A stopped preview (dormant or stale) gets a wake in resume mode. The
+  // queued row is all it takes: a task with a pending row and no sandbox is
+  // claimed, and its sandbox made again from the volume, like a task that got
+  // a comment. Each such wake starts a sandbox, so they are capped over all
+  // tasks. The count and the insert are two statements, so requests at the
+  // same moment can pass the cap by a few, as the sandbox cap itself can.
+  //
+  // A running preview needs nothing, unless `targetService` names a service
+  // of the manifest whose port does not answer: that gets a wake in repair
+  // mode, delivered to the same sandbox. It starts no sandbox and is not
+  // capped.
+  async wake(taskId: string, targetService?: string): Promise<WakeResult> {
+    const state = await this.getState(taskId);
+    let mode: "resume" | "repair" = "resume";
+    let target: string | undefined;
+    switch (state.kind) {
+      case "unknown":
+      case "unavailable":
+      case "expired":
+        return this.wakeResult(taskId, state.kind, state.kind);
+      case "waking":
+      case "checking":
+        return this.wakeResult(taskId, "already_waking", state.kind);
+      case "live": {
+        const port = targetService ? this.resolveService(state.manifest, targetService) : null;
+        if (port === null || (await this.isServiceReady(state.sandboxId, port))) {
+          return this.wakeResult(taskId, "already_live", state.kind);
+        }
+        mode = "repair";
+        target = targetService;
+        break;
+      }
+      case "stale":
+      case "dormant":
+        // Only a name the manifest has is passed on to the sandbox.
+        if (targetService && this.resolveService(state.manifest, targetService) !== null) {
+          target = targetService;
+        }
+        break;
+    }
+
+    if (mode === "resume") {
+      const waiting = await this.inboxRepo.countPendingPreviewResumes();
+      if (waiting >= this.opts.maxConcurrentResumes) {
+        return this.wakeResult(taskId, "capacity", state.kind, { waiting });
+      }
+    }
+
+    if (state.kind === "stale") {
+      const cleared = await this.taskRepo.clearStaleSandboxForPreviewWake({
+        taskId,
+        sandboxId: state.sandboxId,
+      });
+      // The task loop or another wake got there first. Nothing is queued
+      // against a task that may have a sandbox again; the page asks again.
+      if (cleared.length === 0) {
+        return this.wakeResult(taskId, "already_waking", state.kind, { lostRace: true });
+      }
+    }
+
+    const at = this.now();
+    const inserted = await this.inboxRepo.appendPreviewWakeIfAbsent({
+      taskId,
+      externalId: `preview-wake:${taskId}:${at}`,
+      payload: {
+        task_id: state.task.id,
+        task_key: state.task.key,
+        requested_at: new Date(at).toISOString(),
+        mode,
+        ...(target ? { target_service: target } : {}),
+      },
+    });
+    return this.wakeResult(taskId, inserted ? "woken" : "already_waking", state.kind, {
+      mode,
+      ...(target ? { targetService: target } : {}),
+    });
+  }
+
+  private wakeResult(
+    taskId: string,
+    result: WakeResult,
+    state: PreviewState["kind"],
+    fields: Record<string, unknown> = {},
+  ): WakeResult {
+    logger.info("preview wake requested", {
+      event: "preview.wake_requested",
+      taskId,
+      state,
+      result,
+      ...fields,
+    });
+    return result;
   }
 }

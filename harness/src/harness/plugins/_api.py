@@ -113,6 +113,17 @@ HOOKS: dict[str, HookSpec] = {
             "ci_result."
         ),
     ),
+    "preview_wake": HookSpec(
+        params=("ctx", "mode", "target_service"),
+        budget_seconds=30.0,
+        summary=(
+            "Each time the control plane asks for the task's preview to be "
+            "brought back. mode is resume, in a sandbox just made again from "
+            "the volume, or repair, in the same sandbox when a service has "
+            "stopped answering. target_service is the service the link was "
+            "opened for, or None. No agent runs."
+        ),
+    ),
 }
 
 

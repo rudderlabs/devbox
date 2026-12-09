@@ -1063,6 +1063,55 @@ describe("TaskRepository", () => {
     });
   });
 
+  describe("clearStaleSandboxForPreviewWake", () => {
+    const read = async (id: string) => {
+      const [row] = await db.execute(
+        sql`SELECT sandbox_id, owner_id, heartbeat_at FROM tasks WHERE id = ${id}`,
+      );
+      return row;
+    };
+    const held = {
+      ownerId: "pod-a",
+      heartbeatAt: new Date(),
+      sandboxId: "sbx-old",
+      pvcName: "vol-1",
+    };
+
+    it("drops the sandbox and the lease, so a pending wake makes the task claimable", async () => {
+      const t = await insertTask(held);
+      await insertInboxRow(t.id);
+      const claim = () =>
+        repo.claimNext({
+          ownerId: "pod-b",
+          leaseTimeoutMs: 60_000,
+          maxConcurrentSandboxes: 100,
+          sources: ALL_SOURCES,
+        });
+      // Held by a live lease: not claimable.
+      expect(await claim()).toBeNull();
+      expect(
+        await repo.clearStaleSandboxForPreviewWake({ taskId: t.id, sandboxId: "sbx-old" }),
+      ).toEqual([{ id: t.id }]);
+      expect(await read(t.id)).toEqual({ sandbox_id: null, owner_id: null, heartbeat_at: null });
+      const claimed = await claim();
+      expect(claimed).toMatchObject({ id: t.id, sandboxId: null, pvcName: "vol-1" });
+    });
+
+    it("changes nothing when the task has another sandbox by now, or no volume", async () => {
+      const moved = await insertTask({ ...held, sandboxId: "sbx-new" });
+      expect(
+        await repo.clearStaleSandboxForPreviewWake({ taskId: moved.id, sandboxId: "sbx-old" }),
+      ).toEqual([]);
+      expect(await read(moved.id)).toMatchObject({ sandbox_id: "sbx-new", owner_id: "pod-a" });
+
+      const noVolume = await insertTask({ ...held, pvcName: null });
+      expect(
+        await repo.clearStaleSandboxForPreviewWake({ taskId: noVolume.id, sandboxId: "sbx-old" }),
+      ).toEqual([]);
+      expect(await read(noVolume.id)).toMatchObject({ sandbox_id: "sbx-old", owner_id: "pod-a" });
+    });
+  });
+
   describe("appendPrUrl", () => {
     it("appends to pr_urls, dedupes on url, returns the row id", async () => {
       const t = await insertTask({ ownerId: "pod-a" });

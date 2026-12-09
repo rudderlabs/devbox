@@ -605,6 +605,30 @@ export class TaskRepository {
       });
   }
 
+  // Before a preview wake is queued for a task that still names a sandbox
+  // that is gone: drops that sandbox and the lease, so the task is claimed
+  // and its sandbox made again from the volume, like any task with a pending
+  // row and no sandbox. Without this the wake would wait for the task loop to
+  // notice the dead sandbox by itself. Guarded by the exact sandbox id: 0
+  // rows means the task already has another sandbox, or none, or no volume,
+  // and the caller queues nothing.
+  async clearStaleSandboxForPreviewWake(params: {
+    taskId: string;
+    sandboxId: string;
+  }): Promise<{ id: string }[]> {
+    return db
+      .update(schema.tasks)
+      .set({ sandboxId: null, ownerId: null, heartbeatAt: null, updatedAt: new Date() })
+      .where(
+        and(
+          eq(schema.tasks.id, params.taskId),
+          eq(schema.tasks.sandboxId, params.sandboxId),
+          sql`${schema.tasks.pvcName} IS NOT NULL`,
+        ),
+      )
+      .returning({ id: schema.tasks.id });
+  }
+
   // Stores what the task's sandbox serves, from a `preview_ready` event. The
   // manifest is always replaced: the sandbox reports again each time its
   // services come up, and the last report is what is running. The ready time

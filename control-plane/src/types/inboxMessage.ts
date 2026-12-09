@@ -6,8 +6,13 @@
 // receives. CP-internal persistence concerns live in InboxRow (the repository
 // layer), which extends InboxMessage with status/lease/timestamps.
 
-// The daemon exits on any other kind.
-export type InboxKind = "assignment" | "comment" | "review" | "ci_result";
+// The daemon exits on any other kind. preview_wake is not a round of work:
+// no integration creates it and no agent runs for it (see PreviewWakePayload).
+export type InboxKind = "assignment" | "comment" | "review" | "ci_result" | "preview_wake";
+
+// The source of every preview_wake row. No integration has this name, so the
+// registry skips every hook and send for such a row.
+export const PREVIEW_SOURCE = "preview";
 
 // Identity CP stamps on every work payload. Both values are tasks columns
 // (tasks.id, tasks.key); nothing is parsed from URLs.
@@ -91,6 +96,19 @@ export type CiResultPayload = TaskIdentity & {
   head_sha: string;
   head_branch: string;
   pr: PrScope;
+};
+
+// Asks the sandbox to bring the task's preview back. Queued by the preview
+// link (PreviewService.wake), never by an integration, and it has no reply
+// targets. The harness hands it to its plugins and marks it complete; the
+// preview_ready event that follows is what the link waits for.
+export type PreviewWakePayload = TaskIdentity & {
+  requested_at: string;
+  // resume: the sandbox was made again from the task's volume. repair: the
+  // sandbox is the same one and a service in it has stopped answering.
+  mode: "resume" | "repair";
+  // The service the link was opened for; one the manifest names.
+  target_service?: string;
 };
 
 // The wire contract. The payload is one of the per-kind types above; its

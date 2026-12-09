@@ -106,7 +106,7 @@ export const inbox = pgTable(
     externalId: text("external_id").notNull(),
     // The name of the integration that created the round.
     source: text("source").notNull(),
-    // 'assignment' | 'comment' | 'review' | 'ci_result'.
+    // 'assignment' | 'comment' | 'review' | 'ci_result' | 'preview_wake'.
     kind: text("kind").notNull(),
     // kind-discriminated work content (prompt body, titles, etc).
     payload: jsonb("payload").notNull(),
@@ -140,6 +140,12 @@ export const inbox = pgTable(
     // Pending = not yet delivered or dead-lettered. Sweep + claimNext filter on this.
     index("inbox_pending_idx").on(t.taskId).where(sql`${t.status} = 'pending'`),
     index("inbox_task_created_idx").on(t.taskId, t.createdAt),
+    // At most one preview wake in flight per task. Many pages can ask for the
+    // same wake at once; appendPreviewWakeIfAbsent's ON CONFLICT DO NOTHING
+    // lets this index pick the one that is stored.
+    uniqueIndex("inbox_one_inflight_preview_wake")
+      .on(t.taskId)
+      .where(sql`${t.kind} = 'preview_wake' AND ${t.status} IN ('pending', 'delivered')`),
   ],
 );
 

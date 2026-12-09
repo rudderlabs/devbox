@@ -1,25 +1,32 @@
 import type { Context } from "hono";
 import type { PreviewService, PreviewState } from "../services/preview.service";
 import {
-  dormantPage,
   expiredPage,
   notFoundPage,
   servicesPage,
   startingPage,
   unavailablePage,
+  WAKE_HEADER,
+  wakePath,
 } from "../services/previewPages";
 
+// How long the page of a running sandbox waits before it asks for a repair.
+// A service that does not answer is most often still starting.
+const REPAIR_AFTER_MS = 30_000;
+
 // The preview routes:
-//   GET /preview/:taskId               — the task's page
-//   GET /preview/:taskId/svc/:name[/…] — 302 to the service at the gateway
-//   GET /preview/:taskId/status        — JSON, asked by the starting page
+//   GET  /preview/:taskId               — the task's page
+//   GET  /preview/:taskId/svc/:name[/…] — 302 to the service at the gateway
+//   GET  /preview/:taskId/status        — JSON, asked by the starting page
+//   POST /preview/:taskId/wake          — bring a stopped preview back
 //
 // The control plane never carries a preview's traffic. It answers with a
 // redirect to the gateway the deployer runs in front of the sandboxes, so
 // websockets and large responses do not pass through it.
 //
-// Every route only reads. A link that a chat client unfurls or a crawler
-// follows must not start a sandbox. No route asks for a login: who may reach
+// Every GET only reads. A link that a chat client unfurls or a crawler
+// follows must not start a sandbox: only the POST does, and the starting
+// page's script is what sends it. No route asks for a login: who may reach
 // these routes and the gateway is the deployer's network to decide.
 export class PreviewController {
   constructor(private previewService: PreviewService) {}
@@ -39,7 +46,8 @@ export class PreviewController {
       case "checking":
       case "stale":
       case "dormant":
-        return c.html(dormantPage(), 200);
+      case "waking":
+        return c.html(startingPage(taskId, null), 200);
     }
   }
 
@@ -69,21 +77,54 @@ export class PreviewController {
             302,
           );
         }
-        if (html) return c.html(startingPage(taskId, `${name}${suffix}`), 200);
+        const target = `${name}${suffix}`;
+        if (html) return c.html(startingPage(taskId, target, REPAIR_AFTER_MS), 200);
         c.header("Retry-After", "10");
-        return c.json({ status: "starting" }, 503);
+        return c.json({ status: "starting", wake: wakePath(taskId, target) }, 503);
       }
       case "checking":
       case "stale":
-      case "dormant": {
-        // The name is checked while the sandbox is down too.
+      case "dormant":
+      case "waking": {
+        // The name is checked while the sandbox is down too, so a wrong one
+        // is refused now and not after a sandbox was started for it.
         if (this.previewService.resolveService(state.manifest, name) === null) {
           return c.json({ status: "unknown_service" }, 404);
         }
-        if (html) return c.html(dormantPage(), 200);
+        const target = `${name}${serviceSuffix(c)}`;
+        if (html) return c.html(startingPage(taskId, target), 200);
         c.header("Retry-After", "60");
-        return c.json({ status: state.kind }, 503);
+        return c.json({ status: state.kind, wake: wakePath(taskId, target) }, 503);
       }
+    }
+  }
+
+  // The only route that changes anything. `?target=<name>[/path]` is the
+  // service the page was opened for; only its name is used.
+  //   200 live — the preview runs, nothing to do.
+  //   202 waking — a wake is in flight; ask /status.
+  //   503 capacity, with Retry-After — too many previews are starting.
+  //   403 — the request lacks the header the starting page sends.
+  //   404 unknown, 409 unavailable (it never reported a preview), 410 expired.
+  async wake(c: Context): Promise<Response> {
+    if (!c.req.header(WAKE_HEADER)) return c.json({ status: "forbidden" }, 403);
+    const taskId = c.req.param("taskId") ?? "";
+    const target = /^[^/?#]+/.exec(c.req.query("target") ?? "")?.[0];
+    switch (await this.previewService.wake(taskId, target)) {
+      case "already_live":
+        return c.json({ status: "live" }, 200);
+      case "woken":
+      case "already_waking":
+        return c.json({ status: "waking" }, 202);
+      case "capacity":
+        c.header("Retry-After", "120");
+        return c.json({ status: "capacity" }, 503);
+      case "unknown":
+        return c.json({ status: "unknown" }, 404);
+      case "unavailable":
+        return c.json({ status: "unavailable" }, 409);
+      case "expired":
+        return c.json({ status: "expired" }, 410);
     }
   }
 

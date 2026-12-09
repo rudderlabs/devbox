@@ -6,8 +6,10 @@ import type {
   AssignmentPayload,
   InboxKind,
   InboxMessage,
+  PreviewWakePayload,
   TaskIdentity,
 } from "../types/inboxMessage";
+import { PREVIEW_SOURCE } from "../types/inboxMessage";
 import { insertCpEvent, type Tx } from "./taskEvent.repository";
 
 // Re-export contract types so existing repo-import sites stay valid without
@@ -217,6 +219,53 @@ export class InboxRepository {
       });
       return { roundId: row.id };
     });
+  }
+
+  // Queues a preview wake unless the task already has one in flight. Returns
+  // the new row's id, or null when there was one. The partial unique index
+  // inbox_one_inflight_preview_wake decides, so two requests at the same
+  // moment store one row. No message_queued event: a wake is not a round.
+  //
+  // The external id must be new for each wake. A fixed one would be taken for
+  // good by the first wake, whose row stays after it is done.
+  async appendPreviewWakeIfAbsent(params: {
+    taskId: string;
+    externalId: string;
+    payload: PreviewWakePayload;
+  }): Promise<{ id: string } | null> {
+    const payloadJson = JSON.stringify(params.payload);
+    const result = await db.execute<{ id: string }>(sql`
+      INSERT INTO inbox (task_id, source, kind, external_id, payload, reply_targets)
+           VALUES (${params.taskId}, ${PREVIEW_SOURCE}, 'preview_wake', ${params.externalId},
+                   ${payloadJson}::text::jsonb, '[]'::jsonb)
+      ON CONFLICT DO NOTHING
+      RETURNING id;
+    `);
+    return asRows<{ id: string }>(result)[0] ?? null;
+  }
+
+  // Whether the task has a preview wake that no sandbox has been handed yet.
+  async hasPendingPreviewWake(taskId: string): Promise<boolean> {
+    const result = await db.execute<{ present: boolean }>(sql`
+      SELECT EXISTS (
+        SELECT 1 FROM inbox
+         WHERE task_id = ${taskId} AND kind = 'preview_wake' AND status = 'pending'
+      ) AS present;
+    `);
+    return asRows<{ present: boolean }>(result)[0]?.present ?? false;
+  }
+
+  // How many wakes, over all tasks, still wait for a sandbox to be made. A
+  // repair runs in a sandbox that exists, so it is not counted. A delivered
+  // wake is not either: its sandbox is counted by the claim, like any other.
+  async countPendingPreviewResumes(): Promise<number> {
+    const result = await db.execute<{ n: number }>(sql`
+      SELECT COUNT(*)::int AS n FROM inbox
+       WHERE kind = 'preview_wake'
+         AND status = 'pending'
+         AND (payload->>'mode') IS DISTINCT FROM 'repair';
+    `);
+    return asRows<{ n: number }>(result)[0]?.n ?? 0;
   }
 
   // Rows still awaiting delivery to the sandbox (status = 'pending').

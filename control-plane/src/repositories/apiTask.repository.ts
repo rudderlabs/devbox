@@ -36,16 +36,18 @@ export type ApiTaskListFilter = {
 // One task-state expression is shared by the `state` field and the ?state=
 // filter. The latest round is the greatest updated_at: markResponded and
 // failTaskInbox bump it on the terminal transition, while a restart keeps the
-// assignment row's original created_at.
+// assignment row's original created_at. A preview_wake row is not a round: it
+// changes neither the state nor the rounds list.
 const STATE_JOINS = sql`
   LEFT JOIN LATERAL (
     SELECT true AS present FROM inbox i
-     WHERE i.task_id = t.id AND i.status IN ('pending', 'delivered')
+     WHERE i.task_id = t.id AND i.kind <> 'preview_wake'
+       AND i.status IN ('pending', 'delivered')
      LIMIT 1
   ) open_round ON true
   LEFT JOIN LATERAL (
     SELECT i.status, i.outcome FROM inbox i
-     WHERE i.task_id = t.id
+     WHERE i.task_id = t.id AND i.kind <> 'preview_wake'
      ORDER BY i.updated_at DESC, i.id DESC
      LIMIT 1
   ) latest ON true`;
@@ -82,7 +84,7 @@ const RESOURCE_SELECT = sql`
                'created_at', ${isoUtc(sql`r.created_at`)})
              ORDER BY r.created_at DESC, r.id DESC) AS items
         FROM (SELECT * FROM inbox
-               WHERE task_id = t.id
+               WHERE task_id = t.id AND kind <> 'preview_wake'
                ORDER BY created_at DESC, id DESC
                LIMIT 20) r
     ) rounds ON true`;

@@ -74,21 +74,45 @@ ${notes}
   );
 }
 
-// Shown while the sandbox runs and the service asked for does not answer yet.
-// The script asks /status every 3 seconds and goes to the service when it is
-// live. After 5 minutes it says so and keeps asking. After 20 it stops: each
-// ask renews the sandbox, and a forgotten tab must not keep one alive.
-export function startingPage(taskId: string, target: string | null): string {
+export function wakePath(taskId: string, target: string | null): string {
+  const base = `/preview/${encodeURIComponent(taskId)}/wake`;
+  return target ? `${base}?target=${encodeURIComponent(target)}` : base;
+}
+
+// A wake must carry this header. A page on another site cannot add a header
+// to a request it sends here, so it cannot start sandboxes through the
+// browser of someone who can reach this host.
+export const WAKE_HEADER = "x-devbox-preview";
+
+// Shown whenever the preview is not there to open yet: the sandbox is
+// stopped, is being made again, or runs while the service does not answer.
+//
+// The script asks for a wake, then asks /status every 3 seconds and goes to
+// the service when it is live. `wakeAfterMs` is how long it waits before the
+// wake: 0 for a stopped sandbox, longer for a running one, whose service is
+// most often still starting and needs no repair. Told that too many previews
+// are starting, it asks again every 30 seconds. After 5 minutes it says so
+// and keeps asking. After 20 it stops: each ask renews the sandbox, and a
+// forgotten tab must not keep one alive.
+//
+// Only the script wakes. Fetching the page does not, so a link that a chat
+// client unfurls or a crawler follows starts nothing.
+export function startingPage(taskId: string, target: string | null, wakeAfterMs = 0): string {
   return page(
     "Starting preview…",
     `<h1><span class="spinner" id="spin"></span>Starting preview…</h1>
-<p id="lede">The service is starting. This page opens it when it answers.</p>
+<p id="lede">The preview is starting. This can take a few minutes. This page
+opens it when it answers.</p>
 <p id="notice" class="muted" style="display:none"></p>
+<noscript><p>This page needs JavaScript to start the preview.</p></noscript>
 <script>
 (function () {
   var status = ${JSON.stringify(statusPath(taskId, target))};
+  var wake = ${JSON.stringify(wakePath(taskId, target))};
+  var wakeAfter = ${Math.max(0, Math.floor(wakeAfterMs))};
   var SOFT_MS = 5 * 60 * 1000, HARD_MS = 20 * 60 * 1000;
   var start = Date.now();
+  var stopped = false;
   var notice = document.getElementById("notice");
   function say(text) {
     if (!notice) return;
@@ -99,9 +123,22 @@ export function startingPage(taskId: string, target: string | null): string {
     notice.appendChild(a);
     notice.style.display = "";
   }
+  function requestWake() {
+    if (stopped) return;
+    fetch(wake, { method: "POST", headers: { ${JSON.stringify(WAKE_HEADER)}: "wake" } })
+      .then(function (r) {
+        if (r.status === 503) {
+          say("Many previews are starting. This one is waiting for its turn.");
+          setTimeout(requestWake, 30000);
+        }
+      })
+      .catch(function () {});
+  }
+  setTimeout(requestWake, wakeAfter);
   function poll() {
     var elapsed = Date.now() - start;
     if (elapsed > HARD_MS) {
+      stopped = true;
       var spin = document.getElementById("spin"); if (spin) spin.style.display = "none";
       var lede = document.getElementById("lede"); if (lede) lede.style.display = "none";
       say("The preview did not come up in time.");
@@ -111,8 +148,14 @@ export function startingPage(taskId: string, target: string | null): string {
     fetch(status)
       .then(function (r) { return r.json(); })
       .then(function (d) {
-        if (d.status === "live" && d.url) { window.location.href = d.url; return; }
-        if (d.status !== "starting") { window.location.reload(); return; }
+        if (d.status === "live") {
+          if (d.url) window.location.href = d.url; else window.location.reload();
+          return;
+        }
+        if (d.status === "expired" || d.status === "unknown" || d.status === "unavailable") {
+          window.location.reload();
+          return;
+        }
         setTimeout(poll, 3000);
       })
       .catch(function () { setTimeout(poll, 5000); });
@@ -120,16 +163,6 @@ export function startingPage(taskId: string, target: string | null): string {
   setTimeout(poll, 3000);
 })();
 </script>`,
-  );
-}
-
-// The task's sandbox is not running. Its volume is still there.
-export function dormantPage(): string {
-  return page(
-    "Preview is not running",
-    `<h1>Preview is not running</h1>
-<p>This task's sandbox has been stopped. Its workspace is kept.</p>
-<p class="muted">Send the task a message to start its sandbox again.</p>`,
   );
 }
 

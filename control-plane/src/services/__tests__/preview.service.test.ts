@@ -25,6 +25,10 @@ describe("PreviewService", () => {
   let getById: ReturnType<typeof mock>;
   let isSandboxAlive: ReturnType<typeof mock>;
   let isPortServing: ReturnType<typeof mock>;
+  let hasPendingPreviewWake: ReturnType<typeof mock>;
+  let appendPreviewWakeIfAbsent: ReturnType<typeof mock>;
+  let countPendingPreviewResumes: ReturnType<typeof mock>;
+  let clearStaleSandboxForPreviewWake: ReturnType<typeof mock>;
   let now: number;
   let service: PreviewService;
 
@@ -33,10 +37,16 @@ describe("PreviewService", () => {
     isSandboxAlive = mock(() => Promise.resolve(true));
     isPortServing = mock(() => Promise.resolve(true));
     now = 1_000_000;
-    service = new PreviewService({ getById } as never, { isSandboxAlive, isPortServing } as never, {
-      gatewayDomain: "preview.example.com",
-      now: () => now,
-    });
+    hasPendingPreviewWake = mock(() => Promise.resolve(false));
+    appendPreviewWakeIfAbsent = mock(() => Promise.resolve({ id: "wake-1" }));
+    countPendingPreviewResumes = mock(() => Promise.resolve(0));
+    clearStaleSandboxForPreviewWake = mock(() => Promise.resolve([{ id: ID }]));
+    service = new PreviewService(
+      { getById, clearStaleSandboxForPreviewWake } as never,
+      { hasPendingPreviewWake, appendPreviewWakeIfAbsent, countPendingPreviewResumes } as never,
+      { isSandboxAlive, isPortServing } as never,
+      { gatewayDomain: "preview.example.com", maxConcurrentResumes: 2, now: () => now },
+    );
   });
 
   describe("getState", () => {
@@ -79,12 +89,145 @@ describe("PreviewService", () => {
       expect(isSandboxAlive).not.toHaveBeenCalled();
     });
 
+    it("waking: a wake waits for its sandbox, whatever else the task row says", async () => {
+      hasPendingPreviewWake.mockResolvedValue(true);
+      getById.mockResolvedValue(task({ sandboxId: null }));
+      expect((await service.getState(ID)).kind).toBe("waking");
+      // A sandbox that is gone, or that could not be asked about.
+      getById.mockResolvedValue(task());
+      isSandboxAlive.mockResolvedValue(false);
+      expect((await service.getState(ID)).kind).toBe("waking");
+      isSandboxAlive.mockRejectedValue(new Error("server down"));
+      expect((await service.getState(ID)).kind).toBe("waking");
+    });
+
+    it("live wins over a wake that is still pending: the sandbox is there", async () => {
+      hasPendingPreviewWake.mockResolvedValue(true);
+      expect((await service.getState(ID)).kind).toBe("live");
+      expect(hasPendingPreviewWake).not.toHaveBeenCalled();
+    });
+
     it("expired: the volume is gone, with or without a sandbox that is gone", async () => {
       getById.mockResolvedValue(task({ sandboxId: null, pvcName: null }));
       expect((await service.getState(ID)).kind).toBe("expired");
       isSandboxAlive.mockResolvedValue(false);
       getById.mockResolvedValue(task({ pvcName: null }));
       expect((await service.getState(ID)).kind).toBe("expired");
+    });
+  });
+
+  describe("wake", () => {
+    const dormant = () => getById.mockResolvedValue(task({ sandboxId: null, key: "ABC-1" }));
+    const queued = () => appendPreviewWakeIfAbsent.mock.calls[0]?.[0];
+
+    it("queues a resume for a stopped preview, with the task's identity", async () => {
+      dormant();
+      expect(await service.wake(ID, "api")).toBe("woken");
+      expect(queued()).toEqual({
+        taskId: ID,
+        externalId: `preview-wake:${ID}:${now}`,
+        payload: {
+          task_id: ID,
+          task_key: "ABC-1",
+          requested_at: new Date(now).toISOString(),
+          mode: "resume",
+          target_service: "api",
+        },
+      });
+      expect(clearStaleSandboxForPreviewWake).not.toHaveBeenCalled();
+    });
+
+    it("passes on only a service the manifest names", async () => {
+      dormant();
+      await service.wake(ID, "db; rm -rf /");
+      expect(queued().payload).not.toHaveProperty("target_service");
+    });
+
+    it("each wake has its own external id, so a task can be woken again later", async () => {
+      dormant();
+      await service.wake(ID);
+      now += 60_000;
+      await service.wake(ID);
+      const ids = appendPreviewWakeIfAbsent.mock.calls.map((c) => c[0].externalId);
+      expect(new Set(ids).size).toBe(2);
+    });
+
+    it("already_waking when one is in flight: by the state, or by the insert", async () => {
+      dormant();
+      hasPendingPreviewWake.mockResolvedValue(true);
+      expect(await service.wake(ID)).toBe("already_waking");
+      expect(appendPreviewWakeIfAbsent).not.toHaveBeenCalled();
+      // Two requests passed the state check together; the index kept one row.
+      hasPendingPreviewWake.mockResolvedValue(false);
+      appendPreviewWakeIfAbsent.mockResolvedValue(null);
+      expect(await service.wake(ID)).toBe("already_waking");
+    });
+
+    it("queues nothing while the sandbox could not be asked about", async () => {
+      isSandboxAlive.mockRejectedValue(new Error("server down"));
+      expect(await service.wake(ID)).toBe("already_waking");
+      expect(appendPreviewWakeIfAbsent).not.toHaveBeenCalled();
+      expect(clearStaleSandboxForPreviewWake).not.toHaveBeenCalled();
+    });
+
+    it("capacity: no resume is queued once enough wait for a sandbox", async () => {
+      dormant();
+      countPendingPreviewResumes.mockResolvedValue(2);
+      expect(await service.wake(ID)).toBe("capacity");
+      expect(appendPreviewWakeIfAbsent).not.toHaveBeenCalled();
+      countPendingPreviewResumes.mockResolvedValue(1);
+      expect(await service.wake(ID)).toBe("woken");
+    });
+
+    it("a stale sandbox is dropped from the task first, then the resume is queued", async () => {
+      isSandboxAlive.mockResolvedValue(false);
+      expect(await service.wake(ID)).toBe("woken");
+      expect(clearStaleSandboxForPreviewWake).toHaveBeenCalledWith({
+        taskId: ID,
+        sandboxId: "sbx-1",
+      });
+      expect(queued().payload.mode).toBe("resume");
+    });
+
+    it("a stale sandbox someone else already dealt with queues nothing", async () => {
+      isSandboxAlive.mockResolvedValue(false);
+      clearStaleSandboxForPreviewWake.mockResolvedValue([]);
+      expect(await service.wake(ID)).toBe("already_waking");
+      expect(appendPreviewWakeIfAbsent).not.toHaveBeenCalled();
+    });
+
+    it("a stale sandbox is left alone when the wake is refused for capacity", async () => {
+      isSandboxAlive.mockResolvedValue(false);
+      countPendingPreviewResumes.mockResolvedValue(2);
+      expect(await service.wake(ID)).toBe("capacity");
+      expect(clearStaleSandboxForPreviewWake).not.toHaveBeenCalled();
+    });
+
+    it("a running preview needs nothing: no service named, an unknown one, or one that answers", async () => {
+      expect(await service.wake(ID)).toBe("already_live");
+      expect(await service.wake(ID, "db")).toBe("already_live");
+      expect(await service.wake(ID, "web")).toBe("already_live");
+      expect(appendPreviewWakeIfAbsent).not.toHaveBeenCalled();
+    });
+
+    it("repair: a running sandbox whose named service does not answer, capacity or not", async () => {
+      isPortServing.mockResolvedValue(false);
+      countPendingPreviewResumes.mockResolvedValue(99);
+      expect(await service.wake(ID, "web")).toBe("woken");
+      expect(queued().payload).toMatchObject({ mode: "repair", target_service: "web" });
+      expect(countPendingPreviewResumes).not.toHaveBeenCalled();
+      expect(clearStaleSandboxForPreviewWake).not.toHaveBeenCalled();
+    });
+
+    it("nothing can come back for no task, no preview or no volume", async () => {
+      getById.mockResolvedValue(null);
+      expect(await service.wake(ID)).toBe("unknown");
+      expect(await service.wake("not-a-task")).toBe("unknown");
+      getById.mockResolvedValue(task({ previewManifest: null }));
+      expect(await service.wake(ID)).toBe("unavailable");
+      getById.mockResolvedValue(task({ sandboxId: null, pvcName: null }));
+      expect(await service.wake(ID)).toBe("expired");
+      expect(appendPreviewWakeIfAbsent).not.toHaveBeenCalled();
     });
   });
 
