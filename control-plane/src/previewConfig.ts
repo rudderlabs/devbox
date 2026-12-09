@@ -43,6 +43,11 @@ export function parsePreviewConfig(env: Record<string, string | undefined>): Pre
     if (url.search || url.hash) {
       throw new Error("PREVIEW_PUBLIC_BASE_URL must not have a query or a fragment");
     }
+    // The preview pages link to each other by absolute path, so they have to
+    // be served at the root of this address.
+    if (url.pathname !== "/") {
+      throw new Error("PREVIEW_PUBLIC_BASE_URL must not have a path");
+    }
   }
   return { enabled, gatewayDomain, publicBaseUrl };
 }

@@ -1142,9 +1142,13 @@ export function validateHarnessEvent(
       // inbox_id is optional: a sandbox may report outside any round. When it
       // is there it must be a usable id, since the dispatcher resolves it.
       if (parsed.inbox_id !== undefined && !isNonEmptyString(parsed.inbox_id)) return null;
-      // Strings inside the manifest are made storable too: it goes into jsonb.
-      const manifest = parsePreviewManifest(storableDeep(parsed.manifest));
-      if (!manifest) return null;
+      // Checked first: the check reads only the fields it knows, at a fixed
+      // depth, so what it returns is safe to walk. A manifest nested
+      // thousands of levels deep would overflow the stack in storableDeep.
+      // Then its strings are made storable: it goes into jsonb.
+      const checked = parsePreviewManifest(parsed.manifest);
+      if (!checked) return null;
+      const manifest = storableDeep(checked) as typeof checked;
       return {
         seq: parsed.seq,
         ts,
