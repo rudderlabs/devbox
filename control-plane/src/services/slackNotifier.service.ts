@@ -1,7 +1,10 @@
 import { lookupSlackUserIdByEmail, postSlackMessage } from "../clients/slack";
 import type { Task } from "../db/schema";
+import type { PreviewRef } from "../integrations/types";
 import type { TaskRepository } from "../repositories/task.repository";
+import { parsePreviewManifest } from "../types/preview";
 import type { WrappedIntegration } from "./integrationRegistry";
+import { previewRef } from "./previewLinks";
 
 // Terminal-state granularity. `completed | partial_failure | no_action` come
 // from the sandbox `completed` event's status field; `failed` is used by both
@@ -32,6 +35,10 @@ export class SlackNotifierService {
     // Injected for testability; default to the real implementations.
     private readonly post: typeof postSlackMessage = postSlackMessage,
     private readonly lookupSlackUser: typeof lookupSlackUserIdByEmail = lookupSlackUserIdByEmail,
+    // Set when previews are on (config.preview): the base of the preview
+    // links, and the note on who can open them. Null: no message has a
+    // preview line.
+    private readonly preview: { publicBaseUrl: string; accessNote: string } | null = null,
   ) {}
 
   async notifyTerminal(task: Task, status: TerminalStatus, message?: string): Promise<void> {
@@ -54,7 +61,8 @@ export class SlackNotifierService {
     const wantsNudge = status !== "no_action" && prUrls.length > 0;
     const connectNote = wantsNudge ? await this.connectGitHubNote(t) : "";
 
-    const text = buildMessage(status, t, prUrls, connectNote, message);
+    // The same read that has the freshest pr_urls has the preview.
+    const text = buildMessage(status, t, prUrls, connectNote, this.previewLine(t), message);
     await this.post({ channel: this.channel, text });
   }
 
@@ -81,6 +89,18 @@ export class SlackNotifierService {
       `\n⚠️ ${mention}: I couldn't assign the PR to you — your GitHub account ` +
       "isn't connected in Linear. Connect it under *Linear → Settings → Connected accounts* " +
       "and future PRs will be assigned to you automatically."
+    );
+  }
+
+  // The preview line of a message, or "" when previews are off or the task
+  // has reported none.
+  private previewLine(task: Task): string {
+    if (!this.preview || !task.previewReadyAt) return "";
+    const manifest = parsePreviewManifest(task.previewManifest);
+    if (!manifest) return "";
+    return previewSection(
+      previewRef(task.id, manifest, this.preview.publicBaseUrl),
+      this.preview.accessNote,
     );
   }
 
@@ -149,11 +169,24 @@ function ticketLink(task: Task): string {
   return task.externalUrl ? link(task.externalUrl, task.title || "Linear ticket") : task.title;
 }
 
+// "*Preview:* <link>", with the page beside it when the link goes straight to
+// a service and the page has notes, such as how to sign in. The access note is
+// the deployer's own text and is sent as written.
+function previewSection(preview: PreviewRef, accessNote: string): string {
+  const page =
+    preview.primary && preview.hasNotes
+      ? ` (sign-in details: ${link(preview.pageUrl, "all services")})`
+      : "";
+  const note = accessNote ? `\n${accessNote}` : "";
+  return `\n*Preview:* ${link(preview.url, "live preview")}${page}${note}`;
+}
+
 function buildMessage(
   status: TerminalStatus,
   task: Task,
   prUrls: PrUrlEntry[],
   connectNote: string,
+  preview: string,
   message?: string,
 ): string {
   const ticket = ticketLink(task);
@@ -163,14 +196,14 @@ function buildMessage(
 
   switch (status) {
     case "completed":
-      return `✅ *devbox completed* for ${ticket}${prs}`;
+      return `✅ *devbox completed* for ${ticket}${prs}${preview}`;
     case "partial_failure":
-      return `⚠️ *devbox finished with issues* for ${ticket}${prs}`;
+      return `⚠️ *devbox finished with issues* for ${ticket}${prs}${preview}`;
     case "no_action":
       return `💤 *devbox made no changes* for ${ticket}`;
     case "failed": {
       const reason = message ? `\n${message}` : "";
-      return `❌ *devbox failed* for ${ticket}${reason}${prs}`;
+      return `❌ *devbox failed* for ${ticket}${reason}${prs}${preview}`;
     }
   }
 }

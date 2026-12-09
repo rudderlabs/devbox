@@ -15,7 +15,18 @@ describe("parsePreviewConfig", () => {
       publicBaseUrl: "",
       maxConcurrentResumes: 5,
       idleKillMs: 3_600_000,
+      accessNote: "",
     });
+  });
+
+  it("takes the access note as written, trimmed, up to 500 characters", () => {
+    expect(
+      parsePreviewConfig({ PREVIEW_ACCESS_NOTE: " Needs the <https://x.example|VPN>. " })
+        .accessNote,
+    ).toBe("Needs the <https://x.example|VPN>.");
+    expect(() => parsePreviewConfig({ PREVIEW_ACCESS_NOTE: "x".repeat(501) })).toThrow(
+      "PREVIEW_ACCESS_NOTE must be 500 characters or fewer",
+    );
   });
 
   it("only the exact value true turns it on", () => {
@@ -38,6 +49,7 @@ describe("parsePreviewConfig", () => {
       publicBaseUrl: "https://devbox.example.com/base",
       maxConcurrentResumes: 5,
       idleKillMs: 3_600_000,
+      accessNote: "",
     });
   });
 

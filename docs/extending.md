@@ -133,6 +133,16 @@ and `gitlab` rounds (`harness/src/harness/followup.py`).
   `ctx.background`: GitHub assigns the pull request that way, so the assignee
   is best-effort, and a crash while it is still running is not retried. A new
   host is an integration with `hostsPr` and `onPrOpened`.
+- **Preview links.** When a task has a [preview](preview.md), the control
+  plane calls `onPreviewReady` on the task's own integration and on each one
+  that hosts one of the task's pull requests, with the links and with the pull
+  requests that integration hosts (`IntegrationRegistry.onPreviewReady`).
+  Linear attaches the links to its issue; GitHub puts them in the pull
+  requests' descriptions, as a marked block built by
+  `control-plane/src/integrations/previewBlock.ts`. A pull request that opens
+  after the preview was reported gets the same call then. It runs in the
+  background and is best-effort: a failure is logged and not tried again. An
+  integration that should carry the link implements this one hook.
 - **Reply targets.** Each round carries reply targets that say where the
   harness's answers go, each with a `spec` in the integration's own shape. The
   control plane stores the spec and hands it back to the `deliver` of the

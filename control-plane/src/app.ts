@@ -102,6 +102,11 @@ export function createApp(integrationConfigs: ReadonlyMap<string, unknown>): App
     config.slack?.botToken ?? "",
     config.slack?.channel ?? "",
     (task, meta) => registry.for(task.source).assignee(task, meta),
+    undefined,
+    undefined,
+    config.preview.enabled
+      ? { publicBaseUrl: config.preview.publicBaseUrl, accessNote: config.preview.accessNote }
+      : null,
   );
 
   const eventDispatcher = new EventDispatcher(
@@ -112,7 +117,7 @@ export function createApp(integrationConfigs: ReadonlyMap<string, unknown>): App
     registry,
     replyHolds,
     background,
-    config.preview.enabled,
+    config.preview.enabled ? { publicBaseUrl: config.preview.publicBaseUrl } : null,
   );
 
   const taskProcessor = new TaskProcessorService(

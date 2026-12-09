@@ -13,10 +13,12 @@ const {
   fetchOrgMembers,
   getReviewComments,
   getUserById,
+  getPullRequestBody,
   getUserIdByLogin,
   parsePrUrl,
   postIssueComment,
   requestReviewers,
+  updatePullRequestBody,
 } = (await import("../clientApi.ts" + "?github-impl-test")) as typeof import("../clientApi");
 const { HttpError, retryable } = await import("../../http");
 // The client's token, whatever the environment holds.
@@ -401,6 +403,43 @@ describe("githubFetch errors and signal", () => {
     const ac = new AbortController();
     await postIssueComment("o", "r", 1, "hi", ac.signal);
     expect(seen).toBe(ac.signal);
+  });
+});
+
+describe("pull request description", () => {
+  const originalFetch = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+  const answer = (json: unknown) => {
+    const seen: { url: string; method: string; body: string }[] = [];
+    globalThis.fetch = ((url: string | URL | Request, init?: RequestInit) => {
+      seen.push({ url: String(url), method: init?.method ?? "", body: String(init?.body ?? "") });
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        text: () => Promise.resolve(JSON.stringify(json)),
+      } as unknown as Response);
+    }) as unknown as typeof fetch;
+    return seen;
+  };
+
+  it("getPullRequestBody GETs /pulls/{n} and returns the body, null when there is none", async () => {
+    const seen = answer({ body: "## Summary" });
+    expect(await getPullRequestBody("o", "r", 5)).toBe("## Summary");
+    expect(seen).toEqual([
+      { url: "https://api.github.com/repos/o/r/pulls/5", method: "GET", body: "" },
+    ]);
+    answer({ body: null });
+    expect(await getPullRequestBody("o", "r", 5)).toBeNull();
+  });
+
+  it("updatePullRequestBody PATCHes /pulls/{n} with the body only", async () => {
+    const seen = answer({});
+    await updatePullRequestBody("o", "r", 5, "new text");
+    expect(seen[0]?.method).toBe("PATCH");
+    expect(seen[0]?.url).toBe("https://api.github.com/repos/o/r/pulls/5");
+    expect(JSON.parse(seen[0]?.body ?? "")).toEqual({ body: "new text" });
   });
 });
 

@@ -89,6 +89,9 @@ mock.module("../../integrations/github/client", () => ({
   getUserById: mock(() => Promise.resolve({ login: "", id: 0 })),
   getUserIdByLogin: mock(() => Promise.resolve(null)),
   requestReviewers: mock(() => Promise.resolve()),
+  getPullRequestBody: mock(() => Promise.resolve(null)),
+  updatePullRequestBody: mock(() => Promise.resolve()),
+  PR_BODY_MAX: 65_536,
   parsePrUrl: () => null,
   githubTokenState: () => ({ source: "env", expiresAt: null, readAt: null, lastError: null }),
 }));

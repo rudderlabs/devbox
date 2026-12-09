@@ -2,10 +2,12 @@ import type { Context } from "hono";
 import type { Task } from "../../db/schema";
 import { retryable, SEND_TIMEOUT_MS, withTimeout } from "../http";
 import type { Outbound, SendCtx } from "../outbound";
+import { renderPreviewBlock, splicePreviewBlock } from "../previewBlock";
 import type {
   HookCtx,
   Integration,
   IntegrationDefinition,
+  PreviewRef,
   PrOpenedCtx,
   PrRef,
   ReplyTarget,
@@ -15,11 +17,14 @@ import { assignToTaskPerson } from "./assignee";
 import {
   addIssueCommentReaction,
   addReviewCommentReaction,
+  getPullRequestBody,
   githubTokenState,
+  PR_BODY_MAX,
   parsePrUrl,
   postIssueComment,
   postReviewCommentReply,
   requestReviewers,
+  updatePullRequestBody,
 } from "./client";
 // Not through the barrel, which tests replace: setting the client up is no
 // call to GitHub.
@@ -142,6 +147,44 @@ export class GithubIntegration implements Integration {
       });
     });
     ctx.background(assignToTaskPerson(ctx, task, { url: pr.url, ...gh }));
+  }
+
+  // The task has a preview: its links go into the description of each of the
+  // task's pull requests on github.com, as a marked block. Reading and writing
+  // the description are two calls, so an edit someone makes between them is
+  // lost; the window is one round trip. Safe to repeat: a description that
+  // already holds the block is not written. Each pull request on its own: one
+  // that fails is logged and the next is still done.
+  async onPreviewReady(ctx: HookCtx, task: Task, preview: PreviewRef, prs: PrRef[]): Promise<void> {
+    const block = renderPreviewBlock(preview);
+    for (const pr of prs) {
+      const gh = parsePrUrl(pr.url);
+      if (!gh) continue;
+      try {
+        const body = await getPullRequestBody(gh.owner, gh.repo, gh.prNumber, ctx.signal);
+        const next = splicePreviewBlock(body, block, PR_BODY_MAX);
+        if (next === null) {
+          ctx.log.warn(
+            "preview links not added: the description's markers are damaged or it is full",
+            {
+              taskId: task.id,
+              prUrl: pr.url,
+            },
+          );
+          continue;
+        }
+        if (next === (body ?? "")) continue;
+        await updatePullRequestBody(gh.owner, gh.repo, gh.prNumber, next, ctx.signal);
+        ctx.log.info("preview links added to the pull request", { taskId: task.id, prUrl: pr.url });
+      } catch (err) {
+        const e = err instanceof Error ? err : new Error(String(err));
+        ctx.log.error("preview links not added to the pull request", {
+          taskId: task.id,
+          prUrl: pr.url,
+          message: e.message,
+        });
+      }
+    }
   }
 
   // A finished review re-requests review from its reviewer, once (a replayed

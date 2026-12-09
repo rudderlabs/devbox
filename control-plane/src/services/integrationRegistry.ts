@@ -9,6 +9,7 @@ import type {
   IntegrationDefinition,
   Outcome,
   Person,
+  PreviewRef,
   PrRef,
   ReplyTarget,
   Round,
@@ -25,6 +26,7 @@ export const TIMEOUT_MS = {
   onTaskStarted: 20_000,
   onPrOpened: 30_000,
   onRoundFinished: 120_000,
+  onPreviewReady: 30_000,
   assignee: 15_000,
 };
 type HookName = Exclude<keyof typeof TIMEOUT_MS, "deliver">;
@@ -188,6 +190,29 @@ export class IntegrationRegistry {
       await this.for(host).onPrOpened(task, runId, pr, true);
     } catch (err) {
       logErr("onPrOpened hook failed", err, { taskId: task.id, integration: host, prUrl: pr.url });
+    }
+  }
+
+  // The task has a preview to link to. Tells the task's own integration and
+  // each one that hosts one of `prs`, once each, with the pull requests it
+  // hosts. In BackgroundWork, so it never blocks the caller, and it never
+  // throws: a failure is logged.
+  onPreviewReady(
+    task: Task,
+    runId: string | null,
+    preview: PreviewRef,
+    opts: { firstTime: boolean; prs: PrRef[] },
+  ): void {
+    for (const [name, live] of this.live) {
+      const hosted = opts.prs.filter((pr) => live.hostsPr?.(pr.url));
+      if (name !== task.source && hosted.length === 0) continue;
+      this.background.track(
+        task.id,
+        "onPreviewReady",
+        this.hook(name, "onPreviewReady", task, runId, (ctx, i) =>
+          i.onPreviewReady?.({ ...ctx, firstTime: opts.firstTime }, task, preview, hosted),
+        ),
+      );
     }
   }
 

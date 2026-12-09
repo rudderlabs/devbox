@@ -27,6 +27,7 @@ mock.module("../config", () => ({
       publicBaseUrl: "",
       maxConcurrentResumes: 5,
       idleKillMs: 3_600_000,
+      accessNote: "",
     },
   },
 }));

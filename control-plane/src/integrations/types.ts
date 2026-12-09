@@ -62,6 +62,22 @@ export interface Integration {
   //   note. Best-effort: a failure is logged and nothing is held. A crash
   //   before the record repeats it.
   onPrOpened?(ctx: PrOpenedCtx, task: Task, pr: PrRef): Promise<void>;
+  // The task has a preview to link to. Two integrations hear of it, each in
+  // its own role, and one that is both hears once:
+  // - the task's own, when the task first reports a preview (ctx.firstTime),
+  //   and again when the link changes: Linear attaches the links to its issue.
+  // - each one whose code host a pull request of the task is on, with those
+  //   pull requests in `prs`: GitHub puts the links in their descriptions.
+  //   It is called again with a pull request that opens after the preview
+  //   was reported, so both orders end with the link in the description.
+  // Best-effort and in the background: a failure is logged and nothing is
+  // held or tried again. A crash can lose it, and can repeat it.
+  onPreviewReady?(
+    ctx: HookCtx & { firstTime: boolean },
+    task: Task,
+    preview: PreviewRef,
+    prs: PrRef[],
+  ): Promise<void>;
   // Whether `url` is a pull request on this integration's code host. Only a
   // code host's integration has it; core then calls its onPrOpened for each
   // new one. An integration that is off has no instance, so its host's pull
@@ -107,4 +123,15 @@ export type Person = {
   githubAccount?: string | null;
 };
 export type PrRef = { url: string; repo: string; branch: string };
+// A task's preview, as onPreviewReady is told of it.
+export type PreviewRef = {
+  // The link to open: the primary service, or the page when there is none.
+  url: string;
+  // The page that lists every service and shows the notes.
+  pageUrl: string;
+  // The primary service's name, or null when the manifest names none.
+  primary: string | null;
+  // Whether the page shows notes, such as how to sign in.
+  hasNotes: boolean;
+};
 export type Outcome = "completed" | "partial_failure" | "no_action" | "failed";

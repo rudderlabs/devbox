@@ -51,6 +51,8 @@ mock.module("../../integrations/linear/client", () => ({
   },
 }));
 
+const getPullRequestBody = mock(() => Promise.resolve(null as string | null));
+const updatePullRequestBody = mock(() => Promise.resolve());
 const postIssueComment = mock(() => Promise.resolve({ id: 1, url: "u" }));
 const postReviewCommentReply = mock(() => Promise.resolve({ id: 1, url: "u" }));
 const addPrAssignees = mock(() => Promise.resolve({ assigned: [] as string[] }));
@@ -73,6 +75,9 @@ mock.module("../../integrations/github/client", () => ({
   getUserById,
   getUserIdByLogin: mock(() => Promise.resolve(null)),
   requestReviewers,
+  getPullRequestBody,
+  updatePullRequestBody,
+  PR_BODY_MAX: 65_536,
   parsePrUrl: (url: string) => {
     const m = url.match(/github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/);
     return m ? { owner: m[1], repo: m[2], prNumber: Number(m[3]) } : null;
@@ -226,7 +231,7 @@ describe("EventDispatcher", () => {
       registry,
       replyHolds,
       background,
-      previewEnabled,
+      previewEnabled ? { publicBaseUrl: "https://devbox.example" } : null,
     );
   const withGithubOff = () => dispatcherOver(makeRegistry(false));
 
@@ -255,6 +260,10 @@ describe("EventDispatcher", () => {
     getUserById.mockResolvedValue({ login: "", id: 0 });
     requestReviewers.mockReset();
     requestReviewers.mockResolvedValue(undefined);
+    getPullRequestBody.mockReset();
+    getPullRequestBody.mockResolvedValue("## Summary");
+    updatePullRequestBody.mockReset();
+    updatePullRequestBody.mockResolvedValue(undefined);
 
     appendPrUrl = mock(() => Promise.resolve([{ id: "task-1", firstTime: true }]));
     setPreviewReady = mock(() => Promise.resolve([{ id: "task-1", firstTime: true }]));
@@ -1101,9 +1110,149 @@ describe("EventDispatcher", () => {
         ownerId: "pod-test",
         manifest,
       });
-      // Nothing is sent anywhere for it.
+      // No message is sent for it.
       expect(emitThought).not.toHaveBeenCalled();
       expect(postIssueComment).not.toHaveBeenCalled();
+    });
+
+    describe("publishing the link", () => {
+      const PR1 = { url: "https://github.com/o/r/pull/7", repo: "r", branch: "b" };
+      const GITLAB = { url: "https://gitlab.com/o/r/-/merge_requests/3", repo: "r", branch: "b" };
+      const WEB = "https://devbox.example/preview/task-1/svc/web";
+      const PAGE = "https://devbox.example/preview/task-1";
+      const settle = () => background.drain(sleep(500));
+      const patched = () =>
+        updatePullRequestBody.mock.calls.map((c) => (c as unknown[]).slice(0, 4));
+
+      it("on the first report: attached to the Linear issue and put in each GitHub pull request", async () => {
+        const task = makeTask({ prUrls: [PR1, GITLAB] });
+        await withPreviewOn().handle(ready("inbox-1"), task);
+        await settle();
+        expect(attachUrlToIssue.mock.calls.map((c) => (c as unknown[]).slice(1))).toEqual([
+          ["issue-1", WEB, "Preview: web (resumable while this task is open)"],
+          ["issue-1", PAGE, "Preview: all services (resumable while this task is open)"],
+        ]);
+        expect(patched()).toHaveLength(1);
+        const [owner, repo, number, body] = patched()[0] as [string, string, number, string];
+        expect([owner, repo, number]).toEqual(["o", "r", 7]);
+        expect(body.startsWith("## Summary\n\n---\n<!-- harness-preview:start -->")).toBe(true);
+        expect(body).toContain(`- web: ${WEB}`);
+        expect(body).toContain(`- all services: ${PAGE}`);
+      });
+
+      it("a later report that changes nothing published publishes nothing", async () => {
+        setPreviewReady.mockResolvedValue([{ id: "task-1", firstTime: false }]);
+        const task = makeTask({
+          prUrls: [PR1],
+          previewManifest: manifest,
+          previewReadyAt: new Date(),
+        });
+        await withPreviewOn().handle(ready("inbox-1"), task);
+        await settle();
+        expect(attachUrlToIssue).not.toHaveBeenCalled();
+        expect(getPullRequestBody).not.toHaveBeenCalled();
+      });
+
+      it("a later report with another primary service updates the pull request, not the issue", async () => {
+        setPreviewReady.mockResolvedValue([{ id: "task-1", firstTime: false }]);
+        const before = { version: 1, services: [{ name: "web", port: 3000, protocol: "http" }] };
+        const task = makeTask({
+          prUrls: [PR1],
+          previewManifest: before,
+          previewReadyAt: new Date(),
+        });
+        await withPreviewOn().handle(ready("inbox-1"), task);
+        await settle();
+        expect(attachUrlToIssue).not.toHaveBeenCalled();
+        expect(patched()).toHaveLength(1);
+      });
+
+      it("a description that already has the block is not written again", async () => {
+        const on = withPreviewOn();
+        const task = makeTask({ prUrls: [PR1] });
+        await on.handle(ready("inbox-1"), task);
+        await settle();
+        const [, , , written] = patched()[0] as [string, string, number, string];
+        getPullRequestBody.mockResolvedValue(written);
+        updatePullRequestBody.mockClear();
+        await on.handle(ready("inbox-1"), task);
+        await settle();
+        expect(updatePullRequestBody).not.toHaveBeenCalled();
+      });
+
+      it("damaged markers leave the description alone", async () => {
+        getPullRequestBody.mockResolvedValue("text <!-- harness-preview:start --> more");
+        await withPreviewOn().handle(ready("inbox-1"), makeTask({ prUrls: [PR1] }));
+        await settle();
+        expect(updatePullRequestBody).not.toHaveBeenCalled();
+      });
+
+      it("a failure on GitHub or Linear fails nothing: the event is still handled", async () => {
+        getPullRequestBody.mockRejectedValue(new Error("github down"));
+        attachUrlToIssue.mockRejectedValue(new Error("linear down"));
+        expect(await withPreviewOn().handle(ready("inbox-1"), makeTask({ prUrls: [PR1] }))).toBe(
+          "ok",
+        );
+        await settle();
+        expect(updatePullRequestBody).not.toHaveBeenCalled();
+      });
+
+      it("with GitHub off, only the issue gets the links", async () => {
+        const d = dispatcherOver(makeRegistry(false), holds, true);
+        await d.handle(ready("inbox-1"), makeTask({ prUrls: [PR1] }));
+        await settle();
+        expect(attachUrlToIssue).toHaveBeenCalledTimes(2);
+        expect(getPullRequestBody).not.toHaveBeenCalled();
+      });
+
+      it("a pull request that opens after the report gets the link then, once", async () => {
+        const opened: Extract<HarnessEvent, { type: "pr_opened" }> = {
+          seq: 5,
+          ts: "t",
+          type: "pr_opened",
+          inbox_id: "inbox-1",
+          repo: "r",
+          pr_url: PR1.url,
+          branch: "b",
+          commit_sha: "abc",
+        };
+        const task = makeTask({ previewManifest: manifest, previewReadyAt: new Date() });
+        const on = withPreviewOn();
+        await on.handle(opened, task);
+        await settle();
+        expect(patched()).toHaveLength(1);
+        expect((patched()[0] as unknown[])[3]).toContain(`- web: ${WEB}`);
+        // The issue got the pull request, and no second set of preview links.
+        expect(attachUrlToIssue.mock.calls.map((c) => (c as unknown[])[2])).toEqual([PR1.url]);
+
+        // A replay of the event, with the pull request already recorded.
+        appendPrUrl.mockResolvedValue([{ id: "task-1", firstTime: false }]);
+        updatePullRequestBody.mockClear();
+        getPullRequestBody.mockClear();
+        await on.handle(opened, { ...task, prUrls: [PR1] });
+        await settle();
+        expect(getPullRequestBody).not.toHaveBeenCalled();
+      });
+
+      it("a pull request of a task with no preview, or with previews off, gets none", async () => {
+        const opened: Extract<HarnessEvent, { type: "pr_opened" }> = {
+          seq: 5,
+          ts: "t",
+          type: "pr_opened",
+          inbox_id: "inbox-1",
+          repo: "r",
+          pr_url: PR1.url,
+          branch: "b",
+          commit_sha: "abc",
+        };
+        await withPreviewOn().handle(opened, makeTask());
+        await dispatcher.handle(
+          opened,
+          makeTask({ previewManifest: manifest, previewReadyAt: new Date() }),
+        );
+        await settle();
+        expect(getPullRequestBody).not.toHaveBeenCalled();
+      });
     });
 
     it("needs no round: one reported outside any round is stored too", async () => {

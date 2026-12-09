@@ -478,7 +478,8 @@ what it already did.
 ### Report a preview
 
 A preview is a link the control plane publishes for a task. It opens a
-service the task's sandbox runs, so a reviewer can try the change. The
+service the task's sandbox runs, so a reviewer can try the change
+([previews](preview.md) has what a deployment needs for it). The
 harness starts no services. A plugin does, and tells the control plane which
 there are with a manifest:
 
