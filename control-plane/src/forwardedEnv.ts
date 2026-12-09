@@ -31,6 +31,9 @@ export const FORWARDED_HARNESS_ENV_NAMES = [
   "HARNESS_LANGFUSE_ENABLED",
   "HARNESS_SKIP_COMMIT",
   "HARNESS_DRY_RUN_PUBLISH",
+  // Makes the harness ignore the preview config on a task's volume. For
+  // turning previews off in sandboxes that are made again from a volume.
+  "HARNESS_PREVIEW_KILL_SWITCH",
   "HARNESS_EXP_CLASSIFIER_SKIP_ORIENTATION",
   "HARNESS_EXP_DEEPAGENTS_EVENT_STREAMING",
 ] as const;
