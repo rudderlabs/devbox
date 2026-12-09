@@ -27,6 +27,7 @@ import argparse
 import http.client
 import json
 import os
+import re
 import socket
 import sys
 import time
@@ -48,8 +49,6 @@ KILL_SWITCH_ENV = "HARNESS_PREVIEW_KILL_SWITCH"
 # same limits (control-plane/src/types/preview.ts). Keep the two in step: a
 # manifest that passes here and fails there is dropped without a word.
 MAX_SERVICES = 50
-MAX_NAME_LEN = 100
-MAX_PROTOCOL_LEN = 20
 MAX_SOURCE_LEN = 100
 MAX_NOTES = 10
 MAX_NOTE_LEN = 500
@@ -98,10 +97,30 @@ class ManifestError(ValueError):
     """A manifest the control plane would drop."""
 
 
+# The control plane's rules for a name and a protocol (its types/preview.ts).
+# A name is a path segment of the task's link and a line of text wherever the
+# link is published.
+_SERVICE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}")
+PROTOCOLS = ("http", "https", "ws", "wss", "grpc", "tcp")
+
+
 def _text(value: Any, what: str, limit: int, *, empty: bool = False) -> str:
-    if not isinstance(value, str) or (not value and not empty) or len(value) > limit:
-        least = 0 if empty else 1
-        raise ManifestError(f"{what} must be a string of {least} to {limit} characters")
+    """``value`` when it is a string the control plane keeps as it is.
+
+    The limit is in UTF-16 units, which is how the control plane counts: a
+    character outside the basic plane is two. A NUL is refused, since the
+    control plane would remove it.
+    """
+    least = 0 if empty else 1
+    if (
+        not isinstance(value, str)
+        or (not value and not empty)
+        or len(value.encode("utf-16-le", "surrogatepass")) // 2 > limit
+        or "\x00" in value
+    ):
+        raise ManifestError(
+            f"{what} must be a string of {least} to {limit} characters, without NUL"
+        )
     return value
 
 
@@ -111,11 +130,11 @@ def validate_manifest(manifest: Any) -> dict[str, Any]:
     if not isinstance(manifest, Mapping):
         raise ManifestError("a manifest is an object")
     version = manifest.get("version")
-    if not isinstance(version, int) or isinstance(version, bool):
-        raise ManifestError("version must be an integer")
+    if version != 1 or isinstance(version, bool) or not isinstance(version, int):
+        raise ManifestError("version must be 1")
     services = manifest.get("services")
-    if not isinstance(services, list) or len(services) > MAX_SERVICES:
-        raise ManifestError(f"services must be a list of at most {MAX_SERVICES}")
+    if not isinstance(services, list) or not 1 <= len(services) <= MAX_SERVICES:
+        raise ManifestError(f"services must be a list of 1 to {MAX_SERVICES}")
 
     kept: list[dict[str, Any]] = []
     names: set[str] = set()
@@ -124,7 +143,12 @@ def validate_manifest(manifest: Any) -> dict[str, Any]:
         where = f"services[{index}]"
         if not isinstance(service, Mapping):
             raise ManifestError(f"{where} must be an object")
-        name = _text(service.get("name"), f"{where}.name", MAX_NAME_LEN)
+        name = service.get("name")
+        if not isinstance(name, str) or not _SERVICE_NAME.fullmatch(name):
+            raise ManifestError(
+                f"{where}.name must be 1 to 63 letters, digits, '_' or '-', "
+                "starting with a letter or a digit"
+            )
         if name in names:
             raise ManifestError(f"two services are named {name!r}")
         names.add(name)
@@ -135,16 +159,12 @@ def validate_manifest(manifest: Any) -> dict[str, Any]:
             or not 1 <= port <= 65535
         ):
             raise ManifestError(f"{where}.port must be an integer from 1 to 65535")
-        entry: dict[str, Any] = {
-            "name": name,
-            "port": port,
-            "protocol": _text(
-                service.get("protocol"),
-                f"{where}.protocol",
-                MAX_PROTOCOL_LEN,
-                empty=True,
-            ),
-        }
+        protocol = service.get("protocol")
+        if protocol not in PROTOCOLS:
+            raise ManifestError(
+                f"{where}.protocol must be one of {', '.join(PROTOCOLS)}"
+            )
+        entry: dict[str, Any] = {"name": name, "port": port, "protocol": protocol}
         if service.get("source") is not None:
             entry["source"] = _text(
                 service["source"], f"{where}.source", MAX_SOURCE_LEN, empty=True

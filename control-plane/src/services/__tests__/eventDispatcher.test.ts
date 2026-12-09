@@ -1266,10 +1266,17 @@ describe("EventDispatcher", () => {
       expect(await withPreviewOn().handle(ready("inbox-1"), makeTask())).toBe("self_evict");
     });
 
-    it("aborts on a round of another task, and stores nothing", async () => {
+    it("a round id the task does not have halts nothing: the report is stored without it", async () => {
+      // The id is a plugin's input. Any other event with a foreign id aborts.
       findRow.mockResolvedValue(null);
-      expect(await withPreviewOn().handle(ready("foreign"), makeTask())).toBe("abort");
-      expect(setPreviewReady).not.toHaveBeenCalled();
+      expect(await withPreviewOn().handle(ready("not-a-round"), makeTask())).toBe("ok");
+      expect(setPreviewReady).toHaveBeenCalledTimes(1);
+      expect(
+        await withPreviewOn().handle(
+          { seq: 5, ts: "t", type: "completed", inbox_id: "not-a-round" },
+          makeTask(),
+        ),
+      ).toBe("abort");
     });
 
     it("a replay stores the same manifest again", async () => {

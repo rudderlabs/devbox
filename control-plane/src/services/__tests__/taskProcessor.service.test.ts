@@ -175,6 +175,7 @@ describe("TaskProcessorService", () => {
   let backdateHeartbeatsOwnedBy: ReturnType<typeof mock>;
   let listInFlightOwnedBy: ReturnType<typeof mock>;
   let reapIdleTasks: ReturnType<typeof mock>;
+  let clearMissingPvc: ReturnType<typeof mock>;
   let recordEventCursor: ReturnType<typeof mock>;
   let releaseLease: ReturnType<typeof mock>;
   let requeueForRetry: ReturnType<typeof mock>;
@@ -231,6 +232,7 @@ describe("TaskProcessorService", () => {
     backdateHeartbeatsOwnedBy = mock(() => Promise.resolve());
     listInFlightOwnedBy = mock(() => Promise.resolve([] as Task[]));
     reapIdleTasks = mock(() => Promise.resolve([] as Array<{ id: string; sandboxId: string }>));
+    clearMissingPvc = mock(() => Promise.resolve([{ id: "task-1" }]));
     recordEventCursor = mock(() => Promise.resolve([{ id: "task-1" }]));
     releaseLease = mock(() => Promise.resolve([{ id: "task-1" }]));
     requeueForRetry = mock(() => Promise.resolve(true));
@@ -244,6 +246,7 @@ describe("TaskProcessorService", () => {
       backdateHeartbeatsOwnedBy,
       listInFlightOwnedBy,
       reapIdleTasks,
+      clearMissingPvc,
       recordEventCursor,
       releaseLease,
       requeueForRetry,
@@ -766,6 +769,32 @@ describe("TaskProcessorService", () => {
         ownerId: "pod-test",
         alsoClearSandbox: true,
       });
+    });
+
+    it("the missing volume's name is forgotten, before the lease is released", async () => {
+      const order: string[] = [];
+      clearMissingPvc.mockImplementation(async () => {
+        order.push("clear");
+        return [{ id: "task-1" }];
+      });
+      releaseLease.mockImplementation(async () => {
+        order.push("release");
+        return [{ id: "task-1" }];
+      });
+      const task = makeTask({ sandboxId: null, pvcName: "pvc-1" });
+      await (
+        service as unknown as { handleTaskError(t: Task, e: unknown): Promise<void> }
+      ).handleTaskError(task, new PvcNotFoundError("pvc-1"));
+      expect(clearMissingPvc).toHaveBeenCalledWith({ taskId: "task-1", ownerId: "pod-test" });
+      expect(order).toEqual(["clear", "release"]);
+
+      // A failure to forget it does not keep the lease.
+      clearMissingPvc.mockRejectedValue(new Error("db down"));
+      releaseLease.mockClear();
+      await (
+        service as unknown as { handleTaskError(t: Task, e: unknown): Promise<void> }
+      ).handleTaskError(task, new PvcNotFoundError("pvc-1"));
+      expect(releaseLease).toHaveBeenCalledTimes(1);
     });
 
     it("a row whose integration is disabled gets no notice; it is still failed and the lease released", async () => {

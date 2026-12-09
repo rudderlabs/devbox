@@ -25,6 +25,7 @@ describe("preview routes", () => {
   let hasPendingPreviewWake: ReturnType<typeof mock>;
   let appendPreviewWakeIfAbsent: ReturnType<typeof mock>;
   let countPendingPreviewResumes: ReturnType<typeof mock>;
+  let getAssignment: ReturnType<typeof mock>;
   let app: ReturnType<typeof createPreviewRoutes>;
   const get = (path: string, headers: Record<string, string> = {}) =>
     app.request(`http://devbox.example${path}`, { headers });
@@ -36,12 +37,19 @@ describe("preview routes", () => {
     hasPendingPreviewWake = mock(() => Promise.resolve(false));
     appendPreviewWakeIfAbsent = mock(() => Promise.resolve({ id: "wake-1" }));
     countPendingPreviewResumes = mock(() => Promise.resolve(0));
+    getAssignment = mock(() => Promise.resolve({ status: "responded" }));
     const service = new PreviewService(
       {
         getById,
         clearStaleSandboxForPreviewWake: mock(() => Promise.resolve([{ id: ID }])),
       } as never,
-      { hasPendingPreviewWake, appendPreviewWakeIfAbsent, countPendingPreviewResumes } as never,
+      {
+        hasPendingPreviewWake,
+        appendPreviewWakeIfAbsent,
+        countPendingPreviewResumes,
+        getAssignment,
+        lastPreviewWakeAt: mock(() => Promise.resolve(null)),
+      } as never,
       { isSandboxAlive, isPortServing } as never,
       { gatewayDomain: "preview.example.com", maxConcurrentResumes: 5 },
     );
@@ -300,6 +308,19 @@ describe("preview routes", () => {
       expect((await wake()).code).toBe(409);
       expired();
       expect((await wake()).code).toBe(410);
+      expect(appendPreviewWakeIfAbsent).not.toHaveBeenCalled();
+    });
+
+    it("a task that failed: 410 on every route, a page that says so, and no wake", async () => {
+      dormant();
+      getAssignment.mockResolvedValue({ status: "failed" });
+      const page = await get(`/preview/${ID}`);
+      expect(page.status).toBe(410);
+      expect(await page.text()).toContain("This task failed");
+      expect((await get(`/preview/${ID}/svc/web`, HTML)).status).toBe(410);
+      expect(await (await get(`/preview/${ID}/svc/web`)).json()).toEqual({ status: "failed" });
+      expect(await (await get(`/preview/${ID}/status`)).json()).toEqual({ status: "failed" });
+      expect(await wake()).toMatchObject({ code: 410, body: { status: "failed" } });
       expect(appendPreviewWakeIfAbsent).not.toHaveBeenCalled();
     });
 
