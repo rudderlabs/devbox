@@ -1326,13 +1326,14 @@ describe("SandboxManager", () => {
     });
 
     it("reads a preview_ready with its manifest, with or without a round", async () => {
+      const ROUND = "0198c0de-0000-7000-8000-000000000001";
       const manifest = {
         version: 1,
         services: [{ name: "web", port: 3000, protocol: "http", primary: true, pid: 9 }],
         notes: ["Sign in as demo@example.com"],
       };
       const raw = [
-        JSON.stringify({ seq: 1, ts: "t", type: "preview_ready", inbox_id: "i", manifest }),
+        JSON.stringify({ seq: 1, ts: "t", type: "preview_ready", inbox_id: ROUND, manifest }),
         JSON.stringify({ seq: 2, ts: "t", type: "preview_ready", manifest }),
       ].join("\n");
       const events = await mgrWith(raw).readEvents("sbx", 0);
@@ -1342,12 +1343,12 @@ describe("SandboxManager", () => {
         notes: ["Sign in as demo@example.com"],
       };
       expect(events).toEqual([
-        { seq: 1, ts: "t", type: "preview_ready", inbox_id: "i", manifest: stored },
+        { seq: 1, ts: "t", type: "preview_ready", inbox_id: ROUND, manifest: stored },
         { seq: 2, ts: "t", type: "preview_ready", manifest: stored },
       ]);
     });
 
-    it("drops a preview_ready whose manifest or round id does not fit", async () => {
+    it("drops a preview_ready whose manifest does not fit", async () => {
       const ok = { version: 1, services: [{ name: "web", port: 3000, protocol: "http" }] };
       const raw = [
         JSON.stringify({ seq: 1, ts: "t", type: "preview_ready" }),
@@ -1357,12 +1358,29 @@ describe("SandboxManager", () => {
           type: "preview_ready",
           manifest: { version: 1, services: [{ name: "web", port: 0, protocol: "http" }] },
         }),
-        JSON.stringify({ seq: 3, ts: "t", type: "preview_ready", inbox_id: "", manifest: ok }),
-        JSON.stringify({ seq: 4, ts: "t", type: "preview_ready", inbox_id: 7, manifest: ok }),
         JSON.stringify({ seq: 5, ts: "t", type: "preview_ready", manifest: ok }),
       ].join("\n");
       const events = await mgrWith(raw).readEvents("sbx", 0);
       expect(events.map((e) => e.seq)).toEqual([5]);
+    });
+
+    it("keeps a preview report whose round id is no UUID, without the id", async () => {
+      const line = (id: unknown) =>
+        JSON.stringify({
+          seq: 1,
+          ts: "t",
+          type: "preview_ready",
+          inbox_id: id,
+          manifest: { version: 1, services: [{ name: "web", port: 3000, protocol: "http" }] },
+        });
+      const uuid = "0198c0de-0000-7000-8000-000000000001";
+      const [kept] = await mgrWith(line(uuid)).readEvents("sbx", 0);
+      expect(kept).toMatchObject({ type: "preview_ready", inbox_id: uuid });
+      for (const id of ["typo", "", 7, "0198c0de-0000-7000-8000-00000000000g"]) {
+        const [event] = await mgrWith(line(id)).readEvents("sbx", 0);
+        expect(event).toMatchObject({ type: "preview_ready", manifest: { version: 1 } });
+        expect(event).not.toHaveProperty("inbox_id");
+      }
     });
 
     it("makes the strings inside a preview manifest storable", async () => {

@@ -615,7 +615,8 @@ calls `preview_wake`, and the plugin starts its services again:
   that the service is really down before replacing it: a repair can be
   delivered after the round that was running has ended, by which time the
   service may answer again.
-- **A task whose assignment failed gets no wake.** Its link says so.
+- **A task with a failed round gets no wake**, whether the assignment or a
+  later comment, review or CI round failed. Its link says so.
 - With no plugin that handles `preview_wake`, the sandbox still comes back,
   nothing starts, and the link's page reports after 20 minutes that the
   preview did not come up.

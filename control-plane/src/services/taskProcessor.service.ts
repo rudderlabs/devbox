@@ -907,10 +907,6 @@ export class TaskProcessorService {
       await this.inboxService
         .deadLetterWorkspaceMissing(task)
         .catch((e) => logErr(`deadLetterWorkspaceMissing failed for task ${task.id}`, e));
-      // Before the release, which this needs the lease for.
-      await this.taskRepo
-        .clearMissingPvc({ taskId: task.id, ownerId: config.podId })
-        .catch((e) => logErr(`clearMissingPvc failed for task ${task.id}`, e));
       await this.taskRepo
         .releaseLease({ taskId: task.id, ownerId: config.podId, alsoClearSandbox: true })
         .catch((e) => logErr(`releaseLease after workspace-missing failed for task ${task.id}`, e));
