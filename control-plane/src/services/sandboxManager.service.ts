@@ -1010,6 +1010,8 @@ function storable(v: string): string {
 }
 
 // storable() for every string inside a parsed JSON value.
+const PREVIEW_INBOX_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function storableDeep(v: unknown): unknown {
   if (typeof v === "string") return storable(v);
   if (Array.isArray(v)) return v.map(storableDeep);
@@ -1139,9 +1141,15 @@ export function validateHarnessEvent(
     }
 
     case "preview_ready": {
-      // inbox_id is optional: a sandbox may report outside any round. When it
-      // is there it must be a usable id, since the dispatcher resolves it.
-      if (parsed.inbox_id !== undefined && !isNonEmptyString(parsed.inbox_id)) return null;
+      // inbox_id is optional: a sandbox may report outside any round. It is
+      // a plugin's input, and the dispatcher looks it up in a uuid column:
+      // anything that is not a UUID would make that query throw on every
+      // tick and stop the task. Such an id is left out, and the report is
+      // kept as one made outside any round.
+      const inboxId =
+        typeof parsed.inbox_id === "string" && PREVIEW_INBOX_ID_RE.test(parsed.inbox_id)
+          ? parsed.inbox_id
+          : undefined;
       // Checked first: the check reads only the fields it knows, at a fixed
       // depth, so what it returns is safe to walk. A manifest nested
       // thousands of levels deep would overflow the stack in storableDeep.
@@ -1153,7 +1161,7 @@ export function validateHarnessEvent(
         seq: parsed.seq,
         ts,
         type: "preview_ready",
-        ...(parsed.inbox_id !== undefined ? { inbox_id: parsed.inbox_id } : {}),
+        ...(inboxId !== undefined ? { inbox_id: inboxId } : {}),
         manifest,
       };
     }
