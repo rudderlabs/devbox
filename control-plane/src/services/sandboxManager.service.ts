@@ -948,8 +948,9 @@ export class SandboxManager {
   // rejects with a TimeoutError the caller can tell from a server it could
   // not reach. Both errors are thrown, for the caller to tell apart.
   //
-  // Each call renews the sandbox's lifetime on the server, which is what
-  // keeps a preview that someone is looking at from expiring.
+  // This does not lengthen the sandbox's lifetime. The server can renew a
+  // sandbox on such a call, and that is off in the config the chart ships
+  // (renew_intent), so a preview ends when its sandbox's lifetime does.
   async isPortServing(sandboxId: string, port: number): Promise<boolean> {
     const url = `${this.connectionConfig.getBaseUrl()}/sandboxes/${encodeURIComponent(
       sandboxId,

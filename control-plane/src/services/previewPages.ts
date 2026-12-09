@@ -76,8 +76,8 @@ ${notes}
 
 // Shown while the sandbox runs and the service asked for does not answer yet.
 // The script asks /status every 3 seconds and goes to the service when it is
-// live. After 5 minutes it says so and keeps asking. After 20 it stops: each
-// ask renews the sandbox, and a forgotten tab must not keep one alive.
+// live. After 5 minutes it says so and keeps asking. After 20 it stops, so
+// a forgotten tab does not ask for ever.
 export function startingPage(taskId: string, target: string | null): string {
   return page(
     "Starting preview…",
