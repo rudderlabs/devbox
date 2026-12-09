@@ -114,6 +114,14 @@ function asRows<T>(result: unknown): T[] {
   return Array.isArray(result) ? (result as T[]) : [];
 }
 
+// The rows of a task's current run: those not older than its assignment row.
+// A task with no assignment row has every row in it.
+const currentRun = (taskId: string) => sql`
+  id >= COALESCE(
+    (SELECT a.id FROM inbox a WHERE a.task_id = ${taskId} AND a.kind = 'assignment' LIMIT 1),
+    '00000000-0000-0000-0000-000000000000'::uuid
+  )`;
+
 export class InboxRepository {
   // INSERT (synthetic uuid PK auto-generated). Idempotent on
   // (source, kind, external_id) via the unique index. Returns the synthetic id
@@ -255,15 +263,21 @@ export class InboxRepository {
     return asRows<{ present: boolean }>(result)[0]?.present ?? false;
   }
 
-  // The task's last preview wake, in any mode: when it was queued and what
-  // became of it. Null when it never had one.
+  // The task's last preview wake of its current run, in any mode: when it was
+  // queued and what became of it. Null when the run has had none.
+  //
+  // "Current run" here and in hasFailedRound: a re-assignment keeps the
+  // task's old rows and gives its assignment row a new id (a uuidv7, so a
+  // later one), and it starts on a new volume. Rows older than the
+  // assignment row belong to a run whose volume is gone, and say nothing
+  // about this one.
   async lastPreviewWake(
     taskId: string,
   ): Promise<{ at: Date; status: InboxStatus; failureReason: string | null } | null> {
     const result = await db.execute<{ at: Date | string; status: string; reason: string | null }>(
       sql`
       SELECT created_at AS at, status, failure_reason AS reason FROM inbox
-       WHERE task_id = ${taskId} AND kind = 'preview_wake'
+       WHERE task_id = ${taskId} AND kind = 'preview_wake' AND ${currentRun(taskId)}
        ORDER BY created_at DESC, id DESC
        LIMIT 1;
     `,
@@ -273,13 +287,14 @@ export class InboxRepository {
     return { at: new Date(row.at), status: row.status as InboxStatus, failureReason: row.reason };
   }
 
-  // Whether any round of the task failed: an assignment, a comment, a review
-  // or a CI result. Not a wake, which is no round.
+  // Whether any round of the task's current run failed: its assignment, a
+  // comment, a review or a CI result. Not a wake, which is no round.
   async hasFailedRound(taskId: string): Promise<boolean> {
     const result = await db.execute<{ present: boolean }>(sql`
       SELECT EXISTS (
         SELECT 1 FROM inbox
          WHERE task_id = ${taskId} AND status = 'failed' AND kind <> 'preview_wake'
+           AND ${currentRun(taskId)}
       ) AS present;
     `);
     return asRows<{ present: boolean }>(result)[0]?.present ?? false;
