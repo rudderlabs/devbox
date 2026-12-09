@@ -6,8 +6,10 @@ import type {
   AssignmentPayload,
   InboxKind,
   InboxMessage,
+  PreviewWakePayload,
   TaskIdentity,
 } from "../types/inboxMessage";
+import { PREVIEW_SOURCE } from "../types/inboxMessage";
 import { insertCpEvent, type Tx } from "./taskEvent.repository";
 
 // Re-export contract types so existing repo-import sites stay valid without
@@ -111,6 +113,14 @@ function mapRow(raw: RawInboxRow): InboxRow {
 function asRows<T>(result: unknown): T[] {
   return Array.isArray(result) ? (result as T[]) : [];
 }
+
+// The rows of a task's current run: those not older than its assignment row.
+// A task with no assignment row has every row in it.
+const currentRun = (taskId: string) => sql`
+  id >= COALESCE(
+    (SELECT a.id FROM inbox a WHERE a.task_id = ${taskId} AND a.kind = 'assignment' LIMIT 1),
+    '00000000-0000-0000-0000-000000000000'::uuid
+  )`;
 
 export class InboxRepository {
   // INSERT (synthetic uuid PK auto-generated). Idempotent on
@@ -217,6 +227,90 @@ export class InboxRepository {
       });
       return { roundId: row.id };
     });
+  }
+
+  // Queues a preview wake unless the task already has one in flight. Returns
+  // the new row's id, or null when there was one. The partial unique index
+  // inbox_one_inflight_preview_wake decides, so two requests at the same
+  // moment store one row. No message_queued event: a wake is not a round.
+  //
+  // The external id must be new for each wake. A fixed one would be taken for
+  // good by the first wake, whose row stays after it is done.
+  async appendPreviewWakeIfAbsent(params: {
+    taskId: string;
+    externalId: string;
+    payload: PreviewWakePayload;
+  }): Promise<{ id: string } | null> {
+    const payloadJson = JSON.stringify(params.payload);
+    const result = await db.execute<{ id: string }>(sql`
+      INSERT INTO inbox (task_id, source, kind, external_id, payload, reply_targets)
+           VALUES (${params.taskId}, ${PREVIEW_SOURCE}, 'preview_wake', ${params.externalId},
+                   ${payloadJson}::text::jsonb, '[]'::jsonb)
+      ON CONFLICT DO NOTHING
+      RETURNING id;
+    `);
+    return asRows<{ id: string }>(result)[0] ?? null;
+  }
+
+  // Whether the task has a preview wake that no sandbox has been handed yet.
+  async hasPendingPreviewWake(taskId: string): Promise<boolean> {
+    const result = await db.execute<{ present: boolean }>(sql`
+      SELECT EXISTS (
+        SELECT 1 FROM inbox
+         WHERE task_id = ${taskId} AND kind = 'preview_wake' AND status = 'pending'
+      ) AS present;
+    `);
+    return asRows<{ present: boolean }>(result)[0]?.present ?? false;
+  }
+
+  // The task's last preview wake of its current run, in any mode: when it was
+  // queued and what became of it. Null when the run has had none.
+  //
+  // "Current run" here and in hasFailedRound: a re-assignment keeps the
+  // task's old rows and gives its assignment row a new id (a uuidv7, so a
+  // later one), and it starts on a new volume. Rows older than the
+  // assignment row belong to a run whose volume is gone, and say nothing
+  // about this one.
+  async lastPreviewWake(
+    taskId: string,
+  ): Promise<{ at: Date; status: InboxStatus; failureReason: string | null } | null> {
+    const result = await db.execute<{ at: Date | string; status: string; reason: string | null }>(
+      sql`
+      SELECT created_at AS at, status, failure_reason AS reason FROM inbox
+       WHERE task_id = ${taskId} AND kind = 'preview_wake' AND ${currentRun(taskId)}
+       ORDER BY created_at DESC, id DESC
+       LIMIT 1;
+    `,
+    );
+    const row = asRows<{ at: Date | string; status: string; reason: string | null }>(result)[0];
+    if (!row) return null;
+    return { at: new Date(row.at), status: row.status as InboxStatus, failureReason: row.reason };
+  }
+
+  // Whether any round of the task's current run failed: its assignment, a
+  // comment, a review or a CI result. Not a wake, which is no round.
+  async hasFailedRound(taskId: string): Promise<boolean> {
+    const result = await db.execute<{ present: boolean }>(sql`
+      SELECT EXISTS (
+        SELECT 1 FROM inbox
+         WHERE task_id = ${taskId} AND status = 'failed' AND kind <> 'preview_wake'
+           AND ${currentRun(taskId)}
+      ) AS present;
+    `);
+    return asRows<{ present: boolean }>(result)[0]?.present ?? false;
+  }
+
+  // How many wakes, over all tasks, still wait for a sandbox to be made. A
+  // repair runs in a sandbox that exists, so it is not counted. A delivered
+  // wake is not either: its sandbox is counted by the claim, like any other.
+  async countPendingPreviewResumes(): Promise<number> {
+    const result = await db.execute<{ n: number }>(sql`
+      SELECT COUNT(*)::int AS n FROM inbox
+       WHERE kind = 'preview_wake'
+         AND status = 'pending'
+         AND (payload->>'mode') IS DISTINCT FROM 'repair';
+    `);
+    return asRows<{ n: number }>(result)[0]?.n ?? 0;
   }
 
   // Rows still awaiting delivery to the sandbox (status = 'pending').

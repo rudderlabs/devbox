@@ -21,7 +21,7 @@ mock.module("../config", () => ({
     gitlab: { baseUrl: undefined, tokenSettings: {}, trustedGroups: [], trustedUsers: [] },
     opensandbox: { ...parseSandboxRuntimeConfig({}), domain: "localhost:1", forwardedEnv: {} },
     api: parseApiConfig(ENV),
-    preview: { enabled: false, gatewayDomain: "", publicBaseUrl: "" },
+    preview: { enabled: false, gatewayDomain: "", publicBaseUrl: "", maxConcurrentResumes: 5 },
   },
 }));
 

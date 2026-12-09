@@ -2,10 +2,12 @@
 
 Polls a `.harness/inbox/` directory for task files written by the control
 plane and appends typed progress/terminal events to an append-only
-`.harness/events.jsonl`. Three inbox kinds are dispatched: `assignment` (the
+`.harness/events.jsonl`. Five inbox kinds are dispatched: `assignment` (the
 full 5-stage Setup -> Planning -> Implementation -> Distillation -> Commit
-pipeline), `comment` (a single PR-comment reply round), and `review` (a
-batched reply to a submitted review's inline + summary comments).
+pipeline), `comment` (a single PR-comment reply round), `review` (a batched
+reply to a submitted review's inline + summary comments), `ci_result` (a CI
+run's result on the task's PR) and `preview_wake` (bring the task's preview
+back; plugins do it and no agent runs).
 
 This module holds the daemon machinery — the poll loop, `DaemonState`, the
 single-instance flock, inbox-file archiving, and the `process_one_inbox_file`
@@ -44,6 +46,7 @@ from harness.git import apply_repo_commit_identities, setup_git_signing
 from harness.handlers.assignment import process_assignment
 from harness.handlers.ci_result import process_ci_result
 from harness.handlers.comment import process_comment
+from harness.handlers.preview_wake import process_preview_wake
 from harness.handlers.user_review import process_user_review
 from harness.paths import EVENTS_FILE, INBOX_DIR, LOCK_FILE, WORKSPACE
 
@@ -361,7 +364,7 @@ def process_one_inbox_file(file: Path, state: DaemonState) -> None:
         _archive_inbox_file(file, state.error_dir)
         return
 
-    if kind not in ("assignment", "comment", "review", "ci_result"):
+    if kind not in ("assignment", "comment", "review", "ci_result", "preview_wake"):
         # An unexpected kind means a daemon image version-skewed behind CP —
         # unrecoverable for this sandbox. Log and exit so the pod terminates;
         # CP's sandbox-liveness reaper then fails the task. Exit BEFORE the try
@@ -382,6 +385,9 @@ def process_one_inbox_file(file: Path, state: DaemonState) -> None:
 
         elif kind == "ci_result":
             process_ci_result(entry, state)
+
+        elif kind == "preview_wake":
+            process_preview_wake(entry, state)
 
         else:
             process_user_review(entry, state)

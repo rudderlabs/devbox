@@ -1,0 +1,2 @@
+SET LOCAL lock_timeout = '5s';--> statement-breakpoint
+CREATE UNIQUE INDEX "inbox_one_inflight_preview_wake" ON "inbox" USING btree ("task_id") WHERE "inbox"."kind" = 'preview_wake' AND "inbox"."status" IN ('pending', 'delivered');

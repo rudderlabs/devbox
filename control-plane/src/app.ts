@@ -136,8 +136,9 @@ export function createApp(integrationConfigs: ReadonlyMap<string, unknown>): App
 
   // The preview routes only mount when previews are on.
   if (config.preview.enabled) {
-    const previewService = new PreviewService(taskRepository, sandboxManager, {
+    const previewService = new PreviewService(taskRepository, inboxRepository, sandboxManager, {
       gatewayDomain: config.preview.gatewayDomain,
+      maxConcurrentResumes: config.preview.maxConcurrentResumes,
     });
     app.route("/", createPreviewRoutes(new PreviewController(previewService)));
   }

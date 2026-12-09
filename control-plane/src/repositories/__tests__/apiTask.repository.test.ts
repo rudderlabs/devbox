@@ -263,6 +263,24 @@ describe("ApiTaskRepository", () => {
       await addRound(t, { status: "delivered", minutesAgo: 5 });
       expect(await stateOf(t)).toBe("running");
     });
+    it("a preview wake is not a round: it changes neither the state nor the rounds", async () => {
+      const wake = (t: string, status: string, minutesAgo: number) =>
+        addRound(t, { kind: "preview_wake", status, minutesAgo });
+      const idle = await bare(null);
+      await addRound(idle, { status: "responded", outcome: "completed", minutesAgo: 9 });
+      // Open, with and without a sandbox: not queued, not running.
+      await wake(idle, "pending", 1);
+      expect(await stateOf(idle)).toBe("idle");
+      await db.execute(sql`UPDATE tasks SET sandbox_id = 'sbx' WHERE id = ${idle}`);
+      expect(await stateOf(idle)).toBe("idle");
+      // A failed one, newer than every round: not failed.
+      await db.execute(sql`UPDATE inbox SET status = 'failed' WHERE kind = 'preview_wake'`);
+      expect(await stateOf(idle)).toBe("idle");
+      expect((await repo.getStreamState(idle))?.state).toBe("idle");
+      expect((await repo.findById(idle))?.rounds.map((r) => r.kind)).toEqual(["comment"]);
+      expect((await repo.list({ state: "idle", limit: 10 })).map((r) => r.id)).toEqual([idle]);
+    });
+
     it("failed: no open round and the latest is failed", async () => {
       const t = await bare(null);
       await addRound(t, { status: "responded", outcome: "completed", minutesAgo: 5 });

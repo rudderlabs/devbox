@@ -1533,6 +1533,29 @@ describe("EventDispatcher", () => {
       expect(requestReviewers).not.toHaveBeenCalled();
     });
 
+    it("a preview wake completes like any row, and no integration or Slack hears of it", async () => {
+      // Its source names no integration, so the registry has nothing to call.
+      findRow.mockResolvedValue({
+        ...linearRow(),
+        source: "preview",
+        kind: "preview_wake",
+        reply_targets: [],
+        payload: { task_id: "task-1", task_key: "XYZ-1", requested_at: "t", mode: "resume" },
+      } as InboxRow);
+      const result = await dispatcher.handle(
+        { seq: 1, ts: "t", type: "completed", inbox_id: "inbox-1" },
+        makeTask(),
+      );
+      expect(result).toBe("ok");
+      expect(markResponded).toHaveBeenCalledWith({
+        inboxId: "inbox-1",
+        ownerId: "pod-test",
+        outcome: null,
+      });
+      expect(notifyTerminal).not.toHaveBeenCalled();
+      expect(requestReviewers).not.toHaveBeenCalled();
+    });
+
     it("re-requests review from the original reviewer on the first completed review transition", async () => {
       findRow.mockResolvedValue(ghReviewRow());
 

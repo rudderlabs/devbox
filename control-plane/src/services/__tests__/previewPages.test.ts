@@ -1,14 +1,16 @@
 import { describe, expect, it } from "bun:test";
 import {
-  dormantPage,
   escapeHtml,
   expiredPage,
+  failedPage,
   notFoundPage,
   servicePath,
   servicesPage,
   startingPage,
   statusPath,
   unavailablePage,
+  WAKE_HEADER,
+  wakePath,
 } from "../previewPages";
 
 const ID = "0198c0de-0000-7000-8000-000000000001";
@@ -60,14 +62,27 @@ describe("preview pages", () => {
     expect(html.match(/<\/script>/g)?.length).toBe(1);
   });
 
+  it("the starting page's script sends the wake, with its header, after the given wait", () => {
+    expect(wakePath(ID, null)).toBe(`/preview/${ID}/wake`);
+    const html = startingPage(ID, "web/a", 30_000);
+    expect(html).toContain(JSON.stringify(wakePath(ID, "web/a")));
+    expect(html).toContain(`headers: { ${JSON.stringify(WAKE_HEADER)}: "wake" }`);
+    expect(html).toContain("var wakeAfter = 30000;");
+    expect(startingPage(ID, null)).toContain("var wakeAfter = 0;");
+    // It asks again when the status says the sandbox is stopped again.
+    expect(html).toContain('d.status === "dormant" || d.status === "stale"');
+    // Nothing but the script wakes: no form, no link and no image points there.
+    expect(html).not.toMatch(/(href|src|action)="[^"]*\/wake/);
+  });
+
   it("builds a service's path with both parts encoded", () => {
     expect(servicePath("a/b", "c d")).toBe("/preview/a%2Fb/svc/c%20d");
   });
 
   it("every page is a whole document that asks not to be indexed", () => {
     for (const html of [
-      dormantPage(),
       unavailablePage(),
+      failedPage(),
       expiredPage(),
       notFoundPage(),
       startingPage(ID, null),

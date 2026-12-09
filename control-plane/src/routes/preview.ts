@@ -12,6 +12,7 @@ export function createPreviewRoutes(controller: PreviewController): Hono {
   });
   app.get("/preview/:taskId", (c) => controller.index(c));
   app.get("/preview/:taskId/status", (c) => controller.status(c));
+  app.post("/preview/:taskId/wake", (c) => controller.wake(c));
   app.get("/preview/:taskId/svc/:name/*", (c) => controller.service(c));
   app.get("/preview/:taskId/svc/:name", (c) => controller.service(c));
   return app;

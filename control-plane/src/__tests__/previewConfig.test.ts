@@ -13,6 +13,7 @@ describe("parsePreviewConfig", () => {
       enabled: false,
       gatewayDomain: "",
       publicBaseUrl: "",
+      maxConcurrentResumes: 5,
     });
   });
 
@@ -34,7 +35,19 @@ describe("parsePreviewConfig", () => {
       enabled: true,
       gatewayDomain: "preview.example.com",
       publicBaseUrl: "https://devbox.example.com",
+      maxConcurrentResumes: 5,
     });
+  });
+
+  it("takes the wake limit as a whole number of 1 or more", () => {
+    expect(
+      parsePreviewConfig({ ...ON, PREVIEW_MAX_CONCURRENT_RESUMES: " 12 " }).maxConcurrentResumes,
+    ).toBe(12);
+    for (const v of ["0", "-1", "2.5", "many"]) {
+      expect(() => parsePreviewConfig({ PREVIEW_MAX_CONCURRENT_RESUMES: v })).toThrow(
+        "PREVIEW_MAX_CONCURRENT_RESUMES must be a whole number",
+      );
+    }
   });
 
   it("requires both settings when on", () => {

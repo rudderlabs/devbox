@@ -36,6 +36,13 @@
       "when": 1796732781922,
       "tag": "0004_task_preview",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796782055647,
+      "tag": "0005_inbox_one_preview_wake",
+      "breakpoints": true
     }
   ]
 }

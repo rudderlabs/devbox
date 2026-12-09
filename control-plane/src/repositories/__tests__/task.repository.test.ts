@@ -242,6 +242,82 @@ describe("TaskRepository", () => {
     });
   });
 
+  describe("a preview after a re-assignment", () => {
+    // A re-assignment keeps the old rows and starts on a new volume. What the
+    // preview link reads about failed rounds and the last wake must be about
+    // the new run only, or a task that was assigned again could never be
+    // woken.
+    const inbox = new InboxRepository();
+    const reassign = (taskId: string) =>
+      repo.restartTaskWithInbox({
+        taskId,
+        inboxPayload: { ...assignmentContent, title: "Fix auth v2" },
+        inboxReplyTargets: [linearTarget("sess-2")],
+        flags: [],
+      });
+    const round = async (taskId: string, kind: string, status: string, reason?: string) => {
+      await db.execute(sql`
+        INSERT INTO inbox (task_id, source, kind, external_id, payload, status, failure_reason)
+             VALUES (${taskId}, 'github', ${kind}, ${crypto.randomUUID()}, '{}'::jsonb,
+                     ${status}, ${reason ?? null})`);
+    };
+
+    it("a round that failed before it does not count after it", async () => {
+      const { id } = await assignLinear();
+      await round(id, "comment", "failed", "sandbox crashed");
+      // Open at the re-assignment, which marks it failed as superseded.
+      await round(id, "review", "pending");
+      expect(await inbox.hasFailedRound(id)).toBe(true);
+
+      await reassign(id);
+      const rows = await db.execute<{ kind: string; status: string }>(
+        sql`SELECT kind, status FROM inbox WHERE task_id = ${id} ORDER BY kind`,
+      );
+      expect([...rows]).toEqual([
+        { kind: "assignment", status: "pending" },
+        { kind: "comment", status: "failed" },
+        { kind: "review", status: "failed" },
+      ]);
+      expect(await inbox.hasFailedRound(id)).toBe(false);
+
+      // A round of the new run that fails counts again, and so does its
+      // assignment.
+      await round(id, "ci_result", "failed", "boom");
+      expect(await inbox.hasFailedRound(id)).toBe(true);
+      await db.execute(sql`DELETE FROM inbox WHERE task_id = ${id} AND kind = 'ci_result'`);
+      await db.execute(
+        sql`UPDATE inbox SET status = 'failed' WHERE task_id = ${id} AND kind = 'assignment'`,
+      );
+      expect(await inbox.hasFailedRound(id)).toBe(true);
+    });
+
+    it("a wake that found no volume before it is not the last wake after it", async () => {
+      const { id } = await assignLinear();
+      await round(id, "preview_wake", "failed", "workspace_missing");
+      expect(await inbox.lastPreviewWake(id)).toMatchObject({
+        status: "failed",
+        failureReason: "workspace_missing",
+      });
+
+      await reassign(id);
+      expect(await inbox.lastPreviewWake(id)).toBeNull();
+
+      // A wake of the new run is found again.
+      const row = await inbox.appendPreviewWakeIfAbsent({
+        taskId: id,
+        externalId: `preview-wake:${id}:1`,
+        payload: {
+          task_id: id,
+          task_key: "ISS-1",
+          requested_at: "2026-12-09T00:00:00.000Z",
+          mode: "resume",
+        },
+      });
+      expect(row).not.toBeNull();
+      expect(await inbox.lastPreviewWake(id)).toMatchObject({ status: "pending" });
+    });
+  });
+
   describe("restartTaskWithInbox", () => {
     it("re-delegation: assign restarts, refreshing title, URL and flags and dropping retryCount", async () => {
       const { id: taskId } = await assignLinear({ session: "sess-1", flags: ["OLD"] });
@@ -1060,6 +1136,55 @@ describe("TaskRepository", () => {
         await repo.setPreviewReady({ taskId: t.id, ownerId: "pod-other", manifest: manifest(1) }),
       ).toEqual([]);
       expect(await read(t.id)).toEqual({ preview_manifest: null, preview_ready_at: null });
+    });
+  });
+
+  describe("clearStaleSandboxForPreviewWake", () => {
+    const read = async (id: string) => {
+      const [row] = await db.execute(
+        sql`SELECT sandbox_id, owner_id, heartbeat_at FROM tasks WHERE id = ${id}`,
+      );
+      return row;
+    };
+    const held = {
+      ownerId: "pod-a",
+      heartbeatAt: new Date(),
+      sandboxId: "sbx-old",
+      pvcName: "vol-1",
+    };
+
+    it("drops the sandbox and the lease, so a pending wake makes the task claimable", async () => {
+      const t = await insertTask(held);
+      await insertInboxRow(t.id);
+      const claim = () =>
+        repo.claimNext({
+          ownerId: "pod-b",
+          leaseTimeoutMs: 60_000,
+          maxConcurrentSandboxes: 100,
+          sources: ALL_SOURCES,
+        });
+      // Held by a live lease: not claimable.
+      expect(await claim()).toBeNull();
+      expect(
+        await repo.clearStaleSandboxForPreviewWake({ taskId: t.id, sandboxId: "sbx-old" }),
+      ).toEqual([{ id: t.id }]);
+      expect(await read(t.id)).toEqual({ sandbox_id: null, owner_id: null, heartbeat_at: null });
+      const claimed = await claim();
+      expect(claimed).toMatchObject({ id: t.id, sandboxId: null, pvcName: "vol-1" });
+    });
+
+    it("changes nothing when the task has another sandbox by now, or no volume", async () => {
+      const moved = await insertTask({ ...held, sandboxId: "sbx-new" });
+      expect(
+        await repo.clearStaleSandboxForPreviewWake({ taskId: moved.id, sandboxId: "sbx-old" }),
+      ).toEqual([]);
+      expect(await read(moved.id)).toMatchObject({ sandbox_id: "sbx-new", owner_id: "pod-a" });
+
+      const noVolume = await insertTask({ ...held, pvcName: null });
+      expect(
+        await repo.clearStaleSandboxForPreviewWake({ taskId: noVolume.id, sandboxId: "sbx-old" }),
+      ).toEqual([]);
+      expect(await read(noVolume.id)).toMatchObject({ sandbox_id: "sbx-old", owner_id: "pod-a" });
     });
   });
 

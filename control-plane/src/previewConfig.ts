@@ -13,7 +13,13 @@ export type PreviewConfig = {
   // No trailing slash. The base of the task links that are published, for
   // example "https://devbox.example.com". Empty when preview is off.
   publicBaseUrl: string;
+  // How many preview links may be waiting for a sandbox at once, over all
+  // tasks. Each wake starts a sandbox, so this keeps a burst of opened links
+  // from taking every sandbox slot.
+  maxConcurrentResumes: number;
 };
+
+const DEFAULT_MAX_CONCURRENT_RESUMES = 5;
 
 // A DNS name: labels of letters, digits and hyphens, at least two of them.
 const DOMAIN_RE = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$/;
@@ -49,5 +55,10 @@ export function parsePreviewConfig(env: Record<string, string | undefined>): Pre
       throw new Error("PREVIEW_PUBLIC_BASE_URL must not have a path");
     }
   }
-  return { enabled, gatewayDomain, publicBaseUrl };
+  const rawMax = (env.PREVIEW_MAX_CONCURRENT_RESUMES ?? "").trim();
+  const maxConcurrentResumes = rawMax ? Number(rawMax) : DEFAULT_MAX_CONCURRENT_RESUMES;
+  if (!Number.isInteger(maxConcurrentResumes) || maxConcurrentResumes < 1) {
+    throw new Error("PREVIEW_MAX_CONCURRENT_RESUMES must be a whole number, 1 or more");
+  }
+  return { enabled, gatewayDomain, publicBaseUrl, maxConcurrentResumes };
 }
