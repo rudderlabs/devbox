@@ -30,6 +30,13 @@ type PvcPodStub = {
 const listPodsUsingPvc = mock((_opts: { namespace: string; pvcName: string }) =>
   Promise.resolve([] as PvcPodStub[]),
 );
+const getSandboxPodStatus = mock(() =>
+  Promise.resolve({ exists: true, oomKilled: false } as {
+    exists: boolean;
+    phase?: string;
+    oomKilled: boolean;
+  }),
+);
 mock.module("../../clients/k8s", () => ({
   createPvcFromSnapshot,
   deletePvc,
@@ -37,7 +44,7 @@ mock.module("../../clients/k8s", () => ({
   listPodsUsingPvc,
   getLatestVolumeSnapshotName,
   isK8sNotFoundError,
-  getSandboxPodStatus: mock(() => Promise.resolve({ exists: true, oomKilled: false })),
+  getSandboxPodStatus,
   patchSecret: mock(() => Promise.resolve()),
 }));
 
@@ -220,6 +227,10 @@ describe("SandboxManager", () => {
     );
     listPodsUsingPvc.mockReset();
     listPodsUsingPvc.mockImplementation(() => Promise.resolve([]));
+    getSandboxPodStatus.mockReset();
+    getSandboxPodStatus.mockImplementation(() =>
+      Promise.resolve({ exists: true, oomKilled: false }),
+    );
     sdkManagerInstance.getSandboxInfo.mockReset();
     sdkManagerInstance.getSandboxInfo.mockImplementation(() =>
       Promise.resolve({
@@ -1752,6 +1763,55 @@ describe("SandboxManager", () => {
       );
       expect(listPodsUsingPvc).not.toHaveBeenCalled();
       expect(sandboxCreate).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("isSandboxAlive", () => {
+    const withInfo = (info: SandboxInfoStub | Error) =>
+      sandboxConnect.mockImplementationOnce(() =>
+        Promise.resolve({
+          id: "sbx-1",
+          getInfo: () => (info instanceof Error ? Promise.reject(info) : Promise.resolve(info)),
+        } as never),
+      );
+    const running: SandboxInfoStub = { status: { state: "Running" }, expiresAt: null };
+
+    it("alive: the server says running and the pod has not ended", async () => {
+      withInfo(running);
+      getSandboxPodStatus.mockResolvedValue({ exists: true, phase: "Running", oomKilled: false });
+      expect(await new SandboxManager(baseOpts).isSandboxAlive("sbx-1")).toBe(true);
+    });
+
+    it("not alive: the server still says running, and the pod has ended", async () => {
+      for (const phase of ["Failed", "Succeeded"]) {
+        withInfo(running);
+        getSandboxPodStatus.mockResolvedValue({ exists: true, phase, oomKilled: false });
+        expect(await new SandboxManager(baseOpts).isSandboxAlive("sbx-1")).toBe(false);
+      }
+    });
+
+    it("alive: the pod is absent or could not be read, so the server's answer stands", async () => {
+      withInfo(running);
+      getSandboxPodStatus.mockResolvedValue({ exists: false, oomKilled: false });
+      expect(await new SandboxManager(baseOpts).isSandboxAlive("sbx-1")).toBe(true);
+      withInfo(running);
+      getSandboxPodStatus.mockRejectedValue(new Error("forbidden"));
+      expect(await new SandboxManager(baseOpts).isSandboxAlive("sbx-1")).toBe(true);
+    });
+
+    it("not alive, without a pod read: the server says it ended, or does not know it", async () => {
+      const { SandboxApiException } = await import("@alibaba-group/opensandbox");
+      withInfo({ status: { state: "Terminated" }, expiresAt: null });
+      expect(await new SandboxManager(baseOpts).isSandboxAlive("sbx-1")).toBe(false);
+      withInfo(new SandboxApiException({ statusCode: 404 }));
+      expect(await new SandboxManager(baseOpts).isSandboxAlive("sbx-1")).toBe(false);
+      expect(getSandboxPodStatus).not.toHaveBeenCalled();
+    });
+
+    it("throws when the server could not be asked", async () => {
+      const { SandboxApiException } = await import("@alibaba-group/opensandbox");
+      withInfo(new SandboxApiException({ statusCode: 503 }));
+      await expect(new SandboxManager(baseOpts).isSandboxAlive("sbx-1")).rejects.toThrow();
     });
   });
 

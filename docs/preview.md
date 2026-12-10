@@ -201,7 +201,7 @@ Things to know:
 |---|---|---|
 | live | The sandbox runs and the service answers | Redirects to the service, or lists the services |
 | starting | The sandbox runs and the service does not answer yet | Waits, then opens it. After 30 seconds it asks the plugin to restart the service |
-| waking | The sandbox was removed, or is gone | Wakes it, waits, then opens it |
+| waking | The sandbox was removed, or is gone, or its pod has ended | Stops what is left of the old sandbox, wakes it, waits, then opens it |
 | unavailable | The task never reported a preview | "No preview yet" |
 | failed | A round of the task failed, its assignment or a later one, and its sandbox is gone | "Preview not available", `410`. It is not woken: a new sandbox could run the failed round again. Assign the task again |
 | expired | The task's volume is gone | "Preview expired", `410`. Known from the first wake that finds no volume |

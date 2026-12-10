@@ -50,7 +50,7 @@ describe("preview routes", () => {
         hasFailedRound,
         lastPreviewWake: mock(() => Promise.resolve(null)),
       } as never,
-      { isSandboxAlive, isPortServing } as never,
+      { isSandboxAlive, isPortServing, killSandbox: mock(() => Promise.resolve()) } as never,
       { gatewayDomain: "preview.example.com", maxConcurrentResumes: 5 },
     );
     app = createPreviewRoutes(new PreviewController(service));

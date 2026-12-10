@@ -551,14 +551,22 @@ export class SandboxManager {
 
   // True if the sandbox exists and is in a live state. A 404 (tombstoned id) →
   // false; any other error (transient 5xx) bubbles so the caller can defer.
+  //
+  // The lifecycle API alone is not enough: it can report a sandbox alive for
+  // minutes after its pod Failed (see getSandboxPodStatus). So a sandbox it
+  // calls alive is also checked against its pod, and a pod in a terminal phase
+  // means not alive. An absent pod does not: a new sandbox's pod can be briefly
+  // absent before it schedules. Nor does a pod that could not be read.
   async isSandboxAlive(sandboxId: string): Promise<boolean> {
     try {
       const info = await this.getSandboxInfo(sandboxId);
-      return classifySandboxLiveness(info) === "alive";
+      if (classifySandboxLiveness(info) !== "alive") return false;
     } catch (err) {
       if (SandboxManager.isNotFoundError(err)) return false;
       throw err;
     }
+    const pod = await this.getSandboxPodStatus(sandboxId);
+    return !(pod?.exists && (pod.phase === "Failed" || pod.phase === "Succeeded"));
   }
 
   // OpenSandbox runs each sandbox as a single-replica workload, so the pod for
@@ -1005,9 +1013,9 @@ export class SandboxManager {
 
 // Sandbox state we care about for liveness. With the harness in always-on
 // daemon mode, a Terminated state always means the daemon died unexpectedly.
-// Used by SandboxManager.isSandboxAlive. (The reconcile loop derives liveness
-// from the k8s pod status via getSandboxPodStatus, not from this lifecycle-API
-// classification.)
+// Used by SandboxManager.isSandboxAlive, together with the pod's phase. (The
+// reconcile loop derives liveness from the k8s pod status via
+// getSandboxPodStatus, not from this lifecycle-API classification.)
 export function classifySandboxLiveness(info: SandboxInfo): "alive" | "crashed" | "expired" {
   const now = Date.now();
   if (info.expiresAt instanceof Date && info.expiresAt.getTime() <= now) return "expired";
