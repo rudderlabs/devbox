@@ -150,3 +150,30 @@ describe("patchSecret failures", () => {
     );
   });
 });
+
+describe("getSandboxPodStatus", () => {
+  it("stops a kubectl that does not answer, and throws", async () => {
+    const kubectl = join(dir, "kubectl");
+    writeFileSync(kubectl, "#!/bin/sh\nexec sleep 30\n");
+    chmodSync(kubectl, 0o755);
+    const started = Date.now();
+    const proc = Bun.spawn(
+      [
+        "bun",
+        "-e",
+        `const { getSandboxPodStatus } = await import(${JSON.stringify(CLIENT)});
+         try {
+           await getSandboxPodStatus({ name: "sbx-1-0", namespace: "devbox-sandboxes", timeoutMs: 300 });
+           console.log(JSON.stringify("no error"));
+         } catch (e) { console.log(JSON.stringify(e.message)); }`,
+      ],
+      { env: { ...process.env, KUBECTL_BIN: kubectl }, stdout: "pipe", stderr: "pipe" },
+    );
+    const [stdout, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+    expect(code).toBe(0);
+    expect(JSON.parse(stdout)).toBe(
+      "kubectl get pod sbx-1-0 -n devbox-sandboxes -o json timed out after 0.3s",
+    );
+    expect(Date.now() - started).toBeLessThan(10_000);
+  });
+});

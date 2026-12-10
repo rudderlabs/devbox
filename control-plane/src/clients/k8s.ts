@@ -198,6 +198,8 @@ const SANDBOX_CONTAINER = "sandbox";
 // Label the OpenSandbox controller stamps on every sandbox pod; its value is the
 // lifecycle-API sandbox id.
 const SANDBOX_ID_LABEL = "opensandbox.io/id";
+// How long one read of a sandbox pod's status may take.
+const POD_STATUS_TIMEOUT_MS = 5_000;
 
 export type PodStatus = {
   // false when the pod no longer exists (kubectl NotFound).
@@ -227,13 +229,22 @@ export type PodStatus = {
 // files-unavailable defer loop; this bypasses that record. Throws on a real
 // kubectl/RBAC error (caller treats that as "unknown" and keeps its time-based
 // behaviour); a NotFound is returned as `{exists:false}`, not thrown.
+//
+// kubectl is stopped after `timeoutMs`, and that throws too: a preview request
+// waits on this call, and a slow API server must not hold it or pile up
+// processes.
 export async function getSandboxPodStatus(opts: {
   name: string;
   namespace: string;
+  timeoutMs?: number;
 }): Promise<PodStatus> {
   let out: string;
   try {
-    out = await runKubectl(["get", "pod", opts.name, "-n", opts.namespace, "-o", "json"]);
+    out = await runKubectl(
+      ["get", "pod", opts.name, "-n", opts.namespace, "-o", "json"],
+      undefined,
+      opts.timeoutMs ?? POD_STATUS_TIMEOUT_MS,
+    );
   } catch (err) {
     if (isK8sNotFoundError(err)) return { exists: false, oomKilled: false };
     throw err;

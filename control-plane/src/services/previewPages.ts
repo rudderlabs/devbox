@@ -92,7 +92,7 @@ export const WAKE_HEADER = "x-devbox-preview";
 // wake: 0 for a stopped sandbox, longer for a running one, whose service is
 // most often still starting and needs no repair. Told that too many previews
 // are starting, it asks again every 30 seconds, and so it does when the
-// status says the sandbox is stopped again. After 5 minutes it says so
+// status says the sandbox is stopped again or that a wake still waits. After 5 minutes it says so
 // and keeps asking. After 20 it stops, so a forgotten tab does not ask for
 // ever.
 //
@@ -160,8 +160,10 @@ opens it when it answers.</p>
           return;
         }
         // Stopped again, or the wake never got through: ask once more, at
-        // most every 30 seconds.
-        if ((d.status === "dormant" || d.status === "stale") && Date.now() - lastWake > 30000) {
+        // most every 30 seconds. Also while a wake waits: it can wait for a
+        // sandbox that is gone, and only a wake request takes that one off
+        // the task. For a wake that is simply queued it changes nothing.
+        if ((d.status === "dormant" || d.status === "stale" || d.status === "waking") && Date.now() - lastWake > 30000) {
           requestWake();
         }
         setTimeout(poll, 3000);
