@@ -10,6 +10,7 @@ const WEBHOOK_SECRET = "gh-test-secret";
 const SETTINGS = {
   secret: WEBHOOK_SECRET,
   botLogin: "acme-bot",
+  mentionAliases: [] as string[],
   botUserId: 7,
   trustedOrgs: ["acme"],
   trustedUsers: [] as string[],
@@ -59,6 +60,24 @@ const sign = (body: string, secret: string = WEBHOOK_SECRET) =>
   `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
 
 // ──── parseGithubEvent unit tests ────
+
+describe("mentionRegex", () => {
+  it("matches the bot's login and each alias, as whole names", () => {
+    const re = mentionRegex("acme-bot", ["helper", "old_bot"]);
+    for (const body of ["@acme-bot fix it", "hey @helper, look", "(@OLD_BOT)", "@helper"]) {
+      expect(re.test(body)).toBe(true);
+    }
+    for (const body of ["@helpers", "@helper-two", "mail@helper", "@acme", "helper"]) {
+      expect(re.test(body)).toBe(false);
+    }
+  });
+
+  it("matches only the login when there are no aliases", () => {
+    const re = mentionRegex("acme-bot");
+    expect(re.test("@acme-bot")).toBe(true);
+    expect(re.test("@helper")).toBe(false);
+  });
+});
 
 describe("parseGithubEvent", () => {
   const repo = { name: "r", owner: { login: "o" } };

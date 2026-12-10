@@ -7,6 +7,10 @@ export type GithubConfig = {
   // Login of the GitHub App / bot account. Used for @-mentions and to skip the
   // controller's own events.
   botLogin: string;
+  // Other names a mention may use, next to `@<botLogin>`. For a deployment
+  // whose bot was mentioned by another name before: pull requests opened then
+  // still tell people to use it.
+  mentionAliases: string[];
   // Numeric user id of the bot. Used by the workflow_run trust exemption.
   botUserId: number;
   // Orgs whose members, and logins of users, whose comments the agent trusts.
@@ -42,6 +46,8 @@ export function parseGithubConfig(
   };
 }
 
+const MENTION_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+
 function parseWebhooks(env: Record<string, string | undefined>) {
   const trustedOrgs = parseTrustList(env.GITHUB_TRUSTED_ORGS);
   const trustedUsers = parseTrustList(env.GITHUB_TRUSTED_USERS);
@@ -56,11 +62,23 @@ function parseWebhooks(env: Record<string, string | undefined>) {
     missing.push("GITHUB_TRUSTED_ORGS or GITHUB_TRUSTED_USERS");
   }
   if (missing.length > 0) throw missingError("GITHUB_WEBHOOKS_ENABLED", missing);
+  // Checked here, not where the mention pattern is built: a bad name fails
+  // startup. A leading "@" is allowed, since that is how a mention is written.
+  const mentionAliases = parseTrustList(env.GITHUB_BOT_MENTION_ALIASES).map((a) =>
+    a.replace(/^@/, ""),
+  );
+  const badAlias = mentionAliases.find((a) => !MENTION_NAME.test(a));
+  if (badAlias !== undefined) {
+    throw new Error(
+      `GITHUB_BOT_MENTION_ALIASES: "${badAlias}" is not a name a mention can use (letters, digits, "-" and "_")`,
+    );
+  }
   const botUserId = Number(rawBotUserId);
   if (!Number.isFinite(botUserId)) throw new Error("GITHUB_BOT_USER_ID must be a number");
   return {
     secret: secret as string,
     botLogin: botLogin as string,
+    mentionAliases,
     botUserId,
     trustedOrgs,
     trustedUsers,
