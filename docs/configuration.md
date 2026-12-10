@@ -823,6 +823,7 @@ These are the forwarded `HARNESS_*` variables worth knowing. Empty counts as uns
 | `HARNESS_SYNC_REPOS_BEFORE_PLANNING` | `true` | `false` skips fetching the latest commits before planning. |
 | `HARNESS_POLL_INTERVAL_SECONDS` | `1.0` | How often the harness checks its inbox. |
 | `HARNESS_PREVIEW_KILL_SWITCH` | | `true` makes the harness ignore the preview config in a sandbox, so no plugin reports a [preview](plugins.md#report-a-preview). A task's volume keeps that config, so this is how previews are turned off in sandboxes made again from a volume. |
+| `HARNESS_LEGACY_BRANCH_PREFIXES` | | Branch prefixes of an earlier harness, comma-separated, for example `harness/`. The agent treats a branch with one of them as its own, like `devbox/`, so a follow-up round on a task moved over from that harness still pushes to its branch. New branches always get `devbox/`. |
 | `HARNESS_PLUGINS_ENABLED` | `true` | `false` runs no [harness plugin](plugins.md). |
 | `HARNESS_PLUGINS` | every installed plugin | The [harness plugins](plugins.md) that run, comma-separated and in that order. |
 | `HARNESS_DEEPAGENTS_MODEL_TIMEOUT_SECONDS` | `180` | How long a model response may stay silent before the request fails and is retried. |

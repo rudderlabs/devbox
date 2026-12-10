@@ -11,6 +11,7 @@ from harness.env_flags import (
     classifier_skip_orientation_enabled,
     deepagents_event_streaming_enabled,
     distillation_enabled,
+    harness_branch_prefixes,
     int_env,
     knowledge_dir_relative_path,
 )
@@ -140,3 +141,21 @@ class TestIntEnv(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestHarnessBranchPrefixes(unittest.TestCase):
+    def test_only_devbox_by_default(self) -> None:
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(harness_branch_prefixes(), ("devbox/",))
+        with patch.dict(
+            os.environ, {"HARNESS_LEGACY_BRANCH_PREFIXES": " , "}, clear=True
+        ):
+            self.assertEqual(harness_branch_prefixes(), ("devbox/",))
+
+    def test_legacy_prefixes_are_added_and_always_end_in_a_slash(self) -> None:
+        with patch.dict(
+            os.environ,
+            {"HARNESS_LEGACY_BRANCH_PREFIXES": "harness/, bot ,devbox/,/"},
+            clear=True,
+        ):
+            self.assertEqual(harness_branch_prefixes(), ("devbox/", "harness/", "bot/"))

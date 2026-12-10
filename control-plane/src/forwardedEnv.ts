@@ -34,6 +34,8 @@ export const FORWARDED_HARNESS_ENV_NAMES = [
   // Makes the harness ignore the preview config on a task's volume. For
   // turning previews off in sandboxes that are made again from a volume.
   "HARNESS_PREVIEW_KILL_SWITCH",
+  // Branch prefixes of an earlier harness, for tasks moved over from it.
+  "HARNESS_LEGACY_BRANCH_PREFIXES",
   "HARNESS_EXP_CLASSIFIER_SKIP_ORIENTATION",
   "HARNESS_EXP_DEEPAGENTS_EVENT_STREAMING",
 ] as const;

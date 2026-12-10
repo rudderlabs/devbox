@@ -71,6 +71,24 @@ def knowledge_dir_for_scope(
     return knowledge_dir
 
 
+def harness_branch_prefixes() -> tuple[str, ...]:
+    """Return the prefixes that mark a branch as the harness's own.
+
+    ``devbox/`` always, plus each entry of ``HARNESS_LEGACY_BRANCH_PREFIXES``
+    (comma-separated). The setting is for a deployment that moves over tasks
+    whose branches an earlier harness named differently: follow-up rounds on
+    those tasks must still push to their branches. New branches always get
+    ``devbox/``. An entry without a trailing slash gets one, so ``ma`` can never
+    make ``main`` a harness branch.
+    """
+    prefixes = ["devbox/"]
+    for entry in os.environ.get("HARNESS_LEGACY_BRANCH_PREFIXES", "").split(","):
+        prefix = entry.strip().strip("/")
+        if prefix:
+            prefixes.append(f"{prefix}/")
+    return tuple(dict.fromkeys(prefixes))
+
+
 def bool_env(name: str, *, default: bool = False) -> bool:
     """Return the boolean value of env var *name* (truthy = 1/true/yes/on).
 
