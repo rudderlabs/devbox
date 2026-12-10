@@ -202,6 +202,8 @@ services:
       # No devbox.config.json setting: from the shell `bun run up` runs in.
       # Empty keeps the default cap of 20.
       GITHUB_CI_RESULT_MAX_PER_TASK: ${GITHUB_CI_RESULT_MAX_PER_TASK:-}
+      # No devbox.config.json setting either. Empty means no other names.
+      GITHUB_BOT_MENTION_ALIASES: ${GITHUB_BOT_MENTION_ALIASES:-}
       GITLAB_CI_RESULT_MAX_PER_TASK: ${GITLAB_CI_RESULT_MAX_PER_TASK:-}
       GITHUB_TRUSTED_ORGS: ${GITHUB_TRUSTED_ORGS:-}
       GITHUB_TRUSTED_USERS: ${GITHUB_TRUSTED_USERS:-}

@@ -758,7 +758,7 @@ way.
 | `GITHUB_WEBHOOKS_ENABLED` | | `true` turns on `POST /webhook/github`. Set with the GitHub App enabled. |
 | `GITHUB_WEBHOOK_SECRET` | | The App's webhook secret, which signs each delivery. |
 | `GITHUB_BOT_LOGIN`, `GITHUB_BOT_USER_ID` | | The App's slug and its bot's numeric user ID. Events from the bot itself, and on pull requests it did not open, are dropped. |
-| `GITHUB_BOT_MENTION_ALIASES` | | Other names a mention may use, comma-separated, next to `@<GITHUB_BOT_LOGIN>`. For a deployment whose agent was mentioned by another name before: pull requests opened then still tell people to use it. Set it through `extraEnv`. A value that is not a name (letters, digits, `-`, `_`) fails startup. |
+| `GITHUB_BOT_MENTION_ALIASES` | | Other names a mention may use, comma-separated, next to `@<GITHUB_BOT_LOGIN>`. For a deployment whose agent was mentioned by another name before: pull requests opened then still tell people to use it. Environment only: on Compose, set it in the shell you run `bun run up` from; on Kubernetes, with `extraEnv`. A value that is not a name (letters, digits, `-`, `_`) fails startup. |
 | `GITHUB_CI_RESULT_ENABLED` | | `true` sends a failed CI run on a task's pull request to the task. The setting `integrations.githubApp.ciResults` sets it. |
 | `GITHUB_CI_RESULT_MAX_PER_TASK` | `20` | The most CI failures sent to one task; `0` or negative means no cap. Environment only: on Compose, set it in the shell you run `bun run up` from; on Kubernetes, with `extraEnv`. |
 | `GITLAB_CI_RESULT_MAX_PER_TASK` | `20` | The same cap for failed GitLab pipelines, counted on its own. Environment only, set the same way. |
