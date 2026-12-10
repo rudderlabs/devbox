@@ -76,8 +76,9 @@ def harness_branch_prefixes() -> tuple[str, ...]:
 
     ``devbox/`` always, plus each entry of ``HARNESS_LEGACY_BRANCH_PREFIXES``
     (comma-separated). The setting is for a deployment that moves over tasks
-    whose branches an earlier harness named differently: follow-up rounds on
-    those tasks must still push to their branches. New branches always get
+    whose branches an earlier harness named differently: after a follow-up
+    round on such a task, the knowledge commit must still go to its branch. New
+    branches always get
     ``devbox/``. An entry without a trailing slash gets one, so ``ma`` can never
     make ``main`` a harness branch.
     """

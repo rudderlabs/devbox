@@ -175,9 +175,7 @@ class TestHarnessBranch(unittest.TestCase):
             self.assertTrue(git.is_harness_branch("devbox/ENG-1-fix"))
             self.assertFalse(git.is_harness_branch("harness-tools"))
 
-    def test_a_follow_up_round_pushes_to_a_legacy_branch_only_when_configured(
-        self,
-    ) -> None:
+    def test_a_commit_goes_to_a_legacy_branch_only_when_configured(self) -> None:
         repo = Path("/tmp/repo")
         with (
             mock.patch.dict(os.environ, {}, clear=True),
