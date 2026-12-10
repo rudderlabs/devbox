@@ -9,11 +9,15 @@ import type { SandboxManager } from "./sandboxManager.service";
 // task row and the sandbox, never stored:
 //   unknown     — no such task.
 //   unavailable — the task has never reported a preview.
-//   live        — the task has a sandbox and it is running.
+//   live        — the task has a sandbox and it is running: the server says
+//                 so, and its pod has not ended.
 //   checking    — the task names a sandbox, and asking about it failed. It may
 //                 well be running, so nothing is concluded yet.
 //   waking      — a wake is queued and no sandbox has been handed it yet.
-//   stale       — the task names a sandbox that is gone. Its volume remains.
+//                 The task can still name a sandbox that is gone
+//                 (`deadSandboxId`): the wake waits for that one.
+//   stale       — the task names a sandbox that is gone, or whose pod has
+//                 ended. Its volume remains.
 //   dormant     — the task has no sandbox. Its volume remains.
 //   failed      — a round of the task failed: its assignment, or a comment,
 //                 review or CI round. Its preview is not brought back: the
@@ -31,7 +35,7 @@ export type PreviewState =
   | { kind: "unavailable"; task: Task }
   | { kind: "live"; task: Task; manifest: PreviewManifest; sandboxId: string }
   | { kind: "checking"; task: Task; manifest: PreviewManifest }
-  | { kind: "waking"; task: Task; manifest: PreviewManifest }
+  | { kind: "waking"; task: Task; manifest: PreviewManifest; deadSandboxId?: string }
   | { kind: "stale"; task: Task; manifest: PreviewManifest; sandboxId: string }
   | { kind: "dormant"; task: Task; manifest: PreviewManifest }
   | { kind: "failed"; task: Task }
@@ -96,7 +100,10 @@ export class PreviewService {
       | "lastPreviewWake"
       | "hasFailedRound"
     >,
-    private sandboxManager: Pick<SandboxManager, "isSandboxAlive" | "isPortServing">,
+    private sandboxManager: Pick<
+      SandboxManager,
+      "isSandboxAlive" | "isPortServing" | "killSandbox"
+    >,
     private opts: PreviewServiceOptions,
   ) {
     this.now = opts.now ?? Date.now;
@@ -195,7 +202,12 @@ export class PreviewService {
     // A wake that waits for its sandbox. A delivered one has a sandbox, and
     // was answered above as live.
     if (await this.inboxRepo.hasPendingPreviewWake(taskId)) {
-      return { kind: "waking", task, manifest };
+      return {
+        kind: "waking",
+        task,
+        manifest,
+        ...(staleSandboxId ? { deadSandboxId: staleSandboxId } : {}),
+      };
     }
     if (unsure) return { kind: "checking", task, manifest };
     if (!task.pvcName) return { kind: "expired" };
@@ -234,6 +246,13 @@ export class PreviewService {
       case "expired":
         return this.wakeResult(taskId, state.kind, state.kind);
       case "waking":
+        // The queued wake waits for a sandbox that is gone. Taking that one
+        // off the task is all it needs: the row is there already.
+        if (state.deadSandboxId) {
+          const dropped = await this.dropDeadSandbox(taskId, state.deadSandboxId);
+          return this.wakeResult(taskId, "already_waking", state.kind, { dropped });
+        }
+        return this.wakeResult(taskId, "already_waking", state.kind);
       case "checking":
         return this.wakeResult(taskId, "already_waking", state.kind);
       case "live": {
@@ -265,16 +284,10 @@ export class PreviewService {
       }
     }
 
-    if (state.kind === "stale") {
-      const cleared = await this.taskRepo.clearStaleSandboxForPreviewWake({
-        taskId,
-        sandboxId: state.sandboxId,
-      });
-      // The task loop or another wake got there first. Nothing is queued
-      // against a task that may have a sandbox again; the page asks again.
-      if (cleared.length === 0) {
-        return this.wakeResult(taskId, "already_waking", state.kind, { lostRace: true });
-      }
+    // Nothing is queued against a task that still names its old sandbox, or
+    // that may have a new one already; the page asks again.
+    if (state.kind === "stale" && !(await this.dropDeadSandbox(taskId, state.sandboxId))) {
+      return this.wakeResult(taskId, "already_waking", state.kind, { lostRace: true });
     }
 
     const at = this.now();
@@ -293,6 +306,31 @@ export class PreviewService {
       mode,
       ...(target ? { targetService: target } : {}),
     });
+  }
+
+  // Stops a sandbox that no longer runs and takes it off the task, so the
+  // task is claimed and its sandbox made again from the volume. False when
+  // nothing was taken off: the stop failed, or the task loop or another wake
+  // got there first.
+  //
+  // The stop comes first. The server can still hold a sandbox whose pod has
+  // ended, and can start that pod again later. A new sandbox made meanwhile
+  // would then share the volume with it. A sandbox the server no longer knows
+  // needs no stop, and killSandbox returns for it.
+  private async dropDeadSandbox(taskId: string, sandboxId: string): Promise<boolean> {
+    try {
+      await this.sandboxManager.killSandbox(sandboxId);
+    } catch (err) {
+      logger.warn("preview: could not stop the dead sandbox; the wake waits", {
+        event: "preview.dead_sandbox_kill_failed",
+        taskId,
+        sandboxId,
+        message: err instanceof Error ? err.message : String(err),
+      });
+      return false;
+    }
+    const cleared = await this.taskRepo.clearStaleSandboxForPreviewWake({ taskId, sandboxId });
+    return cleared.length > 0;
   }
 
   private wakeResult(

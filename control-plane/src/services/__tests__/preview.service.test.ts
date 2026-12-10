@@ -25,6 +25,7 @@ describe("PreviewService", () => {
   let getById: ReturnType<typeof mock>;
   let isSandboxAlive: ReturnType<typeof mock>;
   let isPortServing: ReturnType<typeof mock>;
+  let killSandbox: ReturnType<typeof mock>;
   let hasPendingPreviewWake: ReturnType<typeof mock>;
   let appendPreviewWakeIfAbsent: ReturnType<typeof mock>;
   let countPendingPreviewResumes: ReturnType<typeof mock>;
@@ -38,6 +39,7 @@ describe("PreviewService", () => {
     getById = mock(() => Promise.resolve(task()));
     isSandboxAlive = mock(() => Promise.resolve(true));
     isPortServing = mock(() => Promise.resolve(true));
+    killSandbox = mock(() => Promise.resolve());
     now = 1_000_000;
     hasPendingPreviewWake = mock(() => Promise.resolve(false));
     appendPreviewWakeIfAbsent = mock(() => Promise.resolve({ id: "wake-1" }));
@@ -54,7 +56,7 @@ describe("PreviewService", () => {
         lastPreviewWake,
         hasFailedRound,
       } as never,
-      { isSandboxAlive, isPortServing } as never,
+      { isSandboxAlive, isPortServing, killSandbox } as never,
       { gatewayDomain: "preview.example.com", maxConcurrentResumes: 2, now: () => now },
     );
   });
@@ -230,14 +232,53 @@ describe("PreviewService", () => {
       expect(await service.wake(ID)).toBe("woken");
     });
 
-    it("a stale sandbox is dropped from the task first, then the resume is queued", async () => {
+    it("a stale sandbox is stopped and dropped from the task first, then the resume is queued", async () => {
       isSandboxAlive.mockResolvedValue(false);
+      const order: string[] = [];
+      killSandbox.mockImplementation(() => {
+        order.push("kill");
+        return Promise.resolve();
+      });
+      clearStaleSandboxForPreviewWake.mockImplementation(() => {
+        order.push("clear");
+        return Promise.resolve([{ id: ID }]);
+      });
       expect(await service.wake(ID)).toBe("woken");
+      expect(killSandbox).toHaveBeenCalledWith("sbx-1");
       expect(clearStaleSandboxForPreviewWake).toHaveBeenCalledWith({
         taskId: ID,
         sandboxId: "sbx-1",
       });
+      expect(order).toEqual(["kill", "clear"]);
       expect(queued().payload.mode).toBe("resume");
+    });
+
+    it("a stale sandbox that could not be stopped stays on the task, and nothing is queued", async () => {
+      isSandboxAlive.mockResolvedValue(false);
+      killSandbox.mockRejectedValue(new Error("server down"));
+      expect(await service.wake(ID)).toBe("already_waking");
+      expect(clearStaleSandboxForPreviewWake).not.toHaveBeenCalled();
+      expect(appendPreviewWakeIfAbsent).not.toHaveBeenCalled();
+    });
+
+    it("a queued wake that waits for a sandbox that is gone gets that sandbox dropped, and no second row", async () => {
+      isSandboxAlive.mockResolvedValue(false);
+      hasPendingPreviewWake.mockResolvedValue(true);
+      expect(await service.wake(ID)).toBe("already_waking");
+      expect(killSandbox).toHaveBeenCalledWith("sbx-1");
+      expect(clearStaleSandboxForPreviewWake).toHaveBeenCalledWith({
+        taskId: ID,
+        sandboxId: "sbx-1",
+      });
+      expect(appendPreviewWakeIfAbsent).not.toHaveBeenCalled();
+    });
+
+    it("a queued wake for a task with no sandbox touches no sandbox", async () => {
+      hasPendingPreviewWake.mockResolvedValue(true);
+      getById.mockResolvedValue(task({ sandboxId: null }));
+      expect(await service.wake(ID)).toBe("already_waking");
+      expect(killSandbox).not.toHaveBeenCalled();
+      expect(clearStaleSandboxForPreviewWake).not.toHaveBeenCalled();
     });
 
     it("a stale sandbox someone else already dealt with queues nothing", async () => {
@@ -251,6 +292,7 @@ describe("PreviewService", () => {
       isSandboxAlive.mockResolvedValue(false);
       countPendingPreviewResumes.mockResolvedValue(2);
       expect(await service.wake(ID)).toBe("capacity");
+      expect(killSandbox).not.toHaveBeenCalled();
       expect(clearStaleSandboxForPreviewWake).not.toHaveBeenCalled();
     });
 
