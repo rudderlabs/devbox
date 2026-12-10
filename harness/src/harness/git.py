@@ -26,7 +26,11 @@ from harness.codehost import (
     parse_remote_url,
     remote_origin_url,
 )
-from harness.env_flags import bool_env, knowledge_dir_relative_path
+from harness.env_flags import (
+    bool_env,
+    harness_branch_prefixes,
+    knowledge_dir_relative_path,
+)
 from harness.paths import WORKSPACE
 from harness.plan_utils import (
     knowledge_subpaths_for_component_paths,
@@ -465,6 +469,11 @@ def sync_current_branch_from_origin(repo_path: Path) -> str:
     return branch
 
 
+def is_harness_branch(branch: str) -> bool:
+    """True when the harness made *branch*: see ``harness_branch_prefixes``."""
+    return branch.startswith(harness_branch_prefixes())
+
+
 def commit_one_repo(
     repo: Path,
     *,
@@ -487,7 +496,7 @@ def commit_one_repo(
         raise CommitPublishError(str(e)) from e
     # Refuse to branch off someone else's harness branch — but resuming onto our
     # own deterministic target branch is legitimate.
-    if current_branch.startswith("devbox/") and current_branch != branch_name:
+    if is_harness_branch(current_branch) and current_branch != branch_name:
         raise CommitPublishError(
             f"Refusing to create {branch_name} from existing harness branch {current_branch}",
             branch=current_branch,
@@ -504,7 +513,7 @@ def commit_one_repo(
         # the remote, else the default branch. (After a resume the working tree may
         # already be on our harness branch, so we cannot derive base from it.)
         if (
-            not current_branch.startswith("devbox/")
+            not is_harness_branch(current_branch)
             and client.get_ref_sha(owner, name, f"heads/{current_branch}") is not None
         ):
             pr_base = current_branch
@@ -962,13 +971,13 @@ def sync_all_repos_from_origin(workspace: Path) -> list[Path]:
 def update_existing_branch(repo: Path, *, commit_message: str) -> dict[str, str]:
     """Commit + push to the existing harness branch — the comment-round path.
 
-    Pre-conditions: HEAD is already a `devbox/` branch and the working tree is
+    Pre-conditions: HEAD is already a harness branch and the working tree is
     dirty (the caller checked via has_working_tree_changes). No branch-create,
     no PR-create, no collision checks. Returns {commit_sha, branch}. Raises
     CommitPublishError on a non-harness HEAD, a clean tree, or a push failure.
     """
     branch = _git_current_branch(repo)
-    if not branch.startswith("devbox/"):
+    if not is_harness_branch(branch):
         raise CommitPublishError(
             f"Expected harness branch in {repo}, got {branch}",
             branch=branch,
@@ -1014,7 +1023,7 @@ def push_clean_commit_if_ahead(
     ``commit_message``.
     """
     branch = _git_current_branch(repo_path)
-    if not branch.startswith("devbox/"):
+    if not is_harness_branch(branch):
         return None
     upstream = run_cmd(
         [

@@ -161,6 +161,47 @@ class TestGitHelpers(unittest.TestCase):
         )
 
 
+class TestHarnessBranch(unittest.TestCase):
+    def test_only_devbox_branches_by_default(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertTrue(git.is_harness_branch("devbox/ENG-1-fix"))
+            self.assertFalse(git.is_harness_branch("harness/ENG-1-fix"))
+            self.assertFalse(git.is_harness_branch("main"))
+
+    def test_a_legacy_prefix_makes_its_branches_harness_branches(self) -> None:
+        env = {"HARNESS_LEGACY_BRANCH_PREFIXES": "harness"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertTrue(git.is_harness_branch("harness/ENG-1-fix"))
+            self.assertTrue(git.is_harness_branch("devbox/ENG-1-fix"))
+            self.assertFalse(git.is_harness_branch("harness-tools"))
+
+    def test_a_commit_goes_to_a_legacy_branch_only_when_configured(self) -> None:
+        repo = Path("/tmp/repo")
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch.object(git, "_git_current_branch", return_value="harness/x"),
+            mock.patch.object(git, "run_cmd") as run_cmd,
+            self.assertRaisesRegex(git.CommitPublishError, "Expected harness branch"),
+        ):
+            git.update_existing_branch(repo, commit_message="m")
+        run_cmd.assert_not_called()
+
+        env = {"HARNESS_LEGACY_BRANCH_PREFIXES": "harness/"}
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(git, "_git_current_branch", return_value="harness/x"),
+            mock.patch.object(git, "_git_has_staged_changes", return_value=True),
+            mock.patch.object(git, "_git_head_sha", return_value="abc"),
+            mock.patch.object(git, "commit_identity_env", return_value={}),
+            mock.patch.object(
+                git, "run_cmd", return_value=mock.Mock(returncode=0)
+            ) as run_cmd,
+        ):
+            result = git.update_existing_branch(repo, commit_message="m")
+        self.assertEqual(result, {"commit_sha": "abc", "branch": "harness/x"})
+        self.assertEqual(run_cmd.call_args_list[-1].args[0][-1], "push")
+
+
 class TestGitHubClientPagination(unittest.TestCase):
     def test_list_issue_comments_fetches_all_pages(self) -> None:
         client = git.GitHubClient(token="t")
