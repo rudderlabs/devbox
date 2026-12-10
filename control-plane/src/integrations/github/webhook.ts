@@ -65,9 +65,11 @@ export type ParsedGitHubEvent =
       repo: string;
     };
 
-// Mention trigger, built from the configured bot login: `@<botLogin>`.
-export function mentionRegex(botLogin: string): RegExp {
-  return new RegExp(`(?<![A-Za-z0-9_])@${escapeRegExp(botLogin)}(?![A-Za-z0-9_-])`, "i");
+// Mention trigger, built from the configured bot login: `@<botLogin>`, or
+// `@<alias>` for each of the configured aliases.
+export function mentionRegex(botLogin: string, aliases: readonly string[] = []): RegExp {
+  const names = [botLogin, ...aliases].map(escapeRegExp).join("|");
+  return new RegExp(`(?<![A-Za-z0-9_])@(?:${names})(?![A-Za-z0-9_-])`, "i");
 }
 const HEX_SHA256 = /^[0-9a-f]{64}$/i;
 
@@ -342,7 +344,7 @@ export class GitHubWebhookController {
     private readonly log: Logger,
     private readonly now: () => number = Date.now,
   ) {
-    this.mention = mentionRegex(settings.botLogin);
+    this.mention = mentionRegex(settings.botLogin, settings.mentionAliases);
     this.botPayloadLogin = `${settings.botLogin}[bot]`;
   }
 

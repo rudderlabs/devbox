@@ -18,6 +18,7 @@ describe("parseGithubConfig", () => {
     expect(parseGithubConfig({ ...ON, GITHUB_TRUSTED_ORGS: "acme" })).toEqual({
       secret: "hook",
       botLogin: "my-bot",
+      mentionAliases: [],
       botUserId: 42,
       trustedOrgs: ["acme"],
       trustedUsers: ["alice"],
@@ -50,6 +51,19 @@ describe("parseGithubConfig", () => {
         "GITHUB_WEBHOOKS_ENABLED is true but these are missing: GITHUB_TRUSTED_ORGS or GITHUB_TRUSTED_USERS",
       ),
     );
+  });
+
+  it("GITHUB: reads mention aliases, with or without the @", () => {
+    const config = parseGithubConfig({ ...ON, GITHUB_BOT_MENTION_ALIASES: "@helper, old_bot" });
+    expect(config?.mentionAliases).toEqual(["helper", "old_bot"]);
+  });
+
+  it("GITHUB: refuses a mention alias that is not a name", () => {
+    for (const bad of ["a|b", "@@x", "-x", ".*"]) {
+      expect(() => parseGithubConfig({ ...ON, GITHUB_BOT_MENTION_ALIASES: bad })).toThrow(
+        /GITHUB_BOT_MENTION_ALIASES/,
+      );
+    }
   });
 
   it("GITHUB: off ignores its settings", () => {
