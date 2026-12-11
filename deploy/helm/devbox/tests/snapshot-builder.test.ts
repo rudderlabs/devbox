@@ -81,4 +81,28 @@ describe("snapshot builder install hook", () => {
     expect(prefixOf(docs["Job/devbox-sandboxes/devbox-snapshot-builder-install"]?.spec.template.spec)).toBe(prefix);
     expect(prefixOf(docs["Deployment/devbox/devbox-control-plane"]?.spec.template.spec)).toBe(prefix);
   });
+
+  // Another job in the sandbox namespace may build the snapshots tasks start
+  // from. The builder must keep its own prefix then: it prunes by it, and with
+  // the other job's prefix it would delete that job's snapshots.
+  it.each([
+    [["workspace.snapshotNamePrefix=other-repos-"], "repos-", "other-repos-"],
+    [["workspace.snapshotNamePrefix=other-repos-", "snapshotBuilder.namePrefix=team-a-repos-"], "team-a-repos-", "other-repos-"],
+    [["workspace.snapshotNamePrefix="], "repos-", "repos-"],
+    [["workspace.snapshotNamePrefix=null", "snapshotBuilder.namePrefix=team-a-repos-"], "team-a-repos-", "team-a-repos-"],
+  ] as [string[], string, string][])(
+    "lets the control plane restore from another prefix and leaves the builder's alone (%p)",
+    async (set, builderPrefix, restorePrefix) => {
+      const docs = await renderWith(["base.yaml"], set);
+      const prefixOf = (podSpec: { containers: { env: { name: string; value?: string }[] }[] } | undefined) =>
+        podSpec?.containers[0].env.find((e) => e.name === "SNAPSHOT_NAME_PREFIX")?.value;
+      expect(prefixOf(docs["CronJob/devbox-sandboxes/devbox-snapshot-builder"]?.spec.jobTemplate.spec.template.spec)).toBe(builderPrefix);
+      expect(prefixOf(docs["Job/devbox-sandboxes/devbox-snapshot-builder-install"]?.spec.template.spec)).toBe(builderPrefix);
+      expect(prefixOf(docs["Deployment/devbox/devbox-control-plane"]?.spec.template.spec)).toBe(restorePrefix);
+    },
+  );
+
+  it("refuses a restore prefix that is not a name prefix", async () => {
+    await expect(renderWith(["base.yaml"], ["workspace.snapshotNamePrefix=Other_Repos"])).rejects.toThrow(/snapshotNamePrefix/);
+  });
 });

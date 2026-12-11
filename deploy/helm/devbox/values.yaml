@@ -14,6 +14,13 @@ storage:
 workspace:
   # -- Size of each task's workspace and of the snapshot builder's scratch volume.
   size: 15Gi
+  # -- Start of the names of the repo snapshots the control plane restores
+  # task workspaces from. Empty: `snapshotBuilder.namePrefix`, the snapshots
+  # the chart's builder makes. Set it only when another job in the sandbox
+  # namespace builds the snapshots tasks start from, under a prefix of its
+  # own. The chart's builder then still makes and prunes snapshots under
+  # `snapshotBuilder.namePrefix`, and no task starts from them.
+  snapshotNamePrefix: ""
 
 # -- Required. Repos the agent works on: [{url: "https://github.com/<owner>/<repo>.git", branch: main}].
 # With gitlab.baseUrl, a repo may also be "<gitlab.baseUrl>/<group>[/<subgroup>]/<project>.git".
