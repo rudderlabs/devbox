@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, mock } from "bun:test";
+import { beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import type { PvcPod } from "../../clients/k8s";
 import {
   PvcNotFoundError,
@@ -151,9 +151,9 @@ mock.module("@alibaba-group/opensandbox", () => ({
   SandboxManager: { create: () => sdkManagerInstance },
 }));
 
-const { SandboxManager, K8S_EGRESS_ENV, isProxyConnectError } = await import(
-  "../sandboxManager.service"
-);
+const { SandboxManager, K8S_EGRESS_ENV, isProxyConnectError, HARNESS_INTERNAL_EVENT_TYPES } =
+  await import("../sandboxManager.service");
+const { logger } = await import("../../logger");
 const { pickForwardedEnv } = await import("../../forwardedEnv");
 const { sandboxExtraEnvNameError } = await import("../../sandboxConfig");
 
@@ -1146,6 +1146,109 @@ describe("SandboxManager", () => {
       ].join("\n");
       const events = await mgrWith(raw).readEvents("sbx", 1);
       expect(events.map((e) => e.seq)).toEqual([2, 3]);
+    });
+
+    // The whole file is read on every poll. Before this was checked, each bad
+    // line was warned about again on every poll while the sandbox lived.
+    describe("what it warns about", () => {
+      const good = (seq: number) =>
+        JSON.stringify({
+          seq,
+          ts: "t",
+          type: "agent_thought",
+          inbox_id: "i",
+          target_id: "tgt",
+          body: "ok",
+        });
+      const warnings = async (raw: string, sinceSeq: number) => {
+        const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+        try {
+          const events = await mgrWith(raw).readEvents("sbx", sinceSeq);
+          return { seqs: events.map((e) => e.seq), calls: warn.mock.calls };
+        } finally {
+          warn.mockRestore();
+        }
+      };
+
+      it("passes over the harness's own bookkeeping events without a warning", async () => {
+        const raw = [
+          good(1),
+          JSON.stringify({ seq: 2, ts: "t", type: "followup_agent_finished", inbox_id: "i" }),
+          JSON.stringify({
+            seq: 3,
+            ts: "t",
+            type: "post_code_round_repo_heads",
+            inbox_id: "i",
+            repo_heads: { app: "abc" },
+          }),
+          JSON.stringify({
+            seq: 4,
+            ts: "t",
+            type: "post_code_round_distillation_completed",
+            inbox_id: "i",
+            changed_repo_names: ["app"],
+          }),
+          good(5),
+        ].join("\n");
+        const { seqs, calls } = await warnings(raw, 0);
+        expect(seqs).toEqual([1, 5]);
+        expect(calls).toEqual([]);
+      });
+
+      it("warns about a malformed event above the cursor", async () => {
+        const raw = [good(1), JSON.stringify({ seq: 2, ts: "t", type: "no_such_event" })].join(
+          "\n",
+        );
+        const { seqs, calls } = await warnings(raw, 0);
+        expect(seqs).toEqual([1]);
+        expect(calls).toEqual([
+          [
+            "readEvents: dropping malformed events.jsonl event",
+            { sandboxId: "sbx", lineIndex: 1, eventType: "no_such_event" },
+          ],
+        ]);
+      });
+
+      it("does not warn again about a malformed event at or below the cursor", async () => {
+        const raw = [
+          good(1),
+          JSON.stringify({ seq: 2, ts: "t", type: "no_such_event" }),
+          good(3),
+        ].join("\n");
+        const { seqs, calls } = await warnings(raw, 3);
+        expect(seqs).toEqual([]);
+        expect(calls).toEqual([]);
+      });
+
+      it("still warns about an event with no usable seq, whatever the cursor", async () => {
+        const raw = [good(1), JSON.stringify({ ts: "t", type: "agent_thought" }), good(3)].join(
+          "\n",
+        );
+        const { seqs, calls } = await warnings(raw, 3);
+        expect(seqs).toEqual([]);
+        expect(calls).toHaveLength(1);
+      });
+
+      // The three names are written by the harness; a rename there has to be
+      // made here too, or the warnings come back.
+      it("lists exactly the event types the harness keeps for itself", async () => {
+        const read = (file: string) =>
+          Bun.file(new URL(`../../../../harness/src/harness/${file}`, import.meta.url)).text();
+        const followup = await read("followup.py");
+        const distillation = await read("distillation.py");
+        expect(followup).toContain('FINISHED_EVENT = "followup_agent_finished"');
+        expect(distillation).toContain(
+          'POST_CODE_ROUND_REPO_HEADS_EVENT = "post_code_round_repo_heads"',
+        );
+        expect(distillation).toContain(
+          'POST_CODE_ROUND_DISTILLATION_COMPLETED_EVENT = "post_code_round_distillation_completed"',
+        );
+        expect([...HARNESS_INTERNAL_EVENT_TYPES].sort()).toEqual([
+          "followup_agent_finished",
+          "post_code_round_distillation_completed",
+          "post_code_round_repo_heads",
+        ]);
+      });
     });
 
     it("drops a torn trailing line", async () => {

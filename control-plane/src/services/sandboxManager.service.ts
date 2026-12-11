@@ -859,6 +859,13 @@ export class SandboxManager {
   // Returns CP-facing events from events.jsonl with seq > sinceSeq, in file
   // order. Bad lines are quarantined (warn + drop) rather than thrown — an
   // exception here would block cursor advance and re-fire the same line.
+  //
+  // The whole file is read on every poll, so two kinds of line are passed over
+  // without a warning. A line at or below the cursor was looked at on an
+  // earlier poll, and was reported then if it was bad. And the harness keeps a
+  // few events in this file for its own use (HARNESS_INTERNAL_EVENT_TYPES),
+  // which are not bad lines. Without both, each such line was warned about
+  // again on every poll for as long as the sandbox lived.
   async readEvents(sandboxId: string, sinceSeq: number): Promise<HarnessEvent[]> {
     const raw = await this.readHarnessFile(sandboxId, "events.jsonl");
     if (!raw) return [];
@@ -878,6 +885,12 @@ export class SandboxManager {
           lineIndex: i,
         });
         continue;
+      }
+
+      if (isObject(parsed)) {
+        const { seq, type } = parsed;
+        if (typeof seq === "number" && Number.isSafeInteger(seq) && seq <= sinceSeq) continue;
+        if (typeof type === "string" && HARNESS_INTERNAL_EVENT_TYPES.has(type)) continue;
       }
 
       const event = validateHarnessEvent(parsed, this.prUrlHosts);
@@ -1128,6 +1141,18 @@ export function isProxyConnectError(status: number, body: string): boolean {
     typeof message === "string" && message.includes("Could not connect to the backend sandbox")
   );
 }
+
+// Event types the harness writes to events.jsonl for itself and reads back
+// later: when a follow-up agent finished (harness/src/harness/followup.py), and
+// the repo heads and the completion mark of the knowledge distillation after a
+// code round (harness/src/harness/distillation.py). The control plane has no
+// use for them. Keep this list in step with those two files; a test checks
+// the names against them, and the control-plane workflow runs when they change.
+export const HARNESS_INTERNAL_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "followup_agent_finished",
+  "post_code_round_repo_heads",
+  "post_code_round_distillation_completed",
+]);
 
 // Runtime discriminated-union shape check for one parsed events.jsonl line.
 // Returns a typed HarnessEvent on success, or null when the object does not
