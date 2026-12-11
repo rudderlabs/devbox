@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, mock } from "bun:test";
+import { beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import type { LinearClient } from "@linear/sdk";
 import type { Task } from "../../db/schema";
 import type { TaskRepository } from "../../repositories/task.repository";
@@ -8,9 +8,18 @@ import type { TaskRepository } from "../../repositories/task.repository";
 // inject our own `post` into the notifier under test, so this mock only exists
 // to satisfy the import and block the config load chain. Full export surface.
 // See control-plane/README.md (Conventions).
+class SlackRefusedError extends Error {
+  constructor(
+    _method: string,
+    readonly slackError: string,
+  ) {
+    super(`refused: ${slackError}`);
+  }
+}
 mock.module("../../clients/slack", () => ({
   postSlackMessage: mock(() => Promise.resolve({ ts: "1" })),
   lookupSlackUserIdByEmail: mock(() => Promise.resolve(null)),
+  SlackRefusedError,
 }));
 
 // The GitHub client, full export surface: the nudge must never call it.
@@ -275,7 +284,7 @@ describe("SlackNotifierService", () => {
 
   describe("replying in the originating thread", () => {
     const SOURCE = "my-slack-app";
-    const THREAD = { channel: "C9", threadTs: "1700000000.000100" };
+    const THREAD = { channel: "C0987654321", threadTs: "1700000000.000100" };
     let lookup: ReturnType<typeof mock>;
     const threaded = (channel = "C1") =>
       make("xoxb-test", channel, null, {
@@ -334,6 +343,70 @@ describe("SlackNotifierService", () => {
       expect(postedText()).toContain("sandbox died");
     });
 
+    describe("when the reply fails", () => {
+      const refused = () =>
+        Promise.reject(new SlackRefusedError("chat.postMessage", "thread_not_found"));
+      const calls = () =>
+        (
+          post.mock.calls as unknown as [{ channel: string; threadTs?: string; text: string }][]
+        ).map(([arg]) => arg);
+
+      it("posts in the channel instead, once, when Slack refused the reply; logs the refusal", async () => {
+        const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+        try {
+          post.mockImplementationOnce(refused);
+          await threaded().notifyTerminal(makeTask(), "completed");
+
+          expect(calls()).toHaveLength(2);
+          expect(calls()[0]).toMatchObject(THREAD);
+          expect(calls()[1]?.channel).toBe("C1");
+          expect(calls()[1]?.threadTs).toBeUndefined();
+          expect(calls()[1]?.text).toBe(calls()[0]?.text as string);
+          expect(warn).toHaveBeenCalledWith(
+            "slack thread reply refused; posting to the channel instead",
+            { taskId: "task-1", slackError: "thread_not_found" },
+          );
+        } finally {
+          warn.mockRestore();
+        }
+      });
+
+      it("throws the refusal, posting nothing more, when no channel is configured", async () => {
+        post.mockImplementationOnce(refused);
+        await expect(threaded("").notifyTerminal(makeTask(), "completed")).rejects.toThrow(
+          "refused: thread_not_found",
+        );
+        expect(post).toHaveBeenCalledTimes(1);
+      });
+
+      it("never posts in the channel after a failure that may have posted the reply", async () => {
+        post.mockImplementationOnce(() => Promise.reject(new Error("HTTP 502")));
+        await expect(threaded().notifyTerminal(makeTask(), "completed")).rejects.toThrow(
+          "HTTP 502",
+        );
+        expect(post).toHaveBeenCalledTimes(1);
+      });
+
+      it("throws the channel post's own failure when that fails too", async () => {
+        post.mockImplementationOnce(refused);
+        post.mockImplementationOnce(() => Promise.reject(new Error("channel post failed")));
+        const warn = spyOn(logger, "warn").mockImplementation(() => logger);
+        try {
+          await expect(threaded().notifyTerminal(makeTask(), "completed")).rejects.toThrow(
+            "channel post failed",
+          );
+          expect(post).toHaveBeenCalledTimes(2);
+        } finally {
+          warn.mockRestore();
+        }
+      });
+
+      it("a reply that succeeded is the only post", async () => {
+        await threaded().notifyTerminal(makeTask(), "completed");
+        expect(calls()).toHaveLength(1);
+      });
+    });
+
     it("never looks a thread up for a task that isn't Linear's, or with no token", async () => {
       await threaded().notifyTerminal(makeTask({ source: "api" }), "completed");
       await make("", "C1", null, {
@@ -349,9 +422,10 @@ describe("SlackNotifierService", () => {
       const attachments = mock(() =>
         Promise.resolve({
           nodes: [
-            { metadata: { source: "another-app", channel: "C7", threadTs: "1.1" } },
+            { metadata: { source: "another-app", channel: "C0000000007", threadTs: "1.1" } },
             { metadata: { source: SOURCE, ...THREAD } },
           ],
+          pageInfo: { hasNextPage: false },
         }),
       );
       const issue = mock(() => Promise.resolve({ attachments }));

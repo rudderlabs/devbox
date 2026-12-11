@@ -407,8 +407,8 @@ issue, as an attachment whose `metadata` is:
 ```
 
 `source` is a name you choose, `channel` the Slack channel ID and `threadTs`
-the `ts` of the message that starts the thread, both non-empty strings. Then
-set the same name:
+the `ts` of the message that starts the thread, both strings. Then set the
+same name:
 
 ```json
 "slack": { "enabled": true, "channelId": "C0123456789", "threadAttachmentSource": "my-slack-app" }
@@ -417,6 +417,14 @@ set the same name:
 - The name is matched exactly, and is up to 64 letters, digits, `.`, `_`, `:`
   and `-`. Only an attachment with that `source` is read: other attachments,
   such as the Slack links Linear's own Slack integration adds, never are.
+- `channel` must be the ID of a public or private channel: `C` or `G`, then 8
+  to 20 capital letters and digits. A direct message's or a user's ID (`D…`,
+  `U…`, `W…`) and a channel's name are not accepted. `threadTs` must be
+  digits, a dot and digits, as Slack writes a message's `ts`. An attachment
+  with any other value is passed over, as if it were not there.
+- Every attachment on the issue is read, up to 1,000. On an issue with more,
+  where those read name no thread, the control plane logs
+  `slackThread hook failed` and treats the task as one without a thread.
 - A task whose issue has such an attachment gets its update in that thread
   only, not in the channel too.
 - A task whose issue has none, or whose issue can't be read at that moment,
@@ -424,10 +432,14 @@ set the same name:
   then get no update.
 - The bot of `SLACK_BOT_TOKEN` must be able to post in the thread's channel
   (a member of it, or with the `chat:write.public` scope for public
-  channels). An update Slack refuses is logged and not sent elsewhere.
+  channels). When Slack refuses the reply, as it does when the thread was
+  deleted, its channel is archived or the bot can't post there, the control
+  plane logs `slack thread reply refused` and posts the update in `channelId`
+  instead. With no `channelId`, and after any other failure to post, the
+  failure is logged and the update isn't sent.
 - Anyone who can add an attachment to an issue in your Linear workspace can
-  write that metadata, and so choose where that issue's update goes among the
-  channels the bot can post in.
+  write that metadata, and so choose which thread that issue's update goes
+  to, among the public and private channels the bot can post in.
 
 ## A production example
 

@@ -1,6 +1,7 @@
-import { lookupSlackUserIdByEmail, postSlackMessage } from "../clients/slack";
+import { lookupSlackUserIdByEmail, postSlackMessage, SlackRefusedError } from "../clients/slack";
 import type { Task } from "../db/schema";
 import type { PreviewRef, SlackThread } from "../integrations/types";
+import { logger } from "../logger";
 import type { TaskRepository } from "../repositories/task.repository";
 import { parsePreviewManifest } from "../types/preview";
 import type { WrappedIntegration } from "./integrationRegistry";
@@ -16,8 +17,8 @@ type PrUrlEntry = { repo: string; url: string };
 
 // Posts a single task-completion update to Slack (a message per Linear-sourced
 // task): as a reply in the Slack thread the task's ticket was created from,
-// when thread replies are on and the ticket names one, and otherwise to the
-// configured channel. Disabled unless a bot token and somewhere to post (a
+// when thread replies are on and the ticket names one, and otherwise (also
+// when Slack refuses that reply) to the configured channel. Disabled unless a bot token and somewhere to post (a
 // channel, thread replies, or both) are configured.
 //
 // Best-effort by contract: callers run it in BackgroundWork, which shutdown
@@ -56,8 +57,7 @@ export class SlackNotifierService {
     // Where the message goes: the originating thread only, when there is one,
     // else the channel. Neither: nothing to post, so nothing else is looked up.
     const thread = await this.originThread(task);
-    const channel = thread?.channel ?? this.channel;
-    if (!channel) return;
+    if (!thread && !this.channel) return;
 
     // Re-read for the freshest pr_urls — the in-memory task handed in from the
     // reconcile loop can predate the pr_opened write that appended the PR. This
@@ -78,7 +78,24 @@ export class SlackNotifierService {
 
     // The same read that has the freshest pr_urls has the preview.
     const text = buildMessage(status, t, prUrls, connectNote, this.previewLine(t), message);
-    await this.post({ channel, ...(thread ? { threadTs: thread.threadTs } : {}), text });
+    if (thread) {
+      try {
+        await this.post({ channel: thread.channel, threadTs: thread.threadTs, text });
+        return;
+      } catch (err) {
+        // The channel gets the message only when Slack refused the reply (the
+        // thread is gone, its channel is archived, the bot isn't in it), which
+        // means nothing was posted. After any other failure the reply may be
+        // there, so it is thrown like a failed channel post, as is a refusal
+        // with no channel to go to.
+        if (!this.channel || !(err instanceof SlackRefusedError)) throw err;
+        logger.warn("slack thread reply refused; posting to the channel instead", {
+          taskId: t.id,
+          slackError: err.slackError,
+        });
+      }
+    }
+    await this.post({ channel: this.channel, text });
   }
 
   // The Slack thread the task's ticket was created from, or null: thread

@@ -15,7 +15,7 @@ mock.module("../../config", () => ({
 // the real barrel, mocking it later writes through its `export *` into the cached
 // ./slackApi too. The query string gives this file its own module instance. See
 // control-plane/README.md (Conventions).
-const { lookupSlackUserIdByEmail, postSlackMessage } = await import(
+const { lookupSlackUserIdByEmail, postSlackMessage, SlackRefusedError } = await import(
   "../slackApi.ts" + "?slack-impl-test"
 );
 
@@ -97,9 +97,27 @@ describe("postSlackMessage", () => {
     });
     globalThis.fetch = fn;
 
-    await expect(postSlackMessage({ channel: "bad", threadTs: "t", text: "hi" })).rejects.toThrow(
-      "channel_not_found",
+    const err = await postSlackMessage({ channel: "bad", threadTs: "t", text: "hi" }).catch(
+      (e: unknown) => e,
     );
+    // A refusal, told apart from a failure that leaves the post unknown.
+    expect(err).toBeInstanceOf(SlackRefusedError);
+    expect(err).toMatchObject({
+      slackError: "channel_not_found",
+      message: "Slack chat.postMessage returned not-ok: channel_not_found",
+    });
+  });
+
+  it("a transport failure or a non-JSON body is not a refusal", async () => {
+    for (const resp of [
+      { ok: false, status: 502, body: "bad gateway" },
+      { ok: true, status: 200, body: "<html>" },
+    ]) {
+      globalThis.fetch = fetchReturning(resp).fn;
+      const err = await postSlackMessage({ channel: "C1", text: "hi" }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect(err).not.toBeInstanceOf(SlackRefusedError);
+    }
   });
 
   it("throws on a non-2xx transport error", async () => {
