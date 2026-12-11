@@ -6,6 +6,7 @@ const {
   emitResponse,
   emitThought,
   getIssueHumanAssignee,
+  getIssueSlackThread,
   parseLinearIssueIdentifier,
   setIssueStarted,
   uploadIssueAttachment,
@@ -338,5 +339,69 @@ describe("setIssueStarted", () => {
       'No workflow state of type "started" for team team-none',
     );
     expect(f.updateIssue).not.toHaveBeenCalled();
+  });
+});
+
+describe("getIssueSlackThread", () => {
+  const SOURCE = "my-slack-app";
+  const THREAD = { channel: "C0123456789", threadTs: "1700000000.000100" };
+  // issue.attachments() is a paged fetch: model it as a function on a stub issue.
+  const attachments = mock((_vars: unknown) => Promise.resolve({ nodes: [] as unknown[] }));
+  const issue = mock((_id: string) => Promise.resolve({ attachments }));
+  const find = (metadata: unknown[]) => {
+    attachments.mockResolvedValueOnce({ nodes: metadata.map((m) => ({ metadata: m })) });
+    return getIssueSlackThread({ issue } as never, "issue-1", SOURCE);
+  };
+
+  it("returns the channel and thread of the attachment with the configured source", async () => {
+    expect(await find([{ source: SOURCE, ...THREAD, extra: 1 }])).toEqual(THREAD);
+    expect(issue).toHaveBeenLastCalledWith("issue-1");
+    expect(attachments).toHaveBeenLastCalledWith({ first: 100 });
+  });
+
+  it("takes the first match and skips other attachments", async () => {
+    const other = { channel: "C2", threadTs: "2.2" };
+    expect(
+      await find([{}, null, { source: "another-app", ...other }, { source: SOURCE, ...THREAD }]),
+    ).toEqual(THREAD);
+    expect(
+      await find([
+        { source: SOURCE, ...THREAD },
+        { source: SOURCE, ...other },
+      ]),
+    ).toEqual(THREAD);
+  });
+
+  it("matches the source exactly", async () => {
+    for (const source of ["My-Slack-App", "my-slack-app ", "my-slack", undefined, 7]) {
+      expect(await find([{ source, ...THREAD }])).toBeNull();
+    }
+  });
+
+  it("never guesses from an attachment without the source, such as a Slack link", async () => {
+    expect(
+      await find([
+        { ...THREAD },
+        { channelId: "C2", messages: [{ timestamp: "2.2" }] },
+        "https://example.slack.com/archives/C2/p1700000000000100",
+      ]),
+    ).toBeNull();
+  });
+
+  it("skips a match whose channel or threadTs is missing, empty or not a string", async () => {
+    for (const bad of [
+      { channel: "", threadTs: THREAD.threadTs },
+      { channel: THREAD.channel, threadTs: "" },
+      { channel: THREAD.channel },
+      { threadTs: THREAD.threadTs },
+      { channel: THREAD.channel, threadTs: 1700000000.0001 },
+      { channel: 7, threadTs: THREAD.threadTs },
+    ]) {
+      expect(await find([{ source: SOURCE, ...bad }])).toBeNull();
+    }
+  });
+
+  it("returns null for an issue without attachments", async () => {
+    expect(await find([])).toBeNull();
   });
 });

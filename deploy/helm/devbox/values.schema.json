@@ -264,7 +264,14 @@
         "slack": {
           "type": "object",
           "additionalProperties": false,
-          "properties": { "enabled": { "type": "boolean" }, "channelId": { "type": "string" } }
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "channelId": { "type": "string" },
+            "threadAttachmentSource": {
+              "type": "string",
+              "pattern": "^([A-Za-z0-9][A-Za-z0-9._:-]{0,63})?$"
+            }
+          }
         },
         "githubApp": {
           "type": "object",

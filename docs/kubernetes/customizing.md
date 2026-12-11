@@ -293,7 +293,8 @@ enabled from that block ([Check the Secrets](README.md#check-the-secrets)).
 | `integrations.linear.enabled` | Turns Linear on. See [docs/linear.md](../linear.md). |
 | `integrations.linear.clientId` | The Linear app's client ID. Required when enabled. |
 | `integrations.slack.enabled` | Turns on Slack notifications when a task finishes. |
-| `integrations.slack.channelId` | The Slack channel ID. Required when enabled. |
+| `integrations.slack.channelId` | The Slack channel ID the updates are posted to. Required when enabled, unless `threadAttachmentSource` is set. |
+| `integrations.slack.threadAttachmentSource` | Posts a Linear task's update as a reply in the Slack thread its issue was created from, instead of in the channel. See [Reply in the Slack thread](#reply-in-the-slack-thread). Empty: off. |
 | `integrations.githubApp.enabled` | Turns on the GitHub App: webhooks at `/webhook/github` (`@<botLogin>` mentions, reviews and failed CI runs reach the agent) and, with `tokens: devbox`, the token minter. See [docs/github.md](../github.md). |
 | `integrations.githubApp.appId`, `integrations.githubApp.installationId`, `integrations.githubApp.botUserId` | The App's ID, its installation's ID and the bot's numeric GitHub user ID. Required when enabled. |
 | `integrations.githubApp.botLogin` | The App's slug. The installer copies it from `slug` in the target file's block. Required when enabled. |
@@ -344,8 +345,8 @@ installer copies as it is, and `bun run clickup:setup --target <file>` the
 GitHub, Jira and ClickUp share it.
 
 The chart refuses to render an enabled integration with a required setting
-missing, for example `integrations.slack.enabled is true:
-integrations.slack.channelId is required`, so a GitOps sync fails instead of
+missing, for example `integrations.linear.enabled is true:
+integrations.linear.clientId is required`, so a GitOps sync fails instead of
 the control plane. For the GitHub App it also refuses:
 
 - no trust list: `github.trustedOrgs or github.trustedUsers is required`;
@@ -393,6 +394,40 @@ bun run k8s:check --target devbox.k8s.json
 **Upgrading.** Integrations used to turn on when their variables were set,
 with their settings in `extraEnv`. Now a variable or a Secret key does nothing
 on its own: move the settings to these values and set `enabled: true`.
+
+### Reply in the Slack thread
+
+By default every update goes to `integrations.slack.channelId`. If a Slack app
+of yours creates the Linear issues, devbox can instead reply in the Slack
+thread an issue was created from. Your app has to record that thread on the
+issue, as an attachment whose `metadata` is:
+
+```json
+{ "source": "my-slack-app", "channel": "C0123456789", "threadTs": "1700000000.000100" }
+```
+
+`source` is a name you choose, `channel` the Slack channel ID and `threadTs`
+the `ts` of the message that starts the thread, both non-empty strings. Then
+set the same name:
+
+```json
+"slack": { "enabled": true, "channelId": "C0123456789", "threadAttachmentSource": "my-slack-app" }
+```
+
+- The name is matched exactly, and is up to 64 letters, digits, `.`, `_`, `:`
+  and `-`. Only an attachment with that `source` is read: other attachments,
+  such as the Slack links Linear's own Slack integration adds, never are.
+- A task whose issue has such an attachment gets its update in that thread
+  only, not in the channel too.
+- A task whose issue has none, or whose issue can't be read at that moment,
+  gets its update in `channelId`. You may leave `channelId` out: those tasks
+  then get no update.
+- The bot of `SLACK_BOT_TOKEN` must be able to post in the thread's channel
+  (a member of it, or with the `chat:write.public` scope for public
+  channels). An update Slack refuses is logged and not sent elsewhere.
+- Anyone who can add an attachment to an issue in your Linear workspace can
+  write that metadata, and so choose where that issue's update goes among the
+  channels the bot can post in.
 
 ## A production example
 

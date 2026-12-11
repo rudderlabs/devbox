@@ -90,7 +90,8 @@ export const config = {
   // silently disable the cap → an unbounded retry/sandbox-recreate loop.
   maxTaskRetries: optionalNumber(process.env, "MAX_TASK_RETRIES", 3),
   // Undefined unless SLACK_ENABLED=true; then SLACK_BOT_TOKEN (xoxb-…, posts
-  // task-completion updates) and SLACK_CHANNEL_ID (C…) are required. The token
+  // task-completion updates) is required, and so is SLACK_CHANNEL_ID (C…),
+  // SLACK_THREAD_ATTACHMENT_SOURCE or both. The token
   // matches the /token/i log-redaction pattern. Parsed by integrationsConfig.ts.
   slack: parseSlackConfig(process.env),
   // GitHub's settings that belong to core, not to the GitHub integration,

@@ -107,6 +107,12 @@ export function createApp(integrationConfigs: ReadonlyMap<string, unknown>): App
     config.preview.enabled
       ? { publicBaseUrl: config.preview.publicBaseUrl, accessNote: config.preview.accessNote }
       : null,
+    config.slack?.threadAttachmentSource
+      ? {
+          source: config.slack.threadAttachmentSource,
+          lookup: (task, source, meta) => registry.for(task.source).slackThread(task, source, meta),
+        }
+      : null,
   );
 
   const eventDispatcher = new EventDispatcher(

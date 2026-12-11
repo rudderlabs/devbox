@@ -11,7 +11,11 @@ import { dirname, resolve } from "node:path";
 import { parsePublicUrl } from "./publicUrl";
 
 export type LinearIntegration = { enabled: boolean; clientId?: string };
-export type SlackIntegration = { enabled: boolean; channelId?: string };
+export type SlackIntegration = {
+  enabled: boolean;
+  channelId?: string;
+  threadAttachmentSource?: string;
+};
 // The GitHub App and its webhooks, one switch. tokenScope and ciResults
 // are always filled with their defaults; the other keys are required only when
 // enabled is true.
@@ -223,9 +227,21 @@ function parseLinear(raw: unknown, fail: Fail): LinearIntegration {
 }
 
 function parseSlack(raw: unknown, fail: Fail): SlackIntegration {
-  const b = block(raw, "slack", ["channelId"], fail);
-  const channelId = setting(b, "integrations.slack", "channelId", nonEmpty(fail), fail);
-  return { enabled: b.enabled, ...(channelId !== undefined ? { channelId } : {}) };
+  const f = "integrations.slack";
+  const b = block(raw, "slack", ["channelId", "threadAttachmentSource"], fail);
+  // Each is checked when present; on, one of the two is required.
+  const optional = (key: string) =>
+    b.obj[key] === undefined ? undefined : nonEmpty(fail)(b.obj[key], `${f}.${key}`);
+  const channelId = optional("channelId");
+  const threadAttachmentSource = optional("threadAttachmentSource");
+  if (b.enabled && channelId === undefined && threadAttachmentSource === undefined) {
+    return fail(`${f}: channelId or threadAttachmentSource is required when enabled is true`);
+  }
+  return {
+    enabled: b.enabled,
+    ...(channelId !== undefined ? { channelId } : {}),
+    ...(threadAttachmentSource !== undefined ? { threadAttachmentSource } : {}),
+  };
 }
 
 function parseGithubApp(

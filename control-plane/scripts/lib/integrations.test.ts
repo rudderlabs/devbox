@@ -104,7 +104,20 @@ describe("parseIntegrations", () => {
       { slack: { enabled: true, channelId: "C123" } },
     );
     expect(failure({ slack: { enabled: true } })).toBe(
-      "integrations.slack.channelId: required when enabled is true",
+      "integrations.slack: channelId or threadAttachmentSource is required when enabled is true",
+    );
+    // The thread source, next to the channel or instead of it.
+    const both = { enabled: true, channelId: "C123", threadAttachmentSource: "my-slack-app" };
+    expect(parseIntegrations({ slack: both }, fail, K8S)).toEqual({ slack: both });
+    expect(
+      parseIntegrations(
+        { slack: { enabled: true, threadAttachmentSource: " my-slack-app " } },
+        fail,
+        K8S,
+      ),
+    ).toEqual({ slack: { enabled: true, threadAttachmentSource: "my-slack-app" } });
+    expect(failure({ slack: { enabled: false, threadAttachmentSource: " " } })).toBe(
+      "integrations.slack.threadAttachmentSource: must be a non-empty string",
     );
   });
 
@@ -141,7 +154,7 @@ describe("parseIntegrations", () => {
       'integrations.linear: unknown key "clientSecret" (allowed: enabled, clientId)',
     );
     expect(failure({ slack: { enabled: true, channelId: "C1", botToken: "t" } })).toBe(
-      'integrations.slack: unknown key "botToken" (allowed: enabled, channelId)',
+      'integrations.slack: unknown key "botToken" (allowed: enabled, channelId, threadAttachmentSource)',
     );
     expect(failure({ githubApp: { enabled: false, privateKey: "s" } })).toBe(
       'integrations.githubApp: unknown key "privateKey" (allowed: enabled, appId, slug, installationId, botUserId, tokens, tokenScope, ciResults, tokenFile, org, pending)',

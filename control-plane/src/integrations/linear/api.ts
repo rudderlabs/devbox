@@ -178,6 +178,33 @@ export async function getIssueHumanAssignee(
   };
 }
 
+// The Slack thread an issue was created from, as the app named `source`
+// recorded it: an attachment on the issue whose metadata is
+// { source, channel, threadTs }. Only that exact source counts. Attachments
+// from Linear's own Slack integration have another shape and are never read,
+// so the caller never posts into a thread the deployment's app didn't start.
+// The first match wins; an issue's first 100 attachments are read, oldest
+// first, and the app attaches its own when it creates the issue.
+export async function getIssueSlackThread(
+  client: LinearClient,
+  issueId: string,
+  source: string,
+): Promise<{ channel: string; threadTs: string } | null> {
+  const issue = await client.issue(issueId);
+  const attachments = await issue.attachments({ first: 100 });
+  for (const attachment of attachments.nodes) {
+    // metadata is free-form JSON that whoever made the attachment wrote.
+    const metadata: unknown = attachment.metadata;
+    if (!metadata || typeof metadata !== "object") continue;
+    const { source: from, channel, threadTs } = metadata as Record<string, unknown>;
+    if (from !== source) continue;
+    if (typeof channel !== "string" || !channel) continue;
+    if (typeof threadTs !== "string" || !threadTs) continue;
+    return { channel, threadTs };
+  }
+  return null;
+}
+
 // teamId → stateId of the team's first "started" workflow state. Workflow
 // states are stable per team, safe to cache for the process lifetime; on
 // upstream delete the updateIssue call 4xxs and the caller logs + moves on.

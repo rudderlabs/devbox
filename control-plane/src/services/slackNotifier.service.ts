@@ -1,6 +1,6 @@
 import { lookupSlackUserIdByEmail, postSlackMessage } from "../clients/slack";
 import type { Task } from "../db/schema";
-import type { PreviewRef } from "../integrations/types";
+import type { PreviewRef, SlackThread } from "../integrations/types";
 import type { TaskRepository } from "../repositories/task.repository";
 import { parsePreviewManifest } from "../types/preview";
 import type { WrappedIntegration } from "./integrationRegistry";
@@ -14,9 +14,11 @@ export type TerminalStatus = "completed" | "partial_failure" | "no_action" | "fa
 
 type PrUrlEntry = { repo: string; url: string };
 
-// Posts a single task-completion update to the configured Slack channel (a
-// message per Linear-sourced task). Disabled unless both a bot token and a
-// channel are configured.
+// Posts a single task-completion update to Slack (a message per Linear-sourced
+// task): as a reply in the Slack thread the task's ticket was created from,
+// when thread replies are on and the ticket names one, and otherwise to the
+// configured channel. Disabled unless a bot token and somewhere to post (a
+// channel, thread replies, or both) are configured.
 //
 // Best-effort by contract: callers run it in BackgroundWork, which shutdown
 // drains, and log its failure themselves. A Slack outage or a missing thread
@@ -28,7 +30,8 @@ export class SlackNotifierService {
     // Injected (not read from config) so the notifier is testable without
     // mocking the config module.
     private readonly botToken: string,
-    // config.slack.channel in production. Empty ⇒ Slack disabled (no-op).
+    // config.slack.channel in production. Empty ⇒ nothing is posted for a task
+    // without an originating thread (Slack disabled when `thread` is null too).
     private readonly channel: string,
     // The task's own integration's assignee(), for the connect-GitHub nudge.
     private readonly assignee: WrappedIntegration["assignee"],
@@ -39,10 +42,22 @@ export class SlackNotifierService {
     // links, and the note on who can open them. Null: no message has a
     // preview line.
     private readonly preview: { publicBaseUrl: string; accessNote: string } | null = null,
+    // Set when thread replies are on (config.slack.threadAttachmentSource):
+    // the attachment source to look for, and the task's own integration's
+    // slackThread(). Null: every message goes to the channel.
+    private readonly thread: {
+      source: string;
+      lookup: WrappedIntegration["slackThread"];
+    } | null = null,
   ) {}
 
   async notifyTerminal(task: Task, status: TerminalStatus, message?: string): Promise<void> {
     if (!this.enabledFor(task)) return;
+    // Where the message goes: the originating thread only, when there is one,
+    // else the channel. Neither: nothing to post, so nothing else is looked up.
+    const thread = await this.originThread(task);
+    const channel = thread?.channel ?? this.channel;
+    if (!channel) return;
 
     // Re-read for the freshest pr_urls — the in-memory task handed in from the
     // reconcile loop can predate the pr_opened write that appended the PR. This
@@ -63,7 +78,18 @@ export class SlackNotifierService {
 
     // The same read that has the freshest pr_urls has the preview.
     const text = buildMessage(status, t, prUrls, connectNote, this.previewLine(t), message);
-    await this.post({ channel: this.channel, text });
+    await this.post({ channel, ...(thread ? { threadTs: thread.threadTs } : {}), text });
+  }
+
+  // The Slack thread the task's ticket was created from, or null: thread
+  // replies are off, the ticket names none, the task's integration can't tell,
+  // or the lookup failed (the registry logs it; never blocks the post).
+  private async originThread(task: Task): Promise<SlackThread | null> {
+    if (!this.thread) return null;
+    const found = await this.thread
+      .lookup(task, this.thread.source, { purpose: "slack_thread" })
+      .catch(() => null);
+    return found ?? null;
   }
 
   // "" when there is nothing to nag about: no human assignee, already linked,
@@ -104,10 +130,10 @@ export class SlackNotifierService {
     );
   }
 
-  // Common gate for every Slack post: a token and a channel are provisioned
-  // and the task is Linear-sourced.
+  // Common gate for every Slack post: a token and somewhere to post (a
+  // channel, or thread replies) are provisioned and the task is Linear-sourced.
   private enabledFor(task: Task): boolean {
-    if (!this.botToken || !this.channel) return false;
+    if (!this.botToken || (!this.channel && !this.thread)) return false;
     return task.source === "linear";
   }
 }

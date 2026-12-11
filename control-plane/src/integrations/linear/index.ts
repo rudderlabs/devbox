@@ -12,6 +12,7 @@ import type {
   PrRef,
   ReplyTarget,
   Round,
+  SlackThread,
 } from "../types";
 import { AgentSessionService, isLinearSpec } from "./agentSession";
 import {
@@ -21,6 +22,7 @@ import {
   emitResponse,
   emitThought,
   getIssueHumanAssignee,
+  getIssueSlackThread,
   setIssueStarted,
   uploadIssueAttachment,
 } from "./client";
@@ -206,6 +208,13 @@ export class LinearIntegration implements Integration {
       email: human.email,
       githubAccount: human.gitHubUserId || null,
     };
+  }
+
+  // The Slack thread the issue was created from, when the app named `source`
+  // recorded one in an attachment on it.
+  async slackThread(ctx: HookCtx, task: Task, source: string): Promise<SlackThread | null> {
+    const client = await this.client(ctx.signal);
+    return getIssueSlackThread(client, task.externalId, source);
   }
 
   // A per-call client: the signal bounds this send's requests only. Nothing
