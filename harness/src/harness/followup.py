@@ -326,6 +326,8 @@ def round_config(*, events_file: Path, plan_data: Mapping[str, Any]) -> RoundCon
 
 # ──── Round runner ────
 
+# Kept in events.jsonl for the harness itself. The control plane passes over
+# it by name (HARNESS_INTERNAL_EVENT_TYPES in sandboxManager.service.ts).
 FINISHED_EVENT = "followup_agent_finished"
 
 _NUDGE_HEAD = (
