@@ -329,9 +329,6 @@ def _log_skipped_repos(skipped_repos: list[dict[str, Any]]) -> None:
             print(f"distillation: skipping {repo_name} — {reason}")
 
 
-# Both are kept in events.jsonl for the harness itself. The control plane
-# passes over them by name (HARNESS_INTERNAL_EVENT_TYPES in
-# sandboxManager.service.ts).
 POST_CODE_ROUND_REPO_HEADS_EVENT = "post_code_round_repo_heads"
 POST_CODE_ROUND_DISTILLATION_COMPLETED_EVENT = "post_code_round_distillation_completed"
 

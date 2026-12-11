@@ -1146,7 +1146,8 @@ export function isProxyConnectError(status: number, body: string): boolean {
 // later: when a follow-up agent finished (harness/src/harness/followup.py), and
 // the repo heads and the completion mark of the knowledge distillation after a
 // code round (harness/src/harness/distillation.py). The control plane has no
-// use for them. Keep this list in step with those two files.
+// use for them. Keep this list in step with those two files; a test checks
+// the names against them, and the control-plane workflow runs when they change.
 export const HARNESS_INTERNAL_EVENT_TYPES: ReadonlySet<string> = new Set([
   "followup_agent_finished",
   "post_code_round_repo_heads",

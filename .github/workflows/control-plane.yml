@@ -4,12 +4,18 @@ on:
   pull_request:
     paths:
       - "control-plane/**"
+      # A control-plane test checks event names against these two files.
+      - "harness/src/harness/followup.py"
+      - "harness/src/harness/distillation.py"
       - ".github/workflows/control-plane.yml"
   push:
     branches:
       - main
     paths:
       - "control-plane/**"
+      # A control-plane test checks event names against these two files.
+      - "harness/src/harness/followup.py"
+      - "harness/src/harness/distillation.py"
       - ".github/workflows/control-plane.yml"
 
 concurrency:
