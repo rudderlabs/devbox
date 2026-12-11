@@ -86,7 +86,7 @@ describe("IntegrationRegistry", () => {
     expect(b.created).toHaveLength(1);
   });
 
-  it("bounds each call by default: deliver 20 s, onTaskStarted 20 s, onPrOpened 30 s, onRoundFinished 120 s, onPreviewReady 30 s, assignee 15 s", () => {
+  it("bounds each call by default: deliver 20 s, onTaskStarted 20 s, onPrOpened 30 s, onRoundFinished 120 s, onPreviewReady 30 s, assignee 15 s, slackThread 15 s", () => {
     expect(TIMEOUT_MS).toEqual({
       deliver: 20_000,
       onTaskStarted: 20_000,
@@ -94,6 +94,7 @@ describe("IntegrationRegistry", () => {
       onRoundFinished: 120_000,
       onPreviewReady: 30_000,
       assignee: 15_000,
+      slackThread: 15_000,
     });
   });
 
@@ -588,6 +589,30 @@ describe("IntegrationRegistry.for: hooks", () => {
         "assignee hook failed",
         expect.objectContaining({ prUrl: "u", taskId: "task-1", integration: "linear" }),
       );
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it("slackThread: hands the source to the integration; a failure is logged and yields undefined; undefined without the hook", async () => {
+    const error = spyOn(logger, "error").mockImplementation(() => logger);
+    try {
+      const found = { channel: "C1", threadTs: "1.2" };
+      const slackThread = mock((_ctx: unknown, _task: Task, _source: string) =>
+        Promise.resolve<typeof found | null>(found),
+      );
+      const { r } = wrapped({ slackThread });
+      expect(await r.for("linear").slackThread(task, "my-slack-app", {})).toEqual(found);
+      expect(slackThread.mock.calls[0]?.slice(1)).toEqual([task, "my-slack-app"]);
+
+      slackThread.mockRejectedValueOnce(new Error("linear is down"));
+      expect(await r.for("linear").slackThread(task, "my-slack-app", { a: 1 })).toBeUndefined();
+      expect(error).toHaveBeenCalledWith(
+        "slackThread hook failed",
+        expect.objectContaining({ a: 1, taskId: "task-1", integration: "linear" }),
+      );
+      expect(await r.for("github").slackThread(task, "my-slack-app", {})).toBeUndefined();
+      expect(await r.for("jira").slackThread(task, "my-slack-app", {})).toBeUndefined();
     } finally {
       error.mockRestore();
     }

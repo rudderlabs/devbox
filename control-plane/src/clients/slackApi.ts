@@ -20,6 +20,20 @@ function slackToken(): string {
   return (config as { slack?: { botToken?: string } }).slack?.botToken ?? "";
 }
 
+// Slack answered and said no (`ok: false`): nothing was posted. `slackError`
+// is Slack's error code, such as thread_not_found, is_archived or
+// not_in_channel. Any other failure of a post leaves it unknown whether the
+// message went out.
+export class SlackRefusedError extends Error {
+  constructor(
+    method: string,
+    readonly slackError: string,
+  ) {
+    super(`Slack ${method} returned not-ok: ${slackError}`);
+    this.name = "SlackRefusedError";
+  }
+}
+
 export type PostSlackMessageParams = {
   channel: string;
   // Omit to post a top-level message in the channel.
@@ -31,8 +45,8 @@ export type PostSlackMessageParams = {
 
 // POST /chat.postMessage into a channel, or into a thread when threadTs is set. IMPORTANT: Slack returns HTTP 200 even
 // on a logical failure (bad token, channel_not_found, …) — the JSON `ok` field
-// is the real status, so we throw on `!ok` as well as on a non-2xx transport
-// error. Returns the posted message ts.
+// is the real status, so we throw on `!ok` (a SlackRefusedError) as well as on
+// a non-2xx transport error. Returns the posted message ts.
 export async function postSlackMessage(params: PostSlackMessageParams): Promise<{ ts: string }> {
   const resp = await fetch(`${API_BASE}/chat.postMessage`, {
     method: "POST",
@@ -58,7 +72,7 @@ export async function postSlackMessage(params: PostSlackMessageParams): Promise<
     throw new Error(`Slack chat.postMessage: non-JSON response ${text.slice(0, 300)}`);
   }
   if (!data.ok) {
-    throw new Error(`Slack chat.postMessage returned not-ok: ${data.error ?? "unknown_error"}`);
+    throw new SlackRefusedError("chat.postMessage", data.error ?? "unknown_error");
   }
   return { ts: String(data.ts ?? "") };
 }

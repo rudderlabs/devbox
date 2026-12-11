@@ -153,6 +153,12 @@ describe("chart validation", () => {
     }
   });
 
+  it("refuses an integrations.slack.threadAttachmentSource that is not a name", async () => {
+    const stderr = await failure(["integrations.slack.threadAttachmentSource=my slack app"]);
+    expect(stderr).toContain("values don't meet the specifications of the schema");
+    expect(stderr).toContain("threadAttachmentSource");
+  });
+
   it("refuses the removed integrations.githubWebhooks", async () => {
     const stderr = await failure(["integrations.githubWebhooks.enabled=true"]);
     expect(stderr).toContain("values don't meet the specifications of the schema");
@@ -187,7 +193,10 @@ describe("chart validation", () => {
 
   it.each([
     [["integrations.linear.enabled=true"], "integrations.linear.enabled is true: integrations.linear.clientId is required"],
-    [["integrations.slack.enabled=true"], "integrations.slack.enabled is true: integrations.slack.channelId is required"],
+    [
+      ["integrations.slack.enabled=true"],
+      "integrations.slack.enabled is true: integrations.slack.channelId or integrations.slack.threadAttachmentSource is required",
+    ],
     ...["appId", "installationId", "botLogin", "botUserId", "tokens"].map(
       (key) =>
         [

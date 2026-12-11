@@ -13,6 +13,7 @@ import type {
   PrRef,
   ReplyTarget,
   Round,
+  SlackThread,
   TaskService,
 } from "../integrations/types";
 import { logger } from "../logger";
@@ -28,6 +29,7 @@ export const TIMEOUT_MS = {
   onRoundFinished: 120_000,
   onPreviewReady: 30_000,
   assignee: 15_000,
+  slackThread: 15_000,
 };
 type HookName = Exclude<keyof typeof TIMEOUT_MS, "deliver">;
 
@@ -81,6 +83,13 @@ export type WrappedIntegration = {
   // undefined when the integration has no assignee, is off, or the lookup
   // failed (logged with `meta`).
   assignee(task: Task, meta: Record<string, unknown>): Promise<Person | null | undefined>;
+  // undefined when the integration has no slackThread, is off, or the lookup
+  // failed (logged with `meta`).
+  slackThread(
+    task: Task,
+    source: string,
+    meta: Record<string, unknown>,
+  ): Promise<SlackThread | null | undefined>;
 };
 
 // The only record of which integrations exist. It builds one TaskService per
@@ -171,6 +180,15 @@ export class IntegrationRegistry {
         ),
       assignee: (task, meta) =>
         this.hook(name, "assignee", task, null, (ctx, i) => i.assignee?.(ctx, task), meta),
+      slackThread: (task, source, meta) =>
+        this.hook(
+          name,
+          "slackThread",
+          task,
+          null,
+          (ctx, i) => i.slackThread?.(ctx, task, source),
+          meta,
+        ),
     };
   }
 

@@ -178,6 +178,58 @@ export async function getIssueHumanAssignee(
   };
 }
 
+// A Slack channel's id: public (C…) or private (G…). Slack takes a user id or
+// a channel name as `channel` too, which would turn the update into a direct
+// message or send it by name, so a D…, U… or W… id and a name never match.
+// Ids are 9 to 11 characters today; up to 21 leaves room for longer ones.
+const SLACK_CHANNEL_ID = /^[CG][A-Z0-9]{8,20}$/;
+// A Slack message ts: seconds, a dot, and a fraction ("1700000000.000100").
+const SLACK_TS = /^\d{1,12}\.\d{1,9}$/;
+const ATTACHMENT_PAGE_SIZE = 100;
+// An issue with more attachments than these pages hold is not read further.
+const ATTACHMENT_MAX_PAGES = 10;
+
+// The Slack thread an issue was created from, as the app named `source`
+// recorded it: an attachment on the issue whose metadata is
+// { source, channel, threadTs }. Only that exact source counts. Attachments
+// from Linear's own Slack integration have another shape and are never read,
+// so the caller never posts into a thread the deployment's app didn't start.
+// The metadata is free-form JSON that whoever made the attachment wrote: an
+// attachment whose channel isn't a channel id, or whose threadTs isn't a
+// message ts, is no match. Every attachment is read, a page at a time, since
+// the order Linear returns them in is not relied on; the first match found
+// wins. Throws when ATTACHMENT_MAX_PAGES pages held no match and there are
+// more, so the caller logs it and has no thread.
+export async function getIssueSlackThread(
+  client: LinearClient,
+  issueId: string,
+  source: string,
+): Promise<{ channel: string; threadTs: string } | null> {
+  const issue = await client.issue(issueId);
+  const attachments = await issue.attachments({ first: ATTACHMENT_PAGE_SIZE });
+  let read = 0;
+  for (let page = 1; ; page++) {
+    // fetchNext() appends to nodes: only the new ones are looked at.
+    for (const attachment of attachments.nodes.slice(read)) {
+      const metadata: unknown = attachment.metadata;
+      if (!metadata || typeof metadata !== "object") continue;
+      const { source: from, channel, threadTs } = metadata as Record<string, unknown>;
+      if (from !== source) continue;
+      if (typeof channel !== "string" || !SLACK_CHANNEL_ID.test(channel)) continue;
+      if (typeof threadTs !== "string" || !SLACK_TS.test(threadTs)) continue;
+      return { channel, threadTs };
+    }
+    read = attachments.nodes.length;
+    if (!attachments.pageInfo.hasNextPage) return null;
+    if (page >= ATTACHMENT_MAX_PAGES) {
+      throw new Error(
+        `issue ${issueId} has more than ${read} attachments; stopped looking for its Slack thread`,
+      );
+    }
+    await attachments.fetchNext();
+  }
+}
+
 // teamId → stateId of the team's first "started" workflow state. Workflow
 // states are stable per team, safe to cache for the process lifetime; on
 // upstream delete the updateIssue call 4xxs and the caller logs + moves on.

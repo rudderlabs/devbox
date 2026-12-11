@@ -164,6 +164,9 @@ Everything: [docs/clickup.md](../../../docs/clickup.md).
 
 Kubernetes only: `integrations.slack` in the target file and `SLACK_BOT_TOKEN`
 ([docs/kubernetes/customizing.md](../../../docs/kubernetes/customizing.md#integrations)).
+Updates go to `channelId`, or, with `threadAttachmentSource`, as a reply in
+the Slack thread a Linear issue was created from
+([Reply in the Slack thread](../../../docs/kubernetes/customizing.md#reply-in-the-slack-thread)).
 
 ## Turning one off
 

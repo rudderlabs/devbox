@@ -6,6 +6,7 @@ const {
   emitResponse,
   emitThought,
   getIssueHumanAssignee,
+  getIssueSlackThread,
   parseLinearIssueIdentifier,
   setIssueStarted,
   uploadIssueAttachment,
@@ -338,5 +339,155 @@ describe("setIssueStarted", () => {
       'No workflow state of type "started" for team team-none',
     );
     expect(f.updateIssue).not.toHaveBeenCalled();
+  });
+});
+
+describe("getIssueSlackThread", () => {
+  const SOURCE = "my-slack-app";
+  const THREAD = { channel: "C0123456789", threadTs: "1700000000.000100" };
+  const OTHER = { channel: "G0987654321", threadTs: "1700000001.000200" };
+  // issue.attachments() is a paged fetch, as the SDK's connection: nodes,
+  // pageInfo, and fetchNext(), which appends the next page to nodes. `pages`
+  // holds each page's metadata; fetched counts the pages asked for.
+  const issueWith = (pages: unknown[][]) => {
+    const state = { fetched: 1, first: undefined as unknown };
+    const page = (i: number) => (pages[i] ?? []).map((metadata) => ({ metadata }));
+    const connection = {
+      nodes: page(0),
+      pageInfo: { hasNextPage: pages.length > 1 },
+      async fetchNext() {
+        connection.nodes.push(...page(state.fetched));
+        state.fetched += 1;
+        connection.pageInfo.hasNextPage = state.fetched < pages.length;
+        return connection;
+      },
+    };
+    const issue = mock((_id: string) =>
+      Promise.resolve({
+        attachments: (vars: unknown) => {
+          state.first = vars;
+          return Promise.resolve(connection);
+        },
+      }),
+    );
+    return { client: { issue } as never, issue, state };
+  };
+  const find = (metadata: unknown[]) =>
+    getIssueSlackThread(issueWith([metadata]).client, "issue-1", SOURCE);
+
+  it("returns the channel and thread of the attachment with the configured source", async () => {
+    const { client, issue, state } = issueWith([[{ source: SOURCE, ...THREAD, extra: 1 }]]);
+    expect(await getIssueSlackThread(client, "issue-1", SOURCE)).toEqual(THREAD);
+    expect(issue).toHaveBeenCalledWith("issue-1");
+    expect(state).toEqual({ fetched: 1, first: { first: 100 } });
+    // A private channel's id.
+    expect(await find([{ source: SOURCE, ...OTHER }])).toEqual(OTHER);
+  });
+
+  it("takes the first match and skips other attachments", async () => {
+    expect(
+      await find([{}, null, { source: "another-app", ...OTHER }, { source: SOURCE, ...THREAD }]),
+    ).toEqual(THREAD);
+    expect(
+      await find([
+        { source: SOURCE, ...THREAD },
+        { source: SOURCE, ...OTHER },
+      ]),
+    ).toEqual(THREAD);
+  });
+
+  it("matches the source exactly", async () => {
+    for (const source of ["My-Slack-App", "my-slack-app ", "my-slack", undefined, 7]) {
+      expect(await find([{ source, ...THREAD }])).toBeNull();
+    }
+  });
+
+  it("never guesses from an attachment without the source, such as a Slack link", async () => {
+    expect(
+      await find([
+        { ...THREAD },
+        { channelId: THREAD.channel, messages: [{ timestamp: THREAD.threadTs }] },
+        "https://example.slack.com/archives/C0123456789/p1700000000000100",
+      ]),
+    ).toBeNull();
+  });
+
+  it.each([
+    ["a direct message's id", "D0123456789"],
+    ["a user's id", "U0123456789"],
+    ["an enterprise user's id", "W0123456789"],
+    ["a channel's name", "#general"],
+    ["a bare channel name", "general"],
+    ["a lowercase id", "c0123456789"],
+    ["an id that is too short", "C1234567"],
+    ["an id that is too long", `C${"A".repeat(21)}`],
+    ["an id with something after it", "C0123456789 "],
+    ["an id with a line after it", "C0123456789\nU0123456789"],
+    ["empty", ""],
+    ["missing", undefined],
+    ["a number", 7],
+  ])("is no match when the channel is %s", async (_what, channel) => {
+    expect(await find([{ source: SOURCE, channel, threadTs: THREAD.threadTs }])).toBeNull();
+    // A later attachment with a good shape still matches.
+    expect(
+      await find([
+        { source: SOURCE, channel, threadTs: THREAD.threadTs },
+        { source: SOURCE, ...OTHER },
+      ]),
+    ).toEqual(OTHER);
+  });
+
+  it.each([
+    ["without a dot", "1700000000"],
+    ["without a fraction", "1700000000."],
+    ["without seconds", ".000100"],
+    ["with two dots", "1700000000.000100.1"],
+    ["with letters", "1700000000.00010a"],
+    ["a permalink's p-form", "p1700000000000100"],
+    ["with a space", " 1700000000.000100"],
+    ["with too many digits", `${"1".repeat(13)}.000100`],
+    ["empty", ""],
+    ["missing", undefined],
+    ["a number", 1700000000.0001],
+  ])("is no match when the threadTs is %s", async (_what, threadTs) => {
+    expect(await find([{ source: SOURCE, channel: THREAD.channel, threadTs }])).toBeNull();
+  });
+
+  it("returns null for an issue without attachments", async () => {
+    expect(await find([])).toBeNull();
+  });
+
+  it("reads every page: finds a match on the second, whatever the order", async () => {
+    const filler = Array.from({ length: 100 }, () => ({ source: "another-app", ...OTHER }));
+    const { client, state } = issueWith([filler, [{ title: "x" }, { source: SOURCE, ...THREAD }]]);
+    expect(await getIssueSlackThread(client, "issue-1", SOURCE)).toEqual(THREAD);
+    expect(state.fetched).toBe(2);
+  });
+
+  it("stops at the first page with a match, and reads to the last without one", async () => {
+    const hit = issueWith([[{ source: SOURCE, ...THREAD }], [{}], [{}]]);
+    expect(await getIssueSlackThread(hit.client, "issue-1", SOURCE)).toEqual(THREAD);
+    expect(hit.state.fetched).toBe(1);
+
+    const miss = issueWith([[{}], [{}], [{}]]);
+    expect(await getIssueSlackThread(miss.client, "issue-1", SOURCE)).toBeNull();
+    expect(miss.state.fetched).toBe(3);
+  });
+
+  it("reads at most 10 pages: throws when they hold no match and there are more", async () => {
+    const pages = Array.from({ length: 12 }, () => [{}]);
+    pages[10] = [{ source: SOURCE, ...THREAD }];
+    const { client, state } = issueWith(pages);
+    await expect(getIssueSlackThread(client, "issue-1", SOURCE)).rejects.toThrow(
+      "issue issue-1 has more than 10 attachments; stopped looking for its Slack thread",
+    );
+    expect(state.fetched).toBe(10);
+
+    // Exactly 10 pages are read to the end.
+    const ten = issueWith([
+      ...Array.from({ length: 9 }, () => [{}]),
+      [{ source: SOURCE, ...THREAD }],
+    ]);
+    expect(await getIssueSlackThread(ten.client, "issue-1", SOURCE)).toEqual(THREAD);
   });
 });

@@ -155,8 +155,8 @@ that instead. */ -}}
 {{- if and $linear.enabled (not $linear.clientId) }}
 {{- fail "integrations.linear.enabled is true: integrations.linear.clientId is required" }}
 {{- end }}
-{{- if and $slack.enabled (not $slack.channelId) }}
-{{- fail "integrations.slack.enabled is true: integrations.slack.channelId is required" }}
+{{- if and $slack.enabled (not $slack.channelId) (not $slack.threadAttachmentSource) }}
+{{- fail "integrations.slack.enabled is true: integrations.slack.channelId or integrations.slack.threadAttachmentSource is required" }}
 {{- end }}
 {{- if $jira.enabled }}
 {{- range $key := list "siteUrl" "cloudId" "botEmail" "botAccountId" "botName" }}

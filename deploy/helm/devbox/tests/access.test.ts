@@ -253,6 +253,19 @@ describe("integration env", () => {
     expect(await envOf(["slack.yaml"])).toEqual({ SLACK_ENABLED: "true", SLACK_CHANNEL_ID: "C0123456789" });
   });
 
+  it("slack's thread source renders SLACK_THREAD_ATTACHMENT_SOURCE, next to the channel or without one", async () => {
+    const source = "integrations.slack.threadAttachmentSource=my-slack-app";
+    expect(await envOf(["slack.yaml"], [source])).toEqual({
+      SLACK_ENABLED: "true",
+      SLACK_CHANNEL_ID: "C0123456789",
+      SLACK_THREAD_ATTACHMENT_SOURCE: "my-slack-app",
+    });
+    expect(await envOf([], ["integrations.slack.enabled=true", source])).toEqual({
+      SLACK_ENABLED: "true",
+      SLACK_THREAD_ATTACHMENT_SOURCE: "my-slack-app",
+    });
+  });
+
   it("the GitHub App on renders the webhook switch, bot identity and CI results", async () => {
     expect(await envOf(["github-app.yaml"])).toEqual({
       GITHUB_WEBHOOKS_ENABLED: "true",

@@ -90,6 +90,11 @@ export interface Integration {
     outcome: Outcome | null,
   ): Promise<void>;
   assignee?(ctx: HookCtx, task: Task): Promise<Person | null>; // throws when the lookup itself fails
+  // The Slack thread the task came from, as recorded on the task's ticket by
+  // the app named `source` (SLACK_THREAD_ATTACHMENT_SOURCE). null: the ticket
+  // names none. Only an integration whose tickets can carry one has it.
+  // Throws when the lookup itself fails.
+  slackThread?(ctx: HookCtx, task: Task, source: string): Promise<SlackThread | null>;
 
   // Health. Core serves GET /api/integrations/<name> (behind API auth, only
   // when the API is enabled) with this body plus the integration's held sends.
@@ -122,6 +127,8 @@ export type Person = {
   // Absent: the platform can't link accounts. The GitHub integration resolves it.
   githubAccount?: string | null;
 };
+// A Slack thread: its channel's id and the ts of the message that starts it.
+export type SlackThread = { channel: string; threadTs: string };
 export type PrRef = { url: string; repo: string; branch: string };
 // A task's preview, as onPreviewReady is told of it.
 export type PreviewRef = {

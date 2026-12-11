@@ -92,8 +92,9 @@ docker run --rm -v "$PWD/deploy/helm/devbox:/helm-docs" jnorwood/helm-docs:v1.14
 | integrations.jira.statuses.started | string | `""` | The status devbox moves an issue to when it starts work. Empty: no move. |
 | integrations.linear.clientId | string | `""` | Required when enabled: the Linear app's client ID; set by bun run linear:setup. |
 | integrations.linear.enabled | bool | `false` | Turns Linear on (LINEAR_ENABLED). Its secrets go in the integrations Secret. |
-| integrations.slack.channelId | string | `""` | Required when enabled: the Slack channel ID. |
+| integrations.slack.channelId | string | `""` | The Slack channel ID the updates are posted to. Required when enabled, unless `threadAttachmentSource` is set. |
 | integrations.slack.enabled | bool | `false` | Turns Slack on (SLACK_ENABLED). SLACK_BOT_TOKEN goes in the integrations Secret. |
+| integrations.slack.threadAttachmentSource | string | `""` | Posts a Linear task's update as a reply in the Slack thread its issue was created from (SLACK_THREAD_ATTACHMENT_SOURCE): the `source` in the metadata of the attachment your Slack app puts on the issue, next to `channel` and `threadTs`. A task without one goes to `channelId`, or nowhere when that is empty. Empty turns it off. |
 | ironProxy.caBundle | string | `""` | Name of a Secret (key `ca.crt`, a PEM bundle) whose CAs iron-proxy trusts for its own upstream connections, in addition to the system roots: for a GitLab instance with a private CA. Sandboxes need nothing: they see iron-proxy's own certificate. Changing it rolls the pods. |
 | ironProxy.clusterIP | string | `""` | Required. A free address in the cluster's Service range; sandboxes use it as their DNS server. `bun run k8s:install` picks one. |
 | ironProxy.extraAllowlist | list | `[]` | Extra allowlist rules ({host, methods, paths}), appended as-is. |

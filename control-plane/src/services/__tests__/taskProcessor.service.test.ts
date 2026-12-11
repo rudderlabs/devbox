@@ -57,6 +57,7 @@ mock.module("../../integrations/linear/client", () => ({
   attachUrlToIssue: mock(() => Promise.resolve()),
   uploadIssueAttachment: mock(() => Promise.resolve()),
   getIssueHumanAssignee: mock(() => Promise.resolve(null)),
+  getIssueSlackThread: mock(() => Promise.resolve(null)),
   parseLinearIssueIdentifier: (url: string | null | undefined): string | null => {
     if (!url) return null;
     const m = url.match(/\/issue\/([^/?#]+)/);

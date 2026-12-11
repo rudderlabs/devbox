@@ -141,8 +141,14 @@ integrations:
   slack:
     # -- Turns Slack on (SLACK_ENABLED). SLACK_BOT_TOKEN goes in the integrations Secret.
     enabled: false
-    # -- Required when enabled: the Slack channel ID.
+    # -- The Slack channel ID the updates are posted to. Required when enabled, unless
+    # `threadAttachmentSource` is set.
     channelId: ""
+    # -- Posts a Linear task's update as a reply in the Slack thread its issue was created from
+    # (SLACK_THREAD_ATTACHMENT_SOURCE): the `source` in the metadata of the attachment your Slack
+    # app puts on the issue, next to `channel` and `threadTs`. A task without one goes to
+    # `channelId`, or nowhere when that is empty. Empty turns it off.
+    threadAttachmentSource: ""
   githubApp:
     # -- Turns the GitHub App on: webhooks at /webhook/github (GITHUB_WEBHOOKS_ENABLED) and, with
     # `tokens: devbox`, the token minter. GITHUB_WEBHOOK_SECRET goes in the integrations Secret.
