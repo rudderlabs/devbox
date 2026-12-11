@@ -452,7 +452,8 @@ every 6 hours by default).
 Snapshots are named `repos-<timestamp>`. `snapshotBuilder.namePrefix` changes
 the `repos-` part, for a sandbox namespace where something else makes or
 reads VolumeSnapshots with such names. The control plane restores workspaces
-only from snapshots with the prefix, so after changing it, build a fresh
+only from snapshots with the prefix, unless `workspace.snapshotNamePrefix` is
+set (below), so after changing it, build a fresh
 snapshot as above: until one is ready, a new task has no snapshot to start
 from. The builder prunes only names with the new prefix, so delete the
 snapshots with the old one yourself.
@@ -470,8 +471,8 @@ builder goes on making and pruning snapshots under
 `snapshotBuilder.namePrefix`. Pick two prefixes of which neither begins with
 the other: the builder prunes every labelled snapshot whose name starts with
 its prefix, and the control plane restores from the newest one whose name
-starts with its own. `snapshotBuilder.suspend` pauses the builder's scheduled
-runs.
+starts with its own. The chart refuses two that overlap.
+`snapshotBuilder.suspend` pauses the builder's scheduled runs.
 
 ### Database migrations
 

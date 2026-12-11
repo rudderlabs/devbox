@@ -209,3 +209,12 @@ that instead. */ -}}
 {{- fail "integrations.githubApp.enabled is true: tokens: external needs secrets.github.existingSecret: the Secret your tooling keeps fresh" }}
 {{- end }}
 {{- end }}
+{{- /* The builder prunes every labelled snapshot whose name starts with its
+prefix, and the control plane restores from the newest whose name starts with
+its own. Two prefixes of which one begins with the other let the builder
+delete the other job's snapshots, or let tasks start from the wrong ones. */ -}}
+{{- $builderPrefix := include "devbox.snapshotNamePrefix" . }}
+{{- $restorePrefix := include "devbox.restoreSnapshotNamePrefix" . }}
+{{- if and (ne $builderPrefix $restorePrefix) (or (hasPrefix $builderPrefix $restorePrefix) (hasPrefix $restorePrefix $builderPrefix)) }}
+{{- fail (printf "workspace.snapshotNamePrefix (%q) and snapshotBuilder.namePrefix (%q) overlap: neither may begin with the other" $restorePrefix $builderPrefix) }}
+{{- end }}

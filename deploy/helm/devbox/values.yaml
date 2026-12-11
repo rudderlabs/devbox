@@ -19,7 +19,8 @@ workspace:
   # the chart's builder makes. Set it only when another job in the sandbox
   # namespace builds the snapshots tasks start from, under a prefix of its
   # own. The chart's builder then still makes and prunes snapshots under
-  # `snapshotBuilder.namePrefix`, and no task starts from them.
+  # `snapshotBuilder.namePrefix`, and no task starts from them. Neither
+  # prefix may begin with the other.
   snapshotNamePrefix: ""
 
 # -- Required. Repos the agent works on: [{url: "https://github.com/<owner>/<repo>.git", branch: main}].
@@ -278,7 +279,8 @@ snapshotBuilder:
   keep: 3
   # -- Start of every repo snapshot's name; the builder adds a UTC timestamp.
   # The control plane restores workspaces only from snapshots with this
-  # prefix, and the builder prunes only those. Change it when something else
+  # prefix, unless `workspace.snapshotNamePrefix` is set, and the builder
+  # prunes only those. Change it when something else
   # in the sandbox namespace makes or reads VolumeSnapshots named `repos-…`.
   # Pick one that no other prefix used there begins with, and that begins
   # with none of them.

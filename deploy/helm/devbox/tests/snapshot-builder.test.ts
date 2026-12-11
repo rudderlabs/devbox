@@ -102,6 +102,17 @@ describe("snapshot builder install hook", () => {
     },
   );
 
+  // With `repos-` and `repos-images-` the builder would prune the other job's
+  // snapshots down to `keep`; the other way round, tasks would start from
+  // whichever snapshot is newest.
+  it.each([
+    [["workspace.snapshotNamePrefix=repos-images-"]],
+    [["workspace.snapshotNamePrefix=repos-", "snapshotBuilder.namePrefix=repos-own-"]],
+    [["workspace.snapshotNamePrefix=team-a-", "snapshotBuilder.namePrefix=team-a-repos-"]],
+  ] as [string[]][])("refuses a restore prefix and a builder prefix of which one begins with the other (%p)", async (set) => {
+    await expect(renderWith(["base.yaml"], set)).rejects.toThrow(/overlap: neither may begin with the other/);
+  });
+
   it("refuses a restore prefix that is not a name prefix", async () => {
     await expect(renderWith(["base.yaml"], ["workspace.snapshotNamePrefix=Other_Repos"])).rejects.toThrow(/snapshotNamePrefix/);
   });
