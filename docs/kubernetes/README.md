@@ -452,10 +452,27 @@ every 6 hours by default).
 Snapshots are named `repos-<timestamp>`. `snapshotBuilder.namePrefix` changes
 the `repos-` part, for a sandbox namespace where something else makes or
 reads VolumeSnapshots with such names. The control plane restores workspaces
-only from snapshots with the prefix, so after changing it, build a fresh
+only from snapshots with the prefix, unless `workspace.snapshotNamePrefix` is
+set (below), so after changing it, build a fresh
 snapshot as above: until one is ready, a new task has no snapshot to start
 from. The builder prunes only names with the new prefix, so delete the
 snapshots with the old one yourself.
+
+`workspace.snapshotNamePrefix` makes the control plane restore from snapshots
+with another prefix, when a job of your own in the sandbox namespace builds
+the snapshots tasks start from, for example with container images pulled in
+advance. The control plane restores only from a snapshot that is ready and
+carries the labels `app.kubernetes.io/component=repo-snapshot` and
+`app.kubernetes.io/managed-by=devbox-snapshot-builder`, so your job has to
+set both. Lay each snapshot out as the chart's builder does, with one clone
+per repo at the top of the volume, and keep it no larger than
+`workspace.size`, or it cannot be restored into a workspace. The chart's
+builder goes on making and pruning snapshots under
+`snapshotBuilder.namePrefix`. Pick two prefixes of which neither begins with
+the other: the builder prunes every labelled snapshot whose name starts with
+its prefix, and the control plane restores from the newest one whose name
+starts with its own. The chart refuses two that overlap.
+`snapshotBuilder.suspend` pauses the builder's scheduled runs.
 
 ### Database migrations
 

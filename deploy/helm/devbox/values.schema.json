@@ -27,6 +27,10 @@
       "properties": {
         "size": {
           "type": "string"
+        },
+        "snapshotNamePrefix": {
+          "type": "string",
+          "pattern": "^$|^[a-z0-9][a-z0-9-]{0,39}$"
         }
       }
     },

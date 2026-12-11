@@ -4,7 +4,8 @@
 # <SNAPSHOT_NAME_PREFIX><UTC timestamp> (repos-<UTC timestamp> by default),
 # waits until it is ready and deletes all but the newest $KEEP. The control
 # plane restores each task's workspace from the newest ready snapshot with
-# that prefix.
+# that prefix, unless workspace.snapshotNamePrefix points it at another
+# job's snapshots.
 #
 # Trusted and clone-only: it reads the real GitHub token, and the GitLab
 # token when gitlab.baseUrl is set (from the release namespace, through the
