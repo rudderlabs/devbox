@@ -264,6 +264,7 @@ describe("parseSandboxExtraEnv", () => {
       "SSL_CERT_FILE",
       "GIT_AUTHOR_EMAIL",
       "DEVBOX_DIR",
+      "HARNESS_EXP_SECURITY",
     ]) {
       expect(() => parse({ [name]: "x" })).toThrow(
         new Error(

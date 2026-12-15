@@ -650,6 +650,8 @@ export class SandboxManager {
       env.HARNESS_GITLAB_GIT_NAME = this.gitlabGitIdentity.name;
       env.HARNESS_GITLAB_GIT_EMAIL = this.gitlabGitIdentity.email;
     }
+    // Security mode is per task: only the flags below may set it.
+    delete env.HARNESS_EXP_SECURITY;
     for (const flag of experimentalFlags) {
       const key = experimentalEnvName(flag);
       if (!key) continue;
