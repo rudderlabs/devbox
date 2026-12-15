@@ -788,6 +788,8 @@ def _format_completion_body(
             lines.append(f"- _Planned:_ {planned}")
         if done:
             lines.append(f"- _Done:_ {done}")
+        elif security_mode:
+            lines.append("- _Done:_ (no summary)")
         if security_mode:
             # Agent text: keep all of it inside its list item, so that nothing
             # left open in it can hide the findings below.

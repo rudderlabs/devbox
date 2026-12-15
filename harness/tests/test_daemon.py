@@ -2110,6 +2110,12 @@ class TestFormatCompletionBody(unittest.TestCase):
                     body,
                 )
 
+    def test_security_mode_keeps_a_repo_without_a_summary(self) -> None:
+        body = self._format_in_security_mode(json.dumps(_review_data([])), done="")
+        self.assertIn(
+            "**repo-a**\n- _Planned:_ plan a\n- _Done:_ (no summary)\n\n", body
+        )
+
     def test_security_mode_says_when_the_findings_cannot_be_read(self) -> None:
         note = "\n\n⚠️ The review findings could not be read."
         clean = self._format_in_security_mode(json.dumps(_review_data([])))
