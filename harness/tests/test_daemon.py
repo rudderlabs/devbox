@@ -1299,7 +1299,7 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         self.assertEqual(events[-1]["type"], "completed")
         self.assertEqual(events[-1]["status"], "completed")
         [response] = [e for e in events if e["type"] == "agent_response"]
-        self.assertIn("not pushed:\n\n- repo-a", response["body"])
+        self.assertIn("\n\nNot pushed:\n\n- repo-a", response["body"])
 
     def test_with_the_dry_run_setting_unset(self) -> None:
         self._check_nothing_published({})
@@ -1785,7 +1785,7 @@ class TestFormatCompletionBody(unittest.TestCase):
             "partial_failure",
         )
         self.assertIn("Failed:\n\n- repo-b (push failed)\n\n", body)
-        self.assertIn("not pushed:\n\n- repo-a", body)
+        self.assertIn("\n\nNot pushed:\n\n- repo-a", body)
 
     def test_repo_without_summary_dropped_from_recap(self) -> None:
         body = self._format(

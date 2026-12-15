@@ -779,7 +779,7 @@ def _format_completion_body(
     if failed_list and status != "completed":
         parts.append(f"Failed:\n\n{failed_list}")
     if not_pushed_list:
-        parts.append(f"Committed but not pushed:\n\n{not_pushed_list}")
+        parts.append(f"Not pushed:\n\n{not_pushed_list}")
     if pr_list:
         parts.append(f"**Pull requests:**\n\n{pr_list}")
     return "\n\n".join(parts)
