@@ -21,6 +21,9 @@ from typing import Any
 from harness.util import iso_now
 
 RETRYABLE_ASSIGNMENT_ERROR_EVENT_FIELD = "retryable_assignment_failure"
+# True on an `agent_error` whose body is a security-mode completion message:
+# the control plane then does not cut it as short as an error.
+COMPLETION_MESSAGE_EVENT_FIELD = "completion_message"
 
 
 def iter_events(events_file: Path) -> Iterator[dict[str, Any]]:

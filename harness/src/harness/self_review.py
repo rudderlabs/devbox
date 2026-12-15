@@ -67,7 +67,7 @@ from typing import Any
 
 from harness.deepagents import retry as _retry
 from harness.deepagents.middleware.plugin_prompt import plugin_prompt_middleware
-from harness.env_flags import bool_env, int_env
+from harness.env_flags import bool_env, int_env, security_mode_enabled
 from harness.events import RoundEvents
 from harness.git import (
     changed_files,
@@ -1307,7 +1307,12 @@ def _annotate_pr_bodies(
     everything must not ship a stale warning), then appends a fresh one for
     repos with unresolved findings and/or when `notes` (run-wide warnings
     such as a reviewer mutating the tree) are present. Returns a copy.
+
+    In security mode no finding goes in: the completion message lists them.
+    The notes still do, being fixed text that says nothing about the change.
     """
+    if security_mode_enabled():
+        unresolved = []
     by_repo: dict[str, list[dict[str, Any]]] = {}
     for f in unresolved:
         repo = f.get("repo")
@@ -1380,29 +1385,31 @@ def _one_line(text: Any) -> str:
     return _neutralize_comment_framing(collapsed)
 
 
+def unresolved_finding_bullet(f: Mapping[str, Any]) -> str:
+    """One unresolved finding as a one-line Markdown bullet."""
+    severity = f.get("severity", "?")
+    title = _one_line(f.get("title", "(no title)"))
+    file_ref = f.get("file")
+    line_start = f.get("line_start")
+    loc = ""
+    if isinstance(file_ref, str) and file_ref:
+        loc = f" — `{_one_line(file_ref).replace('`', '')}"
+        if isinstance(line_start, int):
+            loc += f":{line_start}"
+        loc += "`"
+    disposition = f.get("disposition")
+    if disposition == "declined":
+        reason = _one_line(f.get("decline_reason") or "(no reason recorded)")
+        suffix = f" — *implementer declined:* {reason}"
+    else:
+        suffix = _DISPOSITION_SUFFIXES.get(disposition or "", "")
+    return f"- **{severity}**: {title}{loc}{suffix}"
+
+
 def _append_unresolved_section(
     pr_body: str, findings: list[dict[str, Any]], notes: list[str]
 ) -> str:
-    bullets: list[str] = []
-    for f in findings:
-        severity = f.get("severity", "?")
-        title = _one_line(f.get("title", "(no title)"))
-        file_ref = f.get("file")
-        line_start = f.get("line_start")
-        loc = ""
-        if isinstance(file_ref, str) and file_ref:
-            loc = f" — `{_one_line(file_ref).replace('`', '')}"
-            if isinstance(line_start, int):
-                loc += f":{line_start}"
-            loc += "`"
-        disposition = f.get("disposition")
-        if disposition == "declined":
-            reason = _one_line(f.get("decline_reason") or "(no reason recorded)")
-            suffix = f" — *implementer declined:* {reason}"
-        else:
-            suffix = _DISPOSITION_SUFFIXES.get(disposition or "", "")
-        bullets.append(f"- **{severity}**: {title}{loc}{suffix}")
-
+    bullets = [unresolved_finding_bullet(f) for f in findings]
     lines = ["", _PR_BODY_ANNOTATION_START, _PR_BODY_ANNOTATION_HEADER, ""]
     if bullets:
         lines += [

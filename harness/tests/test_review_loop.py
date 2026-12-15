@@ -1871,6 +1871,20 @@ class TestReviewLoop(unittest.TestCase):
         cleared = self.review._annotate_pr_bodies(twice, [])
         self.assertEqual(cleared["repos"][0]["pr_body"], body)
 
+    def test_annotation_in_security_mode_has_the_notes_but_no_finding(self) -> None:
+        finding = {
+            **_crit_finding(),
+            "repo": "config-backend",
+            "disposition": "not_attempted",
+        }
+        impl = self.review._annotate_pr_bodies(_impl_data(), [finding])
+        with patch.dict(os.environ, {"HARNESS_EXP_SECURITY": "true"}):
+            noted = self.review._annotate_pr_bodies(impl, [finding], ["a note"])
+            clean = self.review._annotate_pr_bodies(impl, [finding])
+        self.assertIn("\n- ⚠️ a note\n", noted["repos"][0]["pr_body"])
+        self.assertNotIn(finding["title"], noted["repos"][0]["pr_body"])
+        self.assertEqual(clean["repos"][0]["pr_body"].strip(), "## Summary\n- thing")
+
     def test_annotation_survives_unclosed_html_comment(self) -> None:
         impl = _impl_data()
         impl["repos"][0]["pr_body"] = "## Summary\n- thing\n<!-- trailing"
