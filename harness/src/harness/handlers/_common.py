@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from harness.codehost import CodeHost, client_for_repo
-from harness.env_flags import bool_env
+from harness.env_flags import dry_run_publish_enabled
 from harness.events import iter_events
 from harness.git import (
     commit_one_repo,
@@ -42,18 +42,6 @@ from harness.paths import (
 )
 from harness.plan_utils import repo_checkout_path
 from harness.util import load_json_file
-
-
-def _dry_run_publish() -> bool:
-    """True when HARNESS_DRY_RUN_PUBLISH is set.
-
-    Runs the full local publish flow (branch, commit, S3 upload, PR-body
-    assembly) but skips the two network writes — `git push` and the GitHub PR
-    create/update — so the whole pipeline can be exercised in-sandbox without
-    pushing a branch or opening a PR.
-    """
-    return bool_env("HARNESS_DRY_RUN_PUBLISH")
-
 
 if TYPE_CHECKING:
     from harness.daemon import DaemonState
@@ -207,8 +195,8 @@ def _commit_and_open_pr(
     # Dry-run publish: exercise the full local flow (commit, PR-body assembly)
     # but skip the code host's create/update network write. The assembled
     # body is written under .harness/artifacts/ for inspection. The git push is
-    # skipped separately in commit_one_repo (same env flag).
-    if _dry_run_publish():
+    # skipped separately in commit_one_repo (same check).
+    if dry_run_publish_enabled():
         out = ARTIFACTS_DIR / f"dry-run-pr-body-{repo_name}.md"
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(pr_body, encoding="utf-8")

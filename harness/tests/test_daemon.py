@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -1196,6 +1197,119 @@ class TestAgentErrorContract(unittest.TestCase):
             errors[0]["body"],
             "⚠ Something went wrong — RuntimeError: tool call blew up",
         )
+
+
+class TestSecurityModePublishesNothing(unittest.TestCase):
+    """An assignment in security mode, with the real commit stage and real git."""
+
+    setUp = TestProcessOneInboxFile.setUp
+    tearDown = TestProcessOneInboxFile.tearDown
+    _write_inbox = TestProcessOneInboxFile._write_inbox
+    _events = TestProcessOneInboxFile._events
+
+    def _git(self, *args: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(self.repo), *args],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+
+    def _make_changed_repo(self) -> None:
+        """A checkout with one uncommitted change, and a bare origin."""
+        bare = self.dir / "remotes" / "repo-a.git"
+        subprocess.run(["git", "init", "--bare", "-q", str(bare)], check=True)
+        self.repo = self.dir / "workspace" / "repo-a"
+        subprocess.run(["git", "init", "-q", "-b", "main", self.repo], check=True)
+        for key, value in (
+            ("user.name", "t"),
+            ("user.email", "t@example.com"),
+            ("commit.gpgsign", "false"),
+            ("remote.origin.url", "https://github.com/acme/repo-a.git"),
+            (f"url.{bare.parent}/.insteadOf", "https://github.com/acme/"),
+        ):
+            self._git("config", key, value)
+        (self.repo / "app.py").write_text("old\n", encoding="utf-8")
+        self._git("add", "-A")
+        self._git("commit", "-q", "-m", "seed")
+        self._git("push", "-q", "origin", "main")
+        (self.repo / "app.py").write_text("new\n", encoding="utf-8")
+
+    def _check_nothing_published(self, dry_run_setting: dict[str, str]) -> None:
+        self._make_changed_repo()
+        plan_data = {"repos": [{"name": "repo-a", "path": str(self.repo)}]}
+        impl_data = {
+            "repos": [
+                {
+                    "name": "repo-a",
+                    "path": str(self.repo),
+                    "pr_title": "fix: thing",
+                    "commit_message": "fix: thing",
+                    "pr_body": "body",
+                }
+            ]
+        }
+        plan_md = self.dir / "plan.md"
+        plan_md.write_text("# Plan", encoding="utf-8")
+        # Answers as a code host without the branch would, so a run that does
+        # publish gets all the way to a push and a pull request.
+        client = MagicMock(spec=git_module.GitHubClient)
+        client.get_ref_sha.return_value = None
+        client.get_default_branch.return_value = "main"
+        client.find_open_pr_by_head.return_value = None
+        client.create_pr.return_value = "https://github.com/acme/repo-a/pull/1"
+        f = self._write_inbox({
+            "id": "inbox-s",
+            "kind": "assignment",
+            "source": "linear",
+            "payload": {"title": "T", "task_key": "ABC-9", "target_id": "sess-9"},
+        })
+
+        env = {k: v for k, v in os.environ.items() if not k.startswith("HARNESS_")}
+        env |= {"HARNESS_EXP_SECURITY": "true", **dry_run_setting}
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch.object(assignment_module, "setup_workspace"),
+            patch.object(
+                assignment_module, "_run_planning_stage", return_value=plan_data
+            ),
+            patch.object(
+                assignment_module, "_run_implementation_stage", return_value=impl_data
+            ),
+            patch.object(
+                assignment_module, "run_self_review_loop", return_value=({}, impl_data)
+            ),
+            patch.object(assignment_module, "run_distillation_stage"),
+            patch.object(assignment_module, "PLAN_MD", plan_md),
+            patch.object(common_module, "WORKSPACE", self.repo.parent),
+            patch.object(common_module, "ARTIFACTS_DIR", self.dir / "artifacts"),
+            patch.object(common_module, "client_for_repo", return_value=client),
+        ):
+            process_one_inbox_file(f, self.state)
+
+        # Committed on the harness branch, in the sandbox only.
+        self.assertTrue(
+            self._git("branch", "--show-current").startswith("devbox/ABC-9-")
+        )
+        self.assertEqual(self._git("log", "-1", "--format=%s"), "fix: thing")
+        self.assertEqual(
+            self._git("ls-remote", "--heads", "origin").split()[1:],
+            ["refs/heads/main"],
+        )
+        client.create_pr.assert_not_called()
+
+        events = self._events()
+        self.assertNotIn("pr_opened", [e["type"] for e in events])
+        self.assertEqual(events[-1]["type"], "completed")
+        self.assertEqual(events[-1]["status"], "completed")
+        [response] = [e for e in events if e["type"] == "agent_response"]
+        self.assertIn("not pushed:\n\n- repo-a", response["body"])
+
+    def test_with_the_dry_run_setting_unset(self) -> None:
+        self._check_nothing_published({})
+
+    def test_the_dry_run_setting_cannot_turn_publishing_back_on(self) -> None:
+        self._check_nothing_published({"HARNESS_DRY_RUN_PUBLISH": "false"})
 
 
 class TestArchiveMoveFailureDoesNotCrashLoop(unittest.TestCase):

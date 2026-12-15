@@ -146,3 +146,19 @@ def classifier_skip_orientation_enabled() -> bool:
 def deepagents_event_streaming_enabled() -> bool:
     """Experimental gate for capturing DeepAgents v1 execution events."""
     return bool_env("HARNESS_EXP_DEEPAGENTS_EVENT_STREAMING")
+
+
+def security_mode_enabled() -> bool:
+    """Experimental gate for security mode: an assignment publishes nothing."""
+    return bool_env("HARNESS_EXP_SECURITY")
+
+
+def dry_run_publish_enabled() -> bool:
+    """True when the commit stage must not publish.
+
+    It still runs the full local flow (branch, commit, PR-body assembly) but
+    skips the network writes: `git push` and the pull request create/update.
+    On with ``HARNESS_DRY_RUN_PUBLISH``, and always in security mode, whatever
+    that setting says.
+    """
+    return security_mode_enabled() or bool_env("HARNESS_DRY_RUN_PUBLISH")
