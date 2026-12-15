@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -29,6 +30,7 @@ from harness.daemon import (
     process_one_inbox_file,
     run_daemon,
 )
+from harness.deepagents.file_logging import LOGGER_NAME, setup_session_file_logging
 from harness.events import (
     COMPLETION_MESSAGE_EVENT_FIELD,
     RETRYABLE_ASSIGNMENT_ERROR_EVENT_FIELD,
@@ -2923,6 +2925,41 @@ class TestMaybeConfigureDeepagentsLogging(unittest.TestCase):
         # httpx is quieted to WARNING to keep request-line noise out of the log.
         mock_get_logger.assert_called_once_with("httpx")
         mock_get_logger.return_value.setLevel.assert_called_once_with(logging.WARNING)
+
+    def _log(self, settings: dict[str, str]) -> tuple[str, str]:
+        """Set logging up with these settings, then log as the harness and as an
+        agent. Returns what reached stderr and the session's log file."""
+        root, agents = logging.getLogger(), logging.getLogger(LOGGER_NAME)
+        for logger in (root, logging.getLogger("httpx")):
+            self.addCleanup(logger.setLevel, logger.level)
+        with (
+            tempfile.TemporaryDirectory() as logs_dir,
+            patch.dict(os.environ, settings, clear=True),
+            patch.object(root, "handlers", []),
+            patch.object(agents, "handlers", []),
+            patch.object(agents, "propagate", True),
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+        ):
+            daemon_module._maybe_configure_deepagents_logging()
+            logging.getLogger("harness.test").warning("from the harness")
+            with setup_session_file_logging("thread-1", Path(logs_dir)) as session:
+                session.logger.info("agent: in a session")
+            # These meet no log file: the session is closed, or there is none.
+            session.logger.error("agent: after its session")
+            agents.error("agent: without a session")
+            return stderr.getvalue(), session.path.read_text(encoding="utf-8")
+
+    def test_agent_logs_reach_stderr_and_the_session_file(self) -> None:
+        stderr, log_file = self._log({})
+        self.assertIn("from the harness", stderr)
+        self.assertEqual(stderr.count("agent: "), 3)
+        self.assertIn("agent: in a session", log_file)
+
+    def test_security_mode_keeps_agent_logs_off_stderr(self) -> None:
+        stderr, log_file = self._log({"HARNESS_EXP_SECURITY": "true"})
+        self.assertIn("from the harness", stderr)
+        self.assertNotIn("agent: ", stderr)
+        self.assertIn("agent: in a session", log_file)
 
 
 class TestRunDaemonStartPlugins(unittest.TestCase):
