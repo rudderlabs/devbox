@@ -24,6 +24,7 @@ import harness.implementation as implementation_module
 import harness.planning as planning_module
 import harness.self_review as self_review_module
 from harness import daemon as daemon_module
+from harness import tracing
 from harness.daemon import (
     DaemonState,
     acquire_flock,
@@ -1447,12 +1448,13 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         )
 
 
-class TestSecurityRulesInTheTaskText(unittest.TestCase):
-    """The briefs an assignment in two repositories sends to its agents. Only
+class TestWhereTheTaskTextGoes(unittest.TestCase):
+    """The briefs, traces and errors of an assignment in two repositories. Only
     the agents' answers are stubbed, so the stages build the briefs."""
 
     tearDown = TestProcessOneInboxFile.tearDown
     _write_inbox = TestProcessOneInboxFile._write_inbox
+    _events = TestProcessOneInboxFile._events
 
     PLANNING: ClassVar[dict[str, object]] = {
         "DeepAgents orientation": OrientationOutput(
@@ -1595,6 +1597,108 @@ class TestSecurityRulesInTheTaskText(unittest.TestCase):
         self._process()
         self._check_briefs(self.answers, rules=0)
 
+    def _trace(self) -> MagicMock:
+        """Turn tracing on, with a mock in place of the Langfuse SDK."""
+        sdk = MagicMock()
+        for name, value in {
+            "_ENABLED": True,
+            "_langfuse": sdk,
+            "_propagate_attributes": sdk.propagate_attributes,
+        }.items():
+            p = patch.object(tracing, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        return sdk
+
+    def _check_traces(self, *, with_text: list[str]) -> None:
+        """Only these calls to the SDK, by span name, carry the task's text."""
+        sdk = self._trace()
+        self._process()
+        for text in ("Do the thing", "details"):
+            with self.subTest(text):
+                self.assertEqual(
+                    [
+                        call.kwargs.get("name", call[0])
+                        for call in sdk.mock_calls
+                        if text in str(call)
+                    ],
+                    with_text,
+                )
+        self.assertEqual(
+            sdk.propagate_attributes.call_args.kwargs["tags"], ["devbox", "task:ABC-1"]
+        )
+
+    def test_security_mode_keeps_the_task_text_out_of_the_traces(self) -> None:
+        os.environ["HARNESS_EXP_SECURITY"] = "true"
+        self._check_traces(with_text=[])
+
+    def test_traces_carry_the_task_text_without_the_flag(self) -> None:
+        self._check_traces(
+            with_text=["propagate_attributes", "devbox/ABC-1", "agent-exec"]
+        )
+
+    def test_security_mode_names_only_the_type_of_a_failed_assignments_error(
+        self,
+    ) -> None:
+        os.environ["HARNESS_EXP_SECURITY"] = "true"
+        sdk = self._trace()
+        self.answers["DeepAgents orientation"] = RuntimeError("Do the thing")
+        with (
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+            self.assertRaises(SystemExit) as exited,
+        ):
+            self._process()
+
+        root = sdk.start_as_current_observation.return_value.__enter__.return_value
+        root.update.assert_called_once_with(
+            output={"status": "errored", "error": "RuntimeError"}
+        )
+        self.assertIn(
+            "daemon: assignment inbox-1 failed; exiting for retry: RuntimeError\n",
+            stderr.getvalue(),
+        )
+        self.assertNotIn("Do the thing", stderr.getvalue())
+        # Still a retry: the marked error, no completed event, the file kept.
+        last = self._events()[-1]
+        self.assertEqual((last["type"], last["body"]), ("agent_error", "RuntimeError"))
+        self.assertIs(last[RETRYABLE_ASSIGNMENT_ERROR_EVENT_FIELD], True)
+        self.assertEqual(exited.exception.code, 1)
+        self.assertTrue((self.inbox / "inbox-1.json").exists())
+
+    def test_security_mode_names_only_the_type_of_a_failed_rounds_error(self) -> None:
+        for flag, body, logged in (
+            ("false", "RuntimeError: Do the thing", "Do the thing"),
+            ("true", "RuntimeError", "RuntimeError"),
+        ):
+            f = self._write_inbox({
+                "id": f"inbox-{flag}",
+                "kind": "comment",
+                "source": "linear",
+                "payload": {"target_id": "sess-1", "body": "b", "task_key": "ABC-1"},
+            })
+            with (
+                self.subTest(flag),
+                patch.dict(os.environ, {"HARNESS_EXP_SECURITY": flag}),
+                patch.object(
+                    daemon_module,
+                    "process_comment",
+                    side_effect=RuntimeError("Do the thing"),
+                ),
+                contextlib.redirect_stderr(io.StringIO()) as stderr,
+            ):
+                process_one_inbox_file(f, self.state)
+                self.assertEqual(
+                    stderr.getvalue(),
+                    f"daemon: process {f.stem} (comment) failed: {logged}\n",
+                )
+                error, completed = self._events()[-2:]
+                self.assertEqual(
+                    (error["type"], error["body"]),
+                    ("agent_error", f"⚠ Something went wrong — {body}"),
+                )
+                self.assertEqual(completed["type"], "completed")
+                self.assertTrue((self.error / f.name).exists())
+
 
 class TestArchiveMoveFailureDoesNotCrashLoop(unittest.TestCase):
     """An FS error from the post-dispatch archive move must not escape."""
@@ -1677,6 +1781,32 @@ class TestArchiveMoveFailureDoesNotCrashLoop(unittest.TestCase):
         # The loop reached the sleep-after-failure path instead of crashing out
         # with RuntimeError.
         self.assertGreaterEqual(calls["n"], 1)
+
+    def test_security_mode_names_only_the_type_of_an_unexpected_error(self) -> None:
+        (self.inbox / "x.json").write_text("{}", encoding="utf-8")
+        with (
+            patch.dict(os.environ, {"HARNESS_EXP_SECURITY": "true"}),
+            patch.object(
+                daemon_module,
+                "process_one_inbox_file",
+                side_effect=RuntimeError("Do the thing"),
+            ),
+            patch.object(daemon_module, "setup_git_signing"),
+            patch.object(daemon_module, "_maybe_init_checkpointer"),
+            patch.object(daemon_module, "_maybe_configure_deepagents_logging"),
+            patch.object(daemon_module.time, "sleep", side_effect=KeyboardInterrupt),
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            run_daemon(
+                inbox_dir=self.inbox,
+                events_file=self.events,
+                lock_file=self.dir / "inbox.lock",
+            )
+        self.assertIn(
+            "daemon: unexpected error processing x.json: RuntimeError\n",
+            stderr.getvalue(),
+        )
 
 
 class TestNonObjectJsonLineTolerated(unittest.TestCase):
