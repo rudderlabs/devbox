@@ -75,12 +75,14 @@ from harness.tracing import (
     finalize_root_trace,
     flush_trace,
     init_trace,
+    task_field,
     trace_span,
     traced_stage,
 )
 from harness.util import (
     _atomic_write,
     close_unterminated_markdown,
+    error_text,
     load_json_file,
     new_run_id,
     write_json,
@@ -559,7 +561,7 @@ def _run_planning_stage(
             "agent-exec",
             as_type="generation",
             model="deepagents-planning",
-            input={"task": task, "task_key": task_key},
+            input={**task_field(task), "task_key": task_key},
         ):
             plan = run_planning(
                 task=task,
@@ -1173,7 +1175,7 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
                     "status": terminal,
                 })
             except Exception as exc:
-                error = f"{type(exc).__name__}: {exc}"
+                error = error_text(exc)
                 raise  # process_one_inbox_file emits completed failed
             finally:
                 # Telemetry must never alter task outcome — a faulty Langfuse
