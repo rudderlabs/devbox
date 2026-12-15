@@ -1664,6 +1664,19 @@ class TestFormatCompletionBody(unittest.TestCase):
         self.assertIn("repo-b (push failed)", body)
         self.assertNotIn("repo-a (no changes)", body)
 
+    def test_not_pushed_repo_is_marked_and_not_listed_as_failed(self) -> None:
+        body = self._format(
+            [
+                {"name": "repo-a", "pr_url": None, "pr_status": "not_pushed"},
+                {"name": "repo-b", "pr_url": None, "pr_status": "push_failed"},
+            ],
+            {"repos": []},
+            {"repos": []},
+            "partial_failure",
+        )
+        self.assertIn("Failed:\n\n- repo-b (push failed)\n\n", body)
+        self.assertIn("not pushed:\n\n- repo-a", body)
+
     def test_repo_without_summary_dropped_from_recap(self) -> None:
         body = self._format(
             [

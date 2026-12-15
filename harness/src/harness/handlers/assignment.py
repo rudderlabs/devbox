@@ -356,6 +356,8 @@ def run_commit_stage(
     push, or PR is created — the run still completes and writes its summary.
     Intended for test/dry runs that should exercise the full pipeline without
     opening PRs on real repositories.
+
+    On a dry-run publish a committed repo is `not_pushed`, not `opened`.
     """
     if bool_env("HARNESS_SKIP_COMMIT"):
         print("HARNESS_SKIP_COMMIT set — skipping commit/PR stage (no PR opened)")
@@ -373,7 +375,7 @@ def run_commit_stage(
         return "completed", repos_out
 
     repos_out: list[dict[str, Any]] = []
-    any_opened = False
+    any_succeeded = False
     any_failed = False
 
     for entry in impl.get("repos") or []:
@@ -391,11 +393,12 @@ def run_commit_stage(
             repos_out.append({
                 "name": name,
                 "pr_url": summary["pr_url"],
-                "pr_status": "opened",
+                # No URL: a dry-run publish, which pushed nothing.
+                "pr_status": "opened" if summary["pr_url"] else "not_pushed",
                 "branch": summary["branch"],
                 "commit_sha": summary["commit_sha"],
             })
-            any_opened = True
+            any_succeeded = True
         except CommitPublishError as e:
             print(f"error: {e}")
             is_no_change = str(e).startswith("No working tree changes in ")
@@ -419,10 +422,10 @@ def run_commit_stage(
                 "commit_sha": None,
             })
 
-    if any_failed and any_opened:
+    if any_failed and any_succeeded:
         return "partial_failure", repos_out
 
-    if any_failed and not any_opened:
+    if any_failed and not any_succeeded:
         return "failed", repos_out
 
     return "completed", repos_out
@@ -719,9 +722,10 @@ def _format_completion_body(
     Two sections: a per-repo "Planned / Done" recap — the plan.json repo `goal`
     and the implementation.json repo `summary`, matched by repo name; a repo
     with neither is dropped from the recap — then a "Pull requests" list of
-    every opened PR. CP relays this body verbatim; for a failed run it is the
-    failure's user-safe summary, so it must never carry exception text (see the
-    control plane's labelAgentEmit; test_daemon's TestAgentErrorContract pins it).
+    every opened PR. A repo that a dry-run publish left unpushed is marked so.
+    CP relays this body verbatim; for a failed run it is the failure's
+    user-safe summary, so it must never carry exception text (see the control
+    plane's labelAgentEmit; test_daemon's TestAgentErrorContract pins it).
     """
     plan_by_name = {
         r["name"]: r
@@ -753,22 +757,22 @@ def _format_completion_body(
             blocks.append(f"**{name}**\n" + "\n".join(lines))
     recap = "\n\n".join(blocks)
     pr_list = "\n".join(f"- [{r['name']}]({r['pr_url']})" for r in opened)
+    not_pushed = [r for r in summary_repos if r.get("pr_status") == "not_pushed"]
+    not_pushed_list = "\n".join(f"- {r.get('name')}" for r in not_pushed)
+    failed_list = "\n".join(
+        f"- {r.get('name')} ({str(r.get('pr_status', '')).replace('_', ' ')})"
+        for r in summary_repos
+        if r.get("pr_status") not in ("opened", "no_changes", "not_pushed")
+    )
 
     if status == "partial_failure":
-        failed = [
-            r
-            for r in summary_repos
-            if r.get("pr_status") not in ("opened", "no_changes")
-        ]
-        failed_list = "\n".join(
-            f"- {r.get('name')} ({str(r.get('pr_status', '')).replace('_', ' ')})"
-            for r in failed
-        )
         parts = ["⚠️ **Task partially completed.** Some repositories failed."]
         if recap:
             parts.append(recap)
         if failed_list:
             parts.append(f"Failed:\n\n{failed_list}")
+        if not_pushed_list:
+            parts.append(f"Committed but not pushed:\n\n{not_pushed_list}")
         if pr_list:
             parts.append(f"**Pull requests:**\n\n{pr_list}")
         return "\n\n".join(parts)
@@ -777,27 +781,21 @@ def _format_completion_body(
         # At least one repo hit a genuine publish failure and no PRs were
         # opened. `recap` is empty (it is built from `opened`), so this is just
         # the failure headline + the failed list.
-        failed = [
-            r
-            for r in summary_repos
-            if r.get("pr_status") not in ("opened", "no_changes")
-        ]
-        failed_list = "\n".join(
-            f"- {r.get('name')} ({str(r.get('pr_status', '')).replace('_', ' ')})"
-            for r in failed
-        )
         parts = ["❌ **Task failed.** No pull requests were opened."]
         if failed_list:
             parts.append(f"Failed:\n\n{failed_list}")
         return "\n\n".join(parts)
 
     # completed
-    if not opened:
-        return "✅ **Task completed.** No pull requests were opened."
     parts = ["✅ **Task completed.**"]
+    if not opened:
+        parts = ["✅ **Task completed.** No pull requests were opened."]
     if recap:
         parts.append(recap)
-    parts.append(f"**Pull requests:**\n\n{pr_list}")
+    if not_pushed_list:
+        parts.append(f"Committed but not pushed:\n\n{not_pushed_list}")
+    if pr_list:
+        parts.append(f"**Pull requests:**\n\n{pr_list}")
     return "\n\n".join(parts)
 
 
