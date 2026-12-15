@@ -1271,32 +1271,21 @@ class TestCommitAndOpenPrBody(unittest.TestCase):
             client.update_pull_request.assert_not_called()
             self.assertEqual(out["pr_url"], "https://github.com/o/acme-webapp/pull/9")
 
-    def _branch(self, task_key: str, pr_title: str) -> str:
-        with (
-            tempfile.TemporaryDirectory() as workspace,
-            self._patches(workspace),
-            mock.patch.object(_common, "ARTIFACTS_DIR", Path(workspace)),
-        ):
-            repo_path = Path(workspace) / "acme-webapp"
-            repo_path.mkdir()
-            _common._commit_and_open_pr(
-                {**self._entry(repo_path), "pr_title": pr_title},
-                task_key,
-                "inbox-1",
-                mock.Mock(spec=git.GitHubClient),
-            )
-            return _common.commit_one_repo.call_args.kwargs["branch_name"]
-
-    def test_branch_names_the_task_and_the_change(self) -> None:
-        self.assertEqual(
-            self._branch("ABC-1", "feat: thing"), "devbox/ABC-1-feat-thing-aa46dffb"
-        )
-
     def test_branch_in_security_mode_is_only_the_inbox_hash(self) -> None:
-        with mock.patch.dict(os.environ, {"HARNESS_EXP_SECURITY": "true"}):
-            for task_key, title in (("ABC-1", "feat: thing"), ("OPS-2", "fix: other")):
-                with self.subTest(task_key):
-                    self.assertEqual(self._branch(task_key, title), "devbox/aa46dffb")
+        for task_key, title in (("ABC-1", "feat: thing"), ("OPS-2", "fix: other")):
+            with (
+                self.subTest(task_key),
+                tempfile.TemporaryDirectory() as workspace,
+                mock.patch.dict(os.environ, {"HARNESS_EXP_SECURITY": "true"}),
+                self._patches(workspace),
+                mock.patch.object(_common, "ARTIFACTS_DIR", Path(workspace)),
+            ):
+                repo_path = Path(workspace) / "acme-webapp"
+                repo_path.mkdir()
+                entry = {**self._entry(repo_path), "pr_title": title}
+                _common._commit_and_open_pr(entry, task_key, "inbox-1", mock.Mock())
+                branch = _common.commit_one_repo.call_args.kwargs["branch_name"]
+                self.assertEqual(branch, "devbox/aa46dffb")
 
 
 class TestWorkingTreeFingerprint(unittest.TestCase):

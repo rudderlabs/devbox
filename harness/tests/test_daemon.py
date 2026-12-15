@@ -1249,18 +1249,10 @@ _UNRESOLVED_LINES = (
 
 
 def _review_data(unresolved: list[dict]) -> dict:
-    return self_review_module._aggregate_review_data(
-        run_id="r1",
-        task="T",
-        task_key="ABC-9",
-        iterations=[],
-        final_verdict="loop_exhausted",
-        termination_reason="max_iterations",
-        max_iterations=2,
-        unresolved_findings=unresolved,
-        fix_iterations=[],
-        inbox_id="inbox-s",
+    data = self_review_module._disabled_review_data(
+        run_id="r1", task="T", task_key="ABC-9", max_iterations=2
     )
+    return {**data, "unresolved_findings": unresolved}
 
 
 class TestSecurityModePublishesNothing(unittest.TestCase):
