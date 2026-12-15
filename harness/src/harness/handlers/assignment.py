@@ -776,13 +776,6 @@ def _format_completion_body(
     security_mode = security_mode_enabled()
     findings = _unresolved_findings() if security_mode else []
 
-    def recap_item(text: str) -> str:
-        if security_mode:
-            # Agent text: keep all of it inside its list item, so that nothing
-            # left open in it can hide the findings below.
-            text = close_unterminated_markdown(text).replace("\n", "\n  ")
-        return f"- {text}"
-
     blocks: list[str] = []
     for repo in summary_repos if security_mode else opened:
         name = repo.get("name")
@@ -792,9 +785,15 @@ def _format_completion_body(
         planned = plan_by_name.get(name, {}).get("goal")
         done = impl_by_name.get(name, {}).get("summary")
         if planned:
-            lines.append(recap_item(f"_Planned:_ {planned}"))
+            lines.append(f"- _Planned:_ {planned}")
         if done:
-            lines.append(recap_item(f"_Done:_ {done}"))
+            lines.append(f"- _Done:_ {done}")
+        if security_mode:
+            # Agent text: keep all of it inside its list item, so that nothing
+            # left open in it can hide the findings below.
+            lines = [
+                close_unterminated_markdown(x).replace("\n", "\n  ") for x in lines
+            ]
         bullets = [
             f"  {unresolved_finding_bullet(f)}"
             for f in findings or []
