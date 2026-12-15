@@ -717,10 +717,10 @@ def _format_completion_body(
 ) -> str:
     """Build the user-facing completion message for an completed event.
 
-    Two sections: a per-repo "Planned / Done" recap — the plan.json repo `goal`
-    and the implementation.json repo `summary`, matched by repo name; a repo
-    with neither is dropped from the recap — then a "Pull requests" list of
-    every opened PR. A repo that a dry-run publish left unpushed is marked so.
+    A headline for `status`, then whichever of these are not empty: a "Planned /
+    Done" recap of the repos with an opened PR (the plan.json repo `goal` and
+    the implementation.json repo `summary`, matched by repo name), the failed
+    repos, the repos a dry-run publish left unpushed, and the opened PRs.
     CP relays this body verbatim; for a failed run it is the failure's
     user-safe summary, so it must never carry exception text (see the control
     plane's labelAgentEmit; test_daemon's TestAgentErrorContract pins it).
@@ -760,7 +760,7 @@ def _format_completion_body(
     failed_list = "\n".join(
         f"- {r.get('name')} ({str(r.get('pr_status', '')).replace('_', ' ')})"
         for r in summary_repos
-        if r.get("pr_status") not in ("opened", "no_changes", "not_pushed")
+        if r.get("pr_status") in ("push_failed", "pr_failed")
     )
 
     if status == "partial_failure":
@@ -775,8 +775,7 @@ def _format_completion_body(
     parts = [headline]
     if recap:
         parts.append(recap)
-    # A completed run can hold `skipped` repos (HARNESS_SKIP_COMMIT): not failures.
-    if failed_list and status != "completed":
+    if failed_list:
         parts.append(f"Failed:\n\n{failed_list}")
     if not_pushed_list:
         parts.append(f"Not pushed:\n\n{not_pushed_list}")
