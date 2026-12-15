@@ -114,6 +114,9 @@ def _maybe_configure_deepagents_logging() -> None:
         # Python writes a warning that meets no handler at all to stderr, such
         # as one logged after its session has closed the log file.
         agent_logger.addHandler(logging.NullHandler())
+        # When a handler cannot write a record, as on a full disk, Python would
+        # print the record to stderr with the error.
+        logging.raiseExceptions = False
 
 
 def _run_daemon_start_plugins() -> PluginRegistry | None:

@@ -2938,12 +2938,15 @@ class TestMaybeConfigureDeepagentsLogging(unittest.TestCase):
             patch.object(root, "handlers", []),
             patch.object(agents, "handlers", []),
             patch.object(agents, "propagate", True),
+            patch.object(logging, "raiseExceptions", True),
             contextlib.redirect_stderr(io.StringIO()) as stderr,
         ):
             daemon_module._maybe_configure_deepagents_logging()
             logging.getLogger("harness.test").warning("from the harness")
             with setup_session_file_logging("thread-1", Path(logs_dir)) as session:
                 session.logger.info("agent: in a session")
+                # The log file is UTF-8, which cannot encode this character.
+                session.logger.info("unwritable \udcff")
             # These meet no log file: the session is closed, or there is none.
             session.logger.error("agent: after its session")
             agents.error("agent: without a session")
@@ -2959,6 +2962,8 @@ class TestMaybeConfigureDeepagentsLogging(unittest.TestCase):
         stderr, log_file = self._log({"HARNESS_EXP_SECURITY": "true"})
         self.assertIn("from the harness", stderr)
         self.assertNotIn("agent: ", stderr)
+        # Python reports a failed log write on stderr, with the record in it.
+        self.assertNotIn("unwritable", stderr)
         self.assertIn("agent: in a session", log_file)
 
 
