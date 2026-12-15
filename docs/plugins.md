@@ -94,6 +94,10 @@ Every hook follows the same rules:
   longer sandbox lifetime.
 - **Plugins run one after another**, in `HARNESS_PLUGINS` order, or by name
   when it is unset.
+- **No hook runs for a task in security mode**, `daemon_start` included
+  ([`HARNESS_EXP_SECURITY`](configuration.md#settings-for-the-agent)). Plugins
+  are still loaded. A result a hook saved earlier is not used, and an opened
+  preview link does not bring the preview back.
 
 In a follow-up round the agent makes its change, commits and pushes within one
 session, so there is no hook between the change and the push. `before_commit`
