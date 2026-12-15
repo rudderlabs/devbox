@@ -806,7 +806,7 @@ attempts on anything else. It exits 1 on bad startup input.
 
 ### Settings for the agent
 
-These are the forwarded `HARNESS_*` variables worth knowing. Empty counts as unset unless a row notes stricter validation.
+These are the `HARNESS_*` variables worth knowing. The control plane forwards them to every sandbox, except where a row says otherwise. Empty counts as unset unless a row notes stricter validation.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -835,7 +835,7 @@ These are the forwarded `HARNESS_*` variables worth knowing. Empty counts as uns
 | `HARNESS_DEEPAGENTS_RETRY_MAX_SECONDS` | `300` | The longest wait before such a retry. |
 | `HARNESS_DEEPAGENTS_RATE_LIMIT_MIN_SECONDS` | `30` | The shortest wait after the endpoint rate-limits a request. |
 | `HARNESS_TRUSTED_BOT_IDS` | none | See [Trust settings](#trust-settings). |
-| `HARNESS_EXP_SECURITY` | unset | `true` runs a task's assignment in security mode: the harness commits in the sandbox, but pushes nothing and opens no pull request, and no other setting turns that back on. A follow-up round is not covered and can still push. Set it per task, with `devbox create --flag SECURITY` or [`TASK_KEY_PREFIX_FLAGS`](#control-plane-settings); the control plane does not forward it and refuses it in `SANDBOX_EXTRA_ENV`. |
+| `HARNESS_EXP_SECURITY` | unset | `true` runs a task's assignment in security mode: the harness commits in the sandbox, but pushes nothing and opens no pull request, and no other setting turns that back on. A follow-up round is not covered and can still push. Set it per task, with `devbox create --flag SECURITY` or [`TASK_KEY_PREFIX_FLAGS`](#control-plane-settings); the control plane does not forward it and refuses it in `SANDBOX_EXTRA_ENV`. The flags are looked up each time a sandbox is created, so a task that loses this one, because `devbox restart --flag` replaced its flags or `TASK_KEY_PREFIX_FLAGS` changed, publishes from its next sandbox on. |
 
 `<STAGE>` is one of `ORIENTATION`, `PLANNING`, `PLAN_REVIEW`, `IMPLEMENTATION`,
 `DISTILLATION`, `REVIEW` and `FOLLOWUP`. Configure these through the camelCase
