@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # uv binary (digest-pinned)
-FROM ghcr.io/astral-sh/uv:0.13.6@sha256:af22a52f5eafef3d78e551599d405c02df61919d18028f0cea8eda93bc9986d0 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv
 
 # Slim base: the full image's -dev libraries and desktop packages carried most
 # of the image's OS findings. Everything the sandbox needs is listed below.
