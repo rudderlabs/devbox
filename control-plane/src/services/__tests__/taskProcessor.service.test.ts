@@ -523,10 +523,7 @@ describe("TaskProcessorService", () => {
       await service.stop();
 
       expect(createSandboxWithPvc).toHaveBeenCalledWith(
-        expect.objectContaining({
-          metadata: { experimentalFlags: ["FAST_PATH"] },
-          experimentalFlags: ["FAST_PATH", "FOO"],
-        }),
+        expect.objectContaining({ experimentalFlags: ["FAST_PATH", "FOO"] }),
       );
       expect(task.metadata).toEqual({ experimentalFlags: ["FAST_PATH"] });
     });

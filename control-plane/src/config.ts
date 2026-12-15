@@ -90,9 +90,7 @@ export const config = {
   // rather than yielding NaN, which would make `attempt > NaN` always false and
   // silently disable the cap → an unbounded retry/sandbox-recreate loop.
   maxTaskRetries: optionalNumber(process.env, "MAX_TASK_RETRIES", 3),
-  // Flags given to every task whose key starts with a prefix, worked out at each
-  // sandbox create and never stored. Parsed by services/experimentalFlags.ts; a
-  // bad value fails boot.
+  // Parsed by services/experimentalFlags.ts; a bad value fails boot.
   taskKeyPrefixFlags: parseTaskKeyPrefixFlags(process.env),
   // Undefined unless SLACK_ENABLED=true; then SLACK_BOT_TOKEN (xoxb-…, posts
   // task-completion updates) is required, and so is SLACK_CHANNEL_ID (C…),
