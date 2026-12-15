@@ -1308,6 +1308,7 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
                 {
                     "name": "repo-a",
                     "path": str(self.repo),
+                    "summary": "did it",
                     "pr_title": "fix: thing",
                     "commit_message": "fix: thing",
                     "pr_body": "body",
@@ -1375,7 +1376,9 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         self.assertIn("\n\nNot pushed:\n\n- repo-a", response["body"])
 
         # The review findings are in the message, and not in the PR body.
-        self.assertIn(f"**repo-a**\n{_UNRESOLVED_LINES}\n\n", response["body"])
+        self.assertIn(
+            f"**repo-a**\n- _Done:_ did it\n{_UNRESOLVED_LINES}\n\n", response["body"]
+        )
         pr_body = self.dir / "artifacts" / "dry-run-pr-body-repo-a.md"
         self.assertEqual(pr_body.read_text(encoding="utf-8"), "body")
 
@@ -1384,6 +1387,19 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
 
     def test_the_dry_run_setting_cannot_turn_publishing_back_on(self) -> None:
         self._check_nothing_published({"HARNESS_DRY_RUN_PUBLISH": "false"})
+
+    def test_without_the_flag_the_findings_are_in_the_pr_body_only(self) -> None:
+        client = self._process({})
+        pr = client.create_pr.call_args.kwargs
+        self.assertEqual(pr["head"], "devbox/ABC-9-fix-thing-0efdad8a")
+        for line in _UNRESOLVED_LINES.splitlines()[1:]:
+            self.assertIn(f"\n{line.strip()}\n", pr["body"])
+        [response] = [e for e in self._events() if e["type"] == "agent_response"]
+        self.assertEqual(
+            response["body"],
+            "✅ **Task completed.**\n\n**repo-a**\n- _Done:_ did it\n\n"
+            "**Pull requests:**\n\n- [repo-a](https://github.com/acme/repo-a/pull/1)",
+        )
 
     def _failed_run_error(self, settings: dict[str, str]) -> dict:
         with patch.object(
