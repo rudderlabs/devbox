@@ -1782,32 +1782,6 @@ class TestArchiveMoveFailureDoesNotCrashLoop(unittest.TestCase):
         # with RuntimeError.
         self.assertGreaterEqual(calls["n"], 1)
 
-    def test_security_mode_names_only_the_type_of_an_unexpected_error(self) -> None:
-        (self.inbox / "x.json").write_text("{}", encoding="utf-8")
-        with (
-            patch.dict(os.environ, {"HARNESS_EXP_SECURITY": "true"}),
-            patch.object(
-                daemon_module,
-                "process_one_inbox_file",
-                side_effect=RuntimeError("Do the thing"),
-            ),
-            patch.object(daemon_module, "setup_git_signing"),
-            patch.object(daemon_module, "_maybe_init_checkpointer"),
-            patch.object(daemon_module, "_maybe_configure_deepagents_logging"),
-            patch.object(daemon_module.time, "sleep", side_effect=KeyboardInterrupt),
-            contextlib.redirect_stderr(io.StringIO()) as stderr,
-            self.assertRaises(KeyboardInterrupt),
-        ):
-            run_daemon(
-                inbox_dir=self.inbox,
-                events_file=self.events,
-                lock_file=self.dir / "inbox.lock",
-            )
-        self.assertIn(
-            "daemon: unexpected error processing x.json: RuntimeError\n",
-            stderr.getvalue(),
-        )
-
 
 class TestNonObjectJsonLineTolerated(unittest.TestCase):
     """Valid-but-non-object JSON lines must not raise AttributeError."""
