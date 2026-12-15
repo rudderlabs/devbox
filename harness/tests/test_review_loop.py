@@ -1872,9 +1872,10 @@ class TestReviewLoop(unittest.TestCase):
         self.assertEqual(cleared["repos"][0]["pr_body"], body)
 
     def test_annotation_in_security_mode_has_the_notes_but_no_finding(self) -> None:
-        finding = {**_crit_finding(), "repo": "config-backend"}
+        impl = _impl_data([{"name": "api", "pr_body": "## Summary\n- thing"}])
+        finding = _crit_finding(repo="api")
         with patch.dict(os.environ, {"HARNESS_EXP_SECURITY": "true"}):
-            impl = self.review._annotate_pr_bodies(_impl_data(), [finding], ["a note"])
+            impl = self.review._annotate_pr_bodies(impl, [finding], ["a note"])
         body = impl["repos"][0]["pr_body"]
         self.assertIn("\n- ⚠️ a note\n", body)
         self.assertNotIn(finding["title"], body)

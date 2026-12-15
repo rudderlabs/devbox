@@ -1256,7 +1256,8 @@ def _review_data(unresolved: list[dict]) -> dict:
 
 
 class TestSecurityModePublishesNothing(unittest.TestCase):
-    """An assignment in security mode, with the real commit stage and real git."""
+    """An assignment with the real commit stage and real git, in security mode and,
+    for comparison, without the flag."""
 
     setUp = TestProcessOneInboxFile.setUp
     tearDown = TestProcessOneInboxFile.tearDown
