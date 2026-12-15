@@ -29,6 +29,7 @@ mock.module("../../config", () => ({
     sandboxAbsentGraceMs: 0,
     // Small so the retry-cap test trips after a couple attempts.
     maxTaskRetries: 2,
+    taskKeyPrefixFlags: [{ prefix: "ops-", flag: "FOO" }],
     opensandbox: { sandboxResourceMemory: "256Mi" },
     preview: { enabled: false, idleKillMs: 3_600_000 },
   },
@@ -511,6 +512,23 @@ describe("TaskProcessorService", () => {
       expect(createSandboxWithPvc).toHaveBeenCalledWith(
         expect.objectContaining({ experimentalFlags: ["FAST_PATH", "TRACE2"] }),
       );
+    });
+
+    it("adds the task key prefix's flag at sandbox creation, leaving the metadata alone", async () => {
+      const task = makeTask({ key: "OPS-1", metadata: { experimentalFlags: ["FAST_PATH"] } });
+      claimNext.mockResolvedValueOnce(task).mockResolvedValue(null);
+
+      service.start();
+      await waitFor(() => createSandboxWithPvc.mock.calls.length > 0);
+      await service.stop();
+
+      expect(createSandboxWithPvc).toHaveBeenCalledWith(
+        expect.objectContaining({
+          metadata: { experimentalFlags: ["FAST_PATH"] },
+          experimentalFlags: ["FAST_PATH", "FOO"],
+        }),
+      );
+      expect(task.metadata).toEqual({ experimentalFlags: ["FAST_PATH"] });
     });
 
     it("calls closeSandboxAndDeletePvc when ownership was lost after create", async () => {
@@ -1164,6 +1182,24 @@ describe("TaskProcessorService", () => {
       expect(createSandboxFromExistingPvc).toHaveBeenCalledWith(
         expect.objectContaining({ experimentalFlags: ["FAST_PATH"] }),
       );
+    });
+
+    it("adds the task key prefix's flag when recreating from PVC, leaving the metadata alone", async () => {
+      const task = makeTask({
+        key: "OPS-1",
+        pvcName: "pvc-1",
+        metadata: { experimentalFlags: ["FAST_PATH"] },
+      });
+      claimNext.mockResolvedValueOnce(task).mockResolvedValue(null);
+
+      service.start();
+      await waitFor(() => createSandboxFromExistingPvc.mock.calls.length > 0);
+      await service.stop();
+
+      expect(createSandboxFromExistingPvc).toHaveBeenCalledWith(
+        expect.objectContaining({ experimentalFlags: ["FAST_PATH", "FOO"] }),
+      );
+      expect(task.metadata).toEqual({ experimentalFlags: ["FAST_PATH"] });
     });
 
     it("releases the lease and retries on the next tick when create defers transiently", async () => {
