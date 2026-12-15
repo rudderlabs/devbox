@@ -504,8 +504,7 @@ def commit_one_repo(
 
     dry_run_publish = dry_run_publish_enabled()
     if dry_run_publish:
-        # Local dry-runs exercise branch creation, commit, S3 evidence hosting,
-        # and PR-body assembly without requiring GitHub API credentials.
+        # A dry run creates the branch and the commit without calling the code host.
         pr_base = current_branch
         existing_remote = None
     else:
