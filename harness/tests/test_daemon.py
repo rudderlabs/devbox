@@ -1396,17 +1396,15 @@ class TestSecurityRulesInTheTaskText(unittest.TestCase):
             subprocess.run(["git", "init", "-q", repo], check=True)
             (repo / "app.py").write_text("new\n", encoding="utf-8")
 
-        env = {k: v for k, v in os.environ.items() if not k.startswith("HARNESS_")}
-        env |= {
+        env = {
             "HARNESS_LLM_API_KEY": "test",
             "HARNESS_LLM_BASE_URL": "https://llm.invalid/v1",
             "HARNESS_SKIP_COMMIT": "true",
         }
         patches = [
-            patch.dict(os.environ, env, clear=True),
+            patch.dict(os.environ, env),
             patch.object(assignment_module, "setup_workspace"),
             patch.object(assignment_module, "run_distillation_stage"),
-            patch.object(planning_module, "PlanningAgent"),
             patch.object(self_review_module, "_forget_thread"),
             patch(
                 "harness.deepagents.retry.run_agent_with_retries",
