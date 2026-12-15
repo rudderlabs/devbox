@@ -1255,6 +1255,10 @@ def _review_data(unresolved: list[dict]) -> dict:
     return {**data, "unresolved_findings": unresolved}
 
 
+# What the distillation of TestSecurityModePublishesNothing writes.
+_KNOWLEDGE_FILE = ".agents/knowledge/patterns.md"
+
+
 class TestSecurityModePublishesNothing(unittest.TestCase):
     """An assignment with the real commit stage and real git, in security mode and,
     for comparison, without the flag."""
@@ -1331,6 +1335,11 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
             review_json.write_text(json.dumps(data), encoding="utf-8")
             return data, self_review_module._annotate_pr_bodies(impl_data, _UNRESOLVED)
 
+        def distill(*_args, **_kwargs):
+            knowledge = self.repo / _KNOWLEDGE_FILE
+            knowledge.parent.mkdir(parents=True)
+            knowledge.write_text("- What the ticket says.\n", encoding="utf-8")
+
         env = {k: v for k, v in os.environ.items() if not k.startswith("HARNESS_")}
         with (
             patch.dict(os.environ, env | settings, clear=True),
@@ -1342,9 +1351,12 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
                 assignment_module, "_run_implementation_stage", return_value=impl_data
             ),
             patch.object(assignment_module, "run_self_review_loop", side_effect=review),
-            patch.object(assignment_module, "run_distillation_stage"),
+            patch.object(
+                assignment_module, "run_distillation_stage", side_effect=distill
+            ) as self.distillation,
             patch.object(assignment_module, "PLAN_MD", plan_md),
             patch.object(assignment_module, "REVIEW_JSON", review_json),
+            patch.object(assignment_module, "WORKSPACE", self.repo.parent),
             patch.object(common_module, "WORKSPACE", self.repo.parent),
             patch.object(common_module, "ARTIFACTS_DIR", self.dir / "artifacts"),
             patch.object(common_module, "client_for_repo", return_value=client),
@@ -1393,6 +1405,21 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
             "✅ **Task completed.**\n\n**repo-a**\n- _Done:_ did it\n\n"
             "**Pull requests:**\n\n- [repo-a](https://github.com/acme/repo-a/pull/1)",
         )
+
+    def _check_distillation(self, settings: dict[str, str], *, runs: bool) -> None:
+        self._process({"HARNESS_DISTILLATION_ENABLED": "true", **settings})
+        self.assertEqual(self.distillation.called, runs)
+        bodies = [event.get("body") for event in self._events()]
+        self.assertEqual("Distilling" in bodies, runs)
+        committed = self._git("show", "--name-only", "--format=").splitlines()
+        self.assertIn("app.py", committed)
+        self.assertEqual(_KNOWLEDGE_FILE in committed, runs)
+
+    def test_no_distillation_even_when_its_setting_is_on(self) -> None:
+        self._check_distillation({"HARNESS_EXP_SECURITY": "true"}, runs=False)
+
+    def test_without_the_flag_distillation_is_announced_and_committed(self) -> None:
+        self._check_distillation({}, runs=True)
 
     def _failed_run_error(self, settings: dict[str, str]) -> dict:
         with patch.object(

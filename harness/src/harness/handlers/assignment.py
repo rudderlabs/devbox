@@ -1076,8 +1076,9 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
                 # Distillation — promotes per-run memory into each repo's
                 # configured knowledge directory. Internal housekeeping is surfaced
                 # as a stage emit for visibility. On resume, skip when its
-                # artifact already exists.
-                if not _assignment_artifact_reusable(
+                # artifact already exists. In security mode there is no stage
+                # at all, not even the one that records why it was skipped.
+                if not security_mode_enabled() and not _assignment_artifact_reusable(
                     DISTILLATION_JSON, inbox_id, _validate_mapping_artifact
                 ):
                     impl_changed_names = _repo_names_with_implementation_changes(
