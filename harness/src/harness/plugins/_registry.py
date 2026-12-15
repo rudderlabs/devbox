@@ -21,7 +21,7 @@ from importlib import metadata
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from harness.env_flags import bool_from
+from harness.env_flags import bool_from, security_mode_enabled
 from harness.paths import HARNESS_DIR, RUNTIME_DIR, WORKSPACE
 from harness.plugins._agents import AgentRequest, HookAgentClock
 from harness.plugins._api import (
@@ -406,12 +406,21 @@ class PluginRegistry:
             return False, None
         return True, value
 
+    def handlers(self, hook_name: str) -> list[LoadedPlugin]:
+        """The plugins whose ``hook_name`` the harness calls, in order.
+
+        None in security mode: any hook can pass the ticket's text on. Whoever
+        calls a hook or uses its saved result asks here first.
+        """
+        if security_mode_enabled():
+            return []
+        return [plugin for plugin in self.plugins if hook_name in plugin.hooks]
+
     def run(self, hook_name: str, *args: Any) -> None:
         """Call ``hook_name`` on every plugin that handles it, in order, and
         drop what the hooks return. Never raises (see ``invoke``)."""
-        for plugin in self.plugins:
-            if hook_name in plugin.hooks:
-                self.invoke(plugin, hook_name, self.context(plugin), *args)
+        for plugin in self.handlers(hook_name):
+            self.invoke(plugin, hook_name, self.context(plugin), *args)
 
 
 def load_plugins(
