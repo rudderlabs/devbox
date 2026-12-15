@@ -1300,10 +1300,8 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         ):
             process_one_inbox_file(f, self.state)
 
-        # Committed on the harness branch, in the sandbox only.
-        self.assertTrue(
-            self._git("branch", "--show-current").startswith("devbox/ABC-9-")
-        )
+        # Committed in the sandbox only, on a branch that does not name the task.
+        self.assertEqual(self._git("branch", "--show-current"), "devbox/0efdad8a")
         self.assertEqual(self._git("log", "-1", "--format=%s"), "fix: thing")
         self.assertEqual(self._git("ls-remote", "--heads", "origin"), "")
         client.create_pr.assert_not_called()
