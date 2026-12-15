@@ -1232,7 +1232,6 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         (self.repo / "app.py").write_text("old\n", encoding="utf-8")
         self._git("add", "-A")
         self._git("commit", "-q", "-m", "seed")
-        self._git("push", "-q", "origin", "main")
         (self.repo / "app.py").write_text("new\n", encoding="utf-8")
 
     def _check_nothing_published(self, dry_run_setting: dict[str, str]) -> None:
@@ -1292,10 +1291,7 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
             self._git("branch", "--show-current").startswith("devbox/ABC-9-")
         )
         self.assertEqual(self._git("log", "-1", "--format=%s"), "fix: thing")
-        self.assertEqual(
-            self._git("ls-remote", "--heads", "origin").split()[1:],
-            ["refs/heads/main"],
-        )
+        self.assertEqual(self._git("ls-remote", "--heads", "origin"), "")
         client.create_pr.assert_not_called()
 
         events = self._events()

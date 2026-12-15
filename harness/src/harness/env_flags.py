@@ -158,7 +158,5 @@ def dry_run_publish_enabled() -> bool:
 
     It still runs the full local flow (branch, commit, PR-body assembly) but
     skips the network writes: `git push` and the pull request create/update.
-    On with ``HARNESS_DRY_RUN_PUBLISH``, and always in security mode, whatever
-    that setting says.
     """
     return security_mode_enabled() or bool_env("HARNESS_DRY_RUN_PUBLISH")

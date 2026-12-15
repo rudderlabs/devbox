@@ -356,8 +356,6 @@ def run_commit_stage(
     push, or PR is created — the run still completes and writes its summary.
     Intended for test/dry runs that should exercise the full pipeline without
     opening PRs on real repositories.
-
-    On a dry-run publish a committed repo is `not_pushed`, not `opened`.
     """
     if bool_env("HARNESS_SKIP_COMMIT"):
         print("HARNESS_SKIP_COMMIT set — skipping commit/PR stage (no PR opened)")
@@ -766,32 +764,20 @@ def _format_completion_body(
     )
 
     if status == "partial_failure":
-        parts = ["⚠️ **Task partially completed.** Some repositories failed."]
-        if recap:
-            parts.append(recap)
-        if failed_list:
-            parts.append(f"Failed:\n\n{failed_list}")
-        if not_pushed_list:
-            parts.append(f"Committed but not pushed:\n\n{not_pushed_list}")
-        if pr_list:
-            parts.append(f"**Pull requests:**\n\n{pr_list}")
-        return "\n\n".join(parts)
+        headline = "⚠️ **Task partially completed.** Some repositories failed."
+    elif status == "failed":
+        headline = "❌ **Task failed.** No pull requests were opened."
+    elif opened:
+        headline = "✅ **Task completed.**"
+    else:
+        headline = "✅ **Task completed.** No pull requests were opened."
 
-    if status == "failed":
-        # At least one repo hit a genuine publish failure and no PRs were
-        # opened. `recap` is empty (it is built from `opened`), so this is just
-        # the failure headline + the failed list.
-        parts = ["❌ **Task failed.** No pull requests were opened."]
-        if failed_list:
-            parts.append(f"Failed:\n\n{failed_list}")
-        return "\n\n".join(parts)
-
-    # completed
-    parts = ["✅ **Task completed.**"]
-    if not opened:
-        parts = ["✅ **Task completed.** No pull requests were opened."]
+    parts = [headline]
     if recap:
         parts.append(recap)
+    # A completed run can hold `skipped` repos (HARNESS_SKIP_COMMIT): not failures.
+    if failed_list and status != "completed":
+        parts.append(f"Failed:\n\n{failed_list}")
     if not_pushed_list:
         parts.append(f"Committed but not pushed:\n\n{not_pushed_list}")
     if pr_list:
