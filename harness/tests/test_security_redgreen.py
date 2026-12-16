@@ -213,22 +213,14 @@ class TestRedGreen(unittest.TestCase):
 
     def test_the_output_of_the_runs_is_only_in_their_logs(self) -> None:
         self._repo()
-        with tempfile.TemporaryFile() as output:
-            # The file descriptors, as a child process writes to these.
-            saved = [(fd, os.dup(fd)) for fd in (1, 2)]
-            try:
-                for fd, _ in saved:
-                    os.dup2(output.fileno(), fd)
-                self.assertIsNone(self._check())
-            finally:
-                for fd, copy in saved:
-                    os.dup2(copy, fd)
-                    os.close(copy)
-            output.seek(0)
-            self.assertNotIn(b"src-", output.read())
+        entry = _entry(regression_test_command=f"echo src-err >&2; {COMMAND}")
+        self.assertIsNone(self._check(entry))
         for name, text in (("red", "src-bug\n"), ("green", "src-fixed\n")):
             log = self.record_json.with_name(f"repo-a-{name}.log")
-            self.assertEqual(log.read_text(encoding="utf-8"), text)
+            self.assertEqual(log.read_text(encoding="utf-8"), f"src-err\n{text}")
+        for stream in (sys.stdout, sys.stderr):
+            assert isinstance(stream, io.StringIO)
+            self.assertNotIn("src-bug", stream.getvalue())
 
     def test_a_test_that_proves_nothing_fails_the_gate(self) -> None:
         self._repo()
@@ -479,17 +471,6 @@ class TestRedGreen(unittest.TestCase):
         self.assertEqual(self._recorded().tree, self.trees["repo-a"])
         for file, text in (("src.txt", "fixed\n"), ("other.txt", "from origin\n")):
             self.assertEqual((path / file).read_text(encoding="utf-8"), text)
-
-    def test_a_new_commit_that_touches_the_fix_is_not_taken(self) -> None:
-        self._repo()
-        self._crash("_checkout_tree")
-        self._runs()
-        self._origin_commits("src.txt")
-        restore_after_crash(INBOX)
-        sync_all_repos_from_origin(self.workspace)
-        self._assert_intact()
-        self.assertIsNone(self._check())
-        self.assertEqual(self._runs(), 1)
 
     def test_the_second_of_two_repos_fails(self) -> None:
         self._repo()

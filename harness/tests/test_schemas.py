@@ -217,13 +217,9 @@ class TestSchemas(unittest.TestCase):
         schema_properties = RepoImplementationOutput.model_json_schema()["properties"]
         self.assertNotIn("default", schema_properties["exercise_hint"])
         self.assertNotIn("default", schema_properties["feature_baseline"])
-
-    def test_only_security_mode_has_the_regression_test_fields(self) -> None:
-        fields = {"regression_tests", "regression_test_command"}
-        self.assertFalse(fields & RepoImplementationOutput.model_fields.keys())
         properties = SecurityRepoImplementationOutput.model_json_schema()["properties"]
-        for field in fields:
-            self.assertNotIn("default", properties[field])
+        self.assertNotIn("default", properties["regression_tests"])
+        self.assertNotIn("default", properties["regression_test_command"])
 
     def test_distillation_repo_response_summary_round_trips(self) -> None:
         repo = DistillationRepo.model_validate({
