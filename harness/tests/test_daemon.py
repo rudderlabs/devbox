@@ -1337,6 +1337,7 @@ class TestSecurityRulesInTheTaskText(unittest.TestCase):
 
     tearDown = TestProcessOneInboxFile.tearDown
     _write_inbox = TestProcessOneInboxFile._write_inbox
+    _events = TestProcessOneInboxFile._events
 
     PLANNING: ClassVar[dict[str, object]] = {
         "DeepAgents orientation": OrientationOutput(
@@ -1464,6 +1465,10 @@ class TestSecurityRulesInTheTaskText(unittest.TestCase):
         os.environ["HARNESS_EXP_SECURITY"] = "true"
         self._process()
         self._check_briefs(self.answers, rules=1)
+        # The messages are for people: the plan's has the task, none has the rules.
+        messages = "\n".join(e.get("body", "") for e in self._events())
+        self.assertIn("- **task**: Do the thing\n\ndetails\n- **task_key**", messages)
+        self.assertNotIn("security_rules", messages)
 
     def test_once_in_each_brief_after_a_restart_that_reuses_the_plan(self) -> None:
         os.environ["HARNESS_EXP_SECURITY"] = "true"

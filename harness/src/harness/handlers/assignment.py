@@ -294,7 +294,9 @@ def _finalize_implementation_artifact(
 def plan_json_to_markdown(plan: Mapping[str, Any]) -> str:
     lines: list[str] = ["# Plan", ""]
     lines.append(f"- **run_id**: {plan.get('run_id', '')}")
-    lines.append(f"- **task**: {plan.get('task', '')}")
+    # People read this Markdown. The security rules are for the agents.
+    task = plan.get("task", "").removesuffix(f"\n\n{SECURITY_RULES}")
+    lines.append(f"- **task**: {task}")
     if plan.get("task_key"):
         lines.append(f"- **task_key**: {plan['task_key']}")
     lines.append(f"- **status**: {plan.get('status', '')}")
