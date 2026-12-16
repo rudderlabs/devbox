@@ -214,6 +214,30 @@ class TestOnlyTheTestedChangeIsCommitted(SecurityRepoTestCase):
                 self.assertIsNone(self._compare(name))
                 self._assert_committed(name)
 
+    def test_a_change_that_is_staged_after_the_comparison_is_not_pushed(self) -> None:
+        run_cmd = git.run_cmd
+        for dry_run in (False, True):
+            with self.subTest(dry_run=dry_run):
+                name = f"repo-{dry_run}"
+                path = self._tested_repo(name)
+
+                def stage_before_commit(argv, *, path=path, **kwargs):
+                    if "commit" in argv:
+                        (path / "new.txt").touch()
+                        _git(path, "add", "new.txt")
+                    return run_cmd(argv, **kwargs)
+
+                with (
+                    patch.object(git, "dry_run_publish_enabled", return_value=dry_run),
+                    patch.object(git, "run_cmd", stage_before_commit),
+                    self.assertRaises(UntestedChangeError),
+                ):
+                    self._commit(name)
+                self.assertEqual(_git(path, "log", "-1", "--format=%s"), "fix: thing")
+                self.assertIsNone(self._origin_ref("", name, f"heads/{BRANCH}"))
+                # Not after a restart either.
+                self._assert_refused(name)
+
     def test_an_unchanged_repo_is_not_published_after_a_restart_either(self) -> None:
         self._tested_repo()
         path = self._tested_repo("repo-b", changed=False)
