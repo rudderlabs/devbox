@@ -10,28 +10,52 @@
 # fails the gates again, on purpose. Then bump the component or renew the
 # entry with a new reason.
 vulnerabilities:
-  # kubectl v1.37.3, the latest release, still bundles golang.org/x/net
-  # v0.57.0 and golang.org/x/text v0.40.0, and so does the release-1.37
-  # branch. Kubernetes master has the fixed modules, so v1.38.0 is the first
-  # release that can clear these. The control plane runs kubectl only against
-  # the in-cluster API server, with the service account token and cluster CA.
-  # Bump KUBECTL_VERSION in control-plane/Dockerfile and Dockerfile.dev to a
-  # release with x/net 0.62.0 and x/text 0.41.0 or newer, and drop these.
-  - id: CVE-2026-78661
-    purls: ["pkg:golang/golang.org/x/net@v0.57.0"]
+  # kubectl v1.37.4, the latest release, is built with Go 1.26.11 and bundles
+  # golang.org/x/net v0.62.0. The fixes are in Go 1.26.12 and x/net v0.64.0.
+  # The control plane runs kubectl only against the in-cluster API server, over
+  # HTTPS, with the service account token and cluster CA, and never runs
+  # `kubectl proxy`. Bump KUBECTL_VERSION in control-plane/Dockerfile and
+  # Dockerfile.dev to a release built with Go 1.26.12 or newer, and drop these.
+  # If it still bundles an older x/net, keep that purl only.
+  - id: CVE-2026-97044
+    purls: ["pkg:golang/stdlib@v1.26.11", "pkg:golang/golang.org/x/net@v0.62.0"]
     paths: ["usr/local/bin/kubectl"]
-    statement: In kubectl v1.37.3 (latest); x/net/html DoS on crafted HTML, and kubectl reads only in-cluster API server responses.
-    expired_at: 2026-12-21
-  - id: CVE-2026-78669
-    purls: ["pkg:golang/golang.org/x/net@v0.57.0"]
+    statement: In kubectl v1.37.4 (latest); CPU use on a long invalid hostname, and kubectl connects only to the in-cluster API server.
+    expired_at: 2027-01-15
+  - id: CVE-2026-97047
+    purls: ["pkg:golang/stdlib@v1.26.11", "pkg:golang/golang.org/x/net@v0.62.0"]
     paths: ["usr/local/bin/kubectl"]
-    statement: In kubectl v1.37.3 (latest); kubectl only talks to the in-cluster API server.
-    expired_at: 2026-12-21
-  - id: CVE-2026-56851
-    purls: ["pkg:golang/golang.org/x/text@v0.40.0"]
+    statement: In kubectl v1.37.4 (latest); CPU use in ReverseProxy, which kubectl uses only for `kubectl proxy`, and nothing here runs that.
+    expired_at: 2027-01-15
+  - id: CVE-2026-97048
+    purls: ["pkg:golang/stdlib@v1.26.11"]
     paths: ["usr/local/bin/kubectl"]
-    statement: In kubectl v1.37.3 (latest); kubectl does not apply the x/text Nickname profile to input.
-    expired_at: 2026-12-21
+    statement: In kubectl v1.37.4 (latest); memory use when a server parses form data, and kubectl gets none here.
+    expired_at: 2027-01-15
+  - id: CVE-2026-97049
+    purls: ["pkg:golang/stdlib@v1.26.11"]
+    paths: ["usr/local/bin/kubectl"]
+    statement: In kubectl v1.37.4 (latest); memory use when a server parses form data, and kubectl gets none here.
+    expired_at: 2027-01-15
+  - id: CVE-2026-97053
+    purls: ["pkg:golang/stdlib@v1.26.11"]
+    paths: ["usr/local/bin/kubectl"]
+    statement: In kubectl v1.37.4 (latest); needs a plain HTTP request through an https:// proxy, and kubectl talks to the API server only over HTTPS.
+    expired_at: 2027-01-15
+  # gh v2.107.0, the latest release, is built with Go 1.27.5 but bundles
+  # golang.org/x/net v0.63.0. The fix is in v0.64.0, which gh has on its main
+  # branch. Bump GH_VERSION in harness/Dockerfile to the next release, and drop
+  # these.
+  - id: CVE-2026-97044
+    purls: ["pkg:golang/golang.org/x/net@v0.63.0"]
+    paths: ["usr/local/bin/gh"]
+    statement: In gh v2.107.0 (latest); CPU use on a long invalid hostname, reachable only by a command run inside a sandbox.
+    expired_at: 2027-01-15
+  - id: CVE-2026-97047
+    purls: ["pkg:golang/golang.org/x/net@v0.63.0"]
+    paths: ["usr/local/bin/gh"]
+    statement: In gh v2.107.0 (latest); CPU use in a reverse proxy, and the gh binary has no reverse proxy or x/net HTTP/2 server.
+    expired_at: 2027-01-15
   # node-tar is bundled by npm and by pnpm, each in its own node_modules:
   # 7.5.22 by npm 11.21.2, and 7.5.24 by pnpm 10.34.10, the release
   # `corepack prepare pnpm@10` installs now (10.34.9 carried 7.5.22). No
