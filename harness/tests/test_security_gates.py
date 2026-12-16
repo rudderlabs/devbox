@@ -6,16 +6,12 @@ import contextlib
 import io
 import json
 import os
-import sys
 import tempfile
 import unittest
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO_ROOT))
 
 from harness import daemon as daemon_module
 from harness.daemon import DaemonState, process_one_inbox_file
