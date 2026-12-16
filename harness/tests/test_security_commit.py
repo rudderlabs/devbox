@@ -149,6 +149,7 @@ class TestOnlyTheTestedChangeIsCommitted(SecurityRepoTestCase):
             # The same files at the end, on a commit that is not tested.
             "git reset -q; git commit -q --allow-empty -m agent",
             "git add -A; git commit -q -m agent; git commit -q --allow-empty -m agent",
+            f"git reset -q; git checkout -q -b {BRANCH}; git commit -q --allow-empty -m x",
         )):
             with self.subTest(change):
                 name = f"repo-{number}"
@@ -202,15 +203,16 @@ class TestOnlyTheTestedChangeIsCommitted(SecurityRepoTestCase):
                 else:
                     self._assert_refused()
 
-    def test_a_local_branch_at_another_commit_is_refused(self) -> None:
-        path = self._tested_repo()
-        between = self._commit_tree(path, "HEAD^{tree}", "HEAD")
-        _git(path, "branch", BRANCH, between)
-        self.assertIsNone(self._compare())
-        self._assert_refused()
-        # The tested files, so there is nothing to commit, only to push.
-        _git(path, "reset", "-q", self._commit_tree(path, self.trees["repo-a"], "HEAD"))
-        self._assert_refused()
+    def test_a_local_branch_at_another_commit_is_replaced(self) -> None:
+        for name in ("another-tree", "another-parent"):
+            with self.subTest(name):
+                path = self._tested_repo(name)
+                commit = self._commit_tree(path, "HEAD^{tree}", "HEAD")
+                if name == "another-parent":
+                    commit = self._commit_tree(path, self.trees[name], commit)
+                _git(path, "branch", BRANCH, commit)
+                self.assertIsNone(self._compare(name))
+                self._assert_committed(name)
 
     def test_an_unchanged_repo_is_not_published_after_a_restart_either(self) -> None:
         self._tested_repo()

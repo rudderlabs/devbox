@@ -556,11 +556,15 @@ def commit_one_repo(
     # Resuming onto a branch a prior attempt created. It may have crashed after
     # `checkout -b` but before committing, leaving the real changes uncommitted —
     # stage and commit them so we never push an empty branch.
-    resuming = _git_local_branch_exists(repo, branch_name)
+    resuming = tested is None and _git_local_branch_exists(repo, branch_name)
+    # In security mode always from HEAD, which is compared with the tested change. An
+    # agent can have made a branch of this name, and its commits must not be used.
+    new_branch = "-b" if tested is None else "-B"
     step = "checkout" if resuming else "staging"
     try:
         run_cmd(
-            [*git, "checkout", *([] if resuming else ["-b"]), branch_name], check=True
+            [*git, "checkout", *([] if resuming else [new_branch]), branch_name],
+            check=True,
         )
         step = "staging"
         run_cmd([*git, "add", "-A"], check=True)
@@ -585,8 +589,8 @@ def commit_one_repo(
             raise CommitPublishError(
                 f"git commit failed for {repo}: {detail}", branch=branch_name
             ) from e
-    elif not resuming or (tested is not None and _git_head_sha(repo) == tested.head):
-        # Otherwise the branch has the prior attempt's commit, which is pushed below.
+    elif not resuming and (tested is None or _git_head_sha(repo) == tested.head):
+        # Otherwise HEAD can be the prior attempt's commit, which is pushed below.
         raise CommitPublishError(
             f"No working tree changes in {repo}", branch=branch_name
         )

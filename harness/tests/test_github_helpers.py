@@ -1363,44 +1363,53 @@ class TestCommitOneRepoReconcile(unittest.TestCase):
         self.assertEqual(out["branch"], "devbox/ABC-1-slug-abcd1234")
         run_cmd.assert_not_called()
 
-    def test_resume_local_branch_with_uncommitted_changes_commits(self) -> None:
-        # Branch exists locally but not on remote; a prior attempt crashed after
-        # `checkout -b` before committing, so changes are still staged.
+    def test_uncommitted_changes_are_committed_on_a_new_or_resumed_branch(
+        self,
+    ) -> None:
+        # Resumed: the branch exists locally but not on remote; a prior attempt
+        # crashed after `checkout -b` before committing, so changes are still staged.
         client = self._client(remote_sha=None)
-        with (
-            mock.patch.object(
-                git,
-                "parse_owner_repo_from_git_remote",
-                return_value=("o", "r"),
-            ),
-            mock.patch.object(git, "_git_current_branch", return_value="main"),
-            mock.patch.object(git, "_git_local_branch_exists", return_value=True),
-            mock.patch.object(git, "_git_has_staged_changes", return_value=True),
-            mock.patch.object(git, "_git_head_sha", return_value="deadbeef"),
-            mock.patch.object(
-                git, "run_cmd", return_value=mock.Mock(returncode=0)
-            ) as run_cmd,
-        ):
-            out = git.commit_one_repo(
-                Path("/tmp/r"),
-                client=client,
-                branch_name="devbox/ABC-1-slug-abcd1234",
-                commit_message="msg",
-            )
-        self.assertEqual(out["commit_sha"], "deadbeef")
         branch = "devbox/ABC-1-slug-abcd1234"
-        self.assertEqual(
-            [c.args[0] for c in run_cmd.call_args_list],
-            [
-                ["git", "-C", "/tmp/r", *args]
-                for args in (
-                    ("checkout", branch),
-                    ("add", "-A"),
-                    ("commit", "-m", "msg"),
-                    ("push", "-u", "origin", branch),
+        for resuming, checkout in (
+            (False, ("checkout", "-b", branch)),
+            (True, ("checkout", branch)),
+        ):
+            with (
+                self.subTest(resuming=resuming),
+                mock.patch.object(
+                    git,
+                    "parse_owner_repo_from_git_remote",
+                    return_value=("o", "r"),
+                ),
+                mock.patch.object(git, "_git_current_branch", return_value="main"),
+                mock.patch.object(
+                    git, "_git_local_branch_exists", return_value=resuming
+                ),
+                mock.patch.object(git, "_git_has_staged_changes", return_value=True),
+                mock.patch.object(git, "_git_head_sha", return_value="deadbeef"),
+                mock.patch.object(
+                    git, "run_cmd", return_value=mock.Mock(returncode=0)
+                ) as run_cmd,
+            ):
+                out = git.commit_one_repo(
+                    Path("/tmp/r"),
+                    client=client,
+                    branch_name=branch,
+                    commit_message="msg",
                 )
-            ],
-        )
+                self.assertEqual(out["commit_sha"], "deadbeef")
+                self.assertEqual(
+                    [c.args[0] for c in run_cmd.call_args_list],
+                    [
+                        ["git", "-C", "/tmp/r", *args]
+                        for args in (
+                            checkout,
+                            ("add", "-A"),
+                            ("commit", "-m", "msg"),
+                            ("push", "-u", "origin", branch),
+                        )
+                    ],
+                )
 
     def test_resume_local_branch_already_committed_skips_commit(self) -> None:
         # Branch exists locally, not on remote, but the prior attempt already

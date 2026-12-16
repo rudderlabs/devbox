@@ -1822,6 +1822,24 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
             self._agent_commits_everything, last_implemented=False
         )
 
+    def _agents_commit_elsewhere(self) -> str:
+        """A commit that is on no branch. Returns its hash."""
+        return self._git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "agent")
+
+    def test_an_agents_branch_with_the_rounds_name_is_replaced(self) -> None:
+        self._process(
+            {"HARNESS_EXP_SECURITY": "true"},
+            ("body", "body"),
+            during_review=lambda: self._git(
+                "branch", "devbox/0efdad8a", self._agents_commit_elsewhere()
+            ),
+        )
+        self.assertEqual(
+            self._git_in_both_repos("log", "--all", "--format=%D %s"),
+            ["HEAD -> devbox/0efdad8a fix: thing\nmain seed"] * 2,
+        )
+        self.assertEqual(self._events()[-1]["status"], "completed")
+
     def _stop_at_the_commit_of(self, name: str) -> None:
         """Run the assignment in two repositories, up to the commit of this one."""
         commit_one_repo = common_module.commit_one_repo
