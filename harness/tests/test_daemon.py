@@ -1540,6 +1540,15 @@ class TestSecurityModePublishesNothing(_PocPluginMixin, unittest.TestCase):
         self.enterContext(patch.object(poc_module, "WORKSPACE", self.dir / "workspace"))
         self.redgreen_json = self.dir / "redgreen" / "record.json"
         self.start_commits = self.dir / "start-commits.json"
+        # `_process` stubs the implementation, so no agent leaves a marker.
+        self.implemented = False
+        self.enterContext(
+            patch.object(
+                implementation_module,
+                "implementation_started",
+                lambda **_kwargs: self.implemented,
+            )
+        )
 
     def _git(self, *args: str) -> str:
         return subprocess.run(
@@ -1578,6 +1587,7 @@ class TestSecurityModePublishesNothing(_PocPluginMixin, unittest.TestCase):
         *,
         last_test_command: str = _REGRESSION_TEST_FIELDS["regression_test_command"],
         during_review: Callable[[], object] = lambda: None,
+        last_planned: bool = True,
         last_implemented: bool = True,
     ) -> MagicMock:
         """Run the assignment with only these settings and a review that left
@@ -1602,6 +1612,8 @@ class TestSecurityModePublishesNothing(_PocPluginMixin, unittest.TestCase):
                 **_REGRESSION_TEST_FIELDS,
             })
         impl_data["repos"][-1]["regression_test_command"] = last_test_command
+        if not last_planned:
+            plan_data["repos"].pop()
         if not last_implemented:
             impl_data["repos"].pop()
         plan_md = self.dir / "plan.md"
@@ -1627,6 +1639,10 @@ class TestSecurityModePublishesNothing(_PocPluginMixin, unittest.TestCase):
 
         review_json = self.dir / "review.json"
 
+        def implement(*_args, **_kwargs):
+            self.implemented = True
+            return impl_data
+
         def review(*_args, **_kwargs):
             during_review()
             data = _review_data(_UNRESOLVED)
@@ -1651,7 +1667,7 @@ class TestSecurityModePublishesNothing(_PocPluginMixin, unittest.TestCase):
                 assignment_module, "_run_planning_stage", return_value=plan_data
             ),
             patch.object(
-                assignment_module, "_run_implementation_stage", return_value=impl_data
+                assignment_module, "_run_implementation_stage", side_effect=implement
             ),
             patch.object(assignment_module, "run_self_review_loop", side_effect=review),
             patch.object(
@@ -1892,13 +1908,13 @@ class TestSecurityModePublishesNothing(_PocPluginMixin, unittest.TestCase):
                 poc_module.STILL_EXPLOITABLE,
             ),
             **{
-                name: (cause, poc_module.INCONCLUSIVE)
+                name: (cause, poc_module.INCONCLUSIVE_AFTER)
                 for name, cause in self._poc_failures().items()
             },
             # Last, as it also ends every later run.
             "an error in the check": (
                 lambda: self.start_commits.write_text("[]", encoding="utf-8"),
-                poc_module.INCONCLUSIVE,
+                poc_module.INCONCLUSIVE_AFTER,
             ),
         }
         for name, (cause, message) in cases.items():
@@ -1932,6 +1948,7 @@ class TestSecurityModePublishesNothing(_PocPluginMixin, unittest.TestCase):
 
             with self.subTest(name), self._after_the_tests(rewrite):
                 self._set_up_poc()
+                self.implemented = False
                 self._check_stopped_before_the_commit(
                     redgreen_module.UNTESTED_CHANGE, ("body", "body")
                 )
@@ -1977,6 +1994,20 @@ class TestSecurityModePublishesNothing(_PocPluginMixin, unittest.TestCase):
         )
         self._check_poc_repos(
             self._git_in_both_repos("rev-parse", "main"),
+            self._git_in_both_repos("rev-parse", "HEAD^{tree}"),
+        )
+        self.assertEqual(self._events()[-1]["status"], "completed")
+
+    def test_the_plugin_gets_a_repo_that_only_the_output_has(self) -> None:
+        self._process(
+            {"HARNESS_EXP_SECURITY": "true"}, ("body", "body"), last_planned=False
+        )
+        self.assertEqual(
+            [(c.phase, [repo.name for repo in c.repos]) for c in self.poc_calls],
+            [("before", ["repo-a"]), ("after", ["repo-a", "repo-b"])],
+        )
+        self.assertEqual(
+            [repo.tree for repo in self.poc_calls[1].repos],
             self._git_in_both_repos("rev-parse", "HEAD^{tree}"),
         )
         self.assertEqual(self._events()[-1]["status"], "completed")
@@ -2250,7 +2281,7 @@ class TestSecurityModePublishesNothing(_PocPluginMixin, unittest.TestCase):
         self._check_committed_as_tested(seed)
         self.assertEqual(
             [(call.phase, call.repos[0].base_sha) for call in self.poc_calls],
-            [("before", seed), ("after", seed)] * 2,
+            [("before", seed), ("after", seed), ("after", seed)],
         )
 
     def test_a_restart_brings_the_fix_back(self) -> None:
@@ -2415,6 +2446,18 @@ class TestWhereTheTaskTextGoes(_PocPluginMixin, unittest.TestCase):
         paths["REDGREEN_JSON"] = harness_dir / "redgreen" / "record.json"
         paths["START_COMMITS_JSON"] = harness_dir / "start-commits.json"
         self.implementation_json = paths["IMPLEMENTATION_JSON"]
+        self.start_commits = paths["START_COMMITS_JSON"]
+        # Looks by default where the harness's own directory was at import.
+        self.enterContext(
+            patch.object(
+                implementation_module,
+                "implementation_started",
+                functools.partial(
+                    implementation_module.implementation_started,
+                    markers_dir=harness_dir / implementation_module.MARKERS_DIR.name,
+                ),
+            )
+        )
         self.repos = [paths["WORKSPACE"] / name for name in self.IMPLEMENTATION]
         for repo in self.repos:
             subprocess.run(["git", "init", "-q", repo], check=True)
@@ -2567,24 +2610,69 @@ class TestWhereTheTaskTextGoes(_PocPluginMixin, unittest.TestCase):
 
     def test_without_exploited_the_implementation_does_not_start(self) -> None:
         self._turn_on_security_mode()
+
+        def start_at(commits: dict[str, str]) -> None:
+            data = {"inbox_id": "inbox-1", "commits": commits}
+            self.start_commits.write_text(json.dumps(data), encoding="utf-8")
+
         head = ["git", "-C", self.repos[0], "update-ref", "-d", "HEAD"]
-        for name, cause in {
+        inconclusive = poc_module.INCONCLUSIVE_BEFORE
+        for name, cause, message in (
             # First, so that the plan is there before a checkout is broken.
-            "refused": lambda: self.poc_answers.update(before="refused"),
-            **self._poc_failures(),
-            "no commit": lambda: subprocess.run(head, check=True),
-            "no checkout": lambda: shutil.rmtree(self.repos[0]),
-        }.items():
+            (
+                "refused",
+                lambda: self.poc_answers.update(before="refused"),
+                poc_module.COULD_NOT_REPRODUCE,
+            ),
+            *(
+                (name, cause, inconclusive)
+                for name, cause in self._poc_failures().items()
+            ),
+            ("no start commit", lambda: start_at({}), inconclusive),
+            (
+                "another commit",
+                lambda: start_at(dict.fromkeys(self.IMPLEMENTATION, "0")),
+                redgreen_module.UNTESTED_CHANGE,
+            ),
+            ("no commit", lambda: subprocess.run(head, check=True), inconclusive),
+            ("no checkout", lambda: shutil.rmtree(self.repos[0]), inconclusive),
+        ):
             with self.subTest(name), patch.dict(HOOKS):
                 self._set_up_poc()
                 cause()
                 self._process()
-                self._check_ended_by_gate(poc_module.COULD_NOT_REPRODUCE)
+                self._check_ended_by_gate(message)
                 self.assertNotIn(
                     "Entered implementation mode",
                     [event.get("body") for event in self._events()],
                 )
         self.assertEqual({label for label, _ in self.briefs}, set(self.PLANNING))
+
+    def test_a_restart_during_the_implementation_does_not_try_the_poc_again(
+        self,
+    ) -> None:
+        app = self.repos[1] / "app.py"
+        fix = app.read_text(encoding="utf-8")
+
+        def stop() -> None:
+            app.write_text("half a fix\n", encoding="utf-8")
+            raise SystemExit
+
+        def finish() -> object:
+            app.write_text(fix, encoding="utf-8")
+            return output
+
+        self._turn_on_security_mode()
+        output = self.answers["repo-b"]
+        self.answers["repo-b"] = stop
+        with self.assertRaises(SystemExit):
+            self._process()
+        self.assertEqual(self._poc_phases(), ["before"])
+
+        self.answers["repo-b"] = finish
+        self._process()
+        self.assertEqual(self._poc_phases(), ["before", "after"])
+        self.assertEqual(self._events()[-1]["status"], "completed")
 
     def test_a_restart_calls_the_poc_plugin_for_a_phase_that_is_not_over(self) -> None:
         self._turn_on_security_mode()

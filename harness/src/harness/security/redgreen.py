@@ -289,9 +289,7 @@ def _check_repo(
     return None if repo.green_exit_code == 0 else TEST_FAILS_WITH_FIX
 
 
-def _repo_names(
-    plan_data: Mapping[str, Any], impl_data: Mapping[str, Any]
-) -> list[str]:
+def repo_names(plan_data: Mapping[str, Any], impl_data: Mapping[str, Any]) -> list[str]:
     # The commit stage commits the implementation's repositories, planned or not.
     repos = [*plan_data["repos"], *(impl_data.get("repos") or [])]
     return list(dict.fromkeys(repo["name"] for repo in repos))
@@ -308,7 +306,7 @@ def check_redgreen(
     repository is recorded and not tested.
     """
     entries = {entry["name"]: entry for entry in impl_data.get("repos") or []}
-    names = _repo_names(plan_data, impl_data)
+    names = repo_names(plan_data, impl_data)
     earlier = load_record(inbox_id).repos
     record = RedGreenRecord(inbox_id=inbox_id)
     for name in names:
@@ -410,7 +408,7 @@ def check_tested_trees(
     them uncommitted when one has something else.
     """
     changes = [
-        tested_change(name, inbox_id) for name in _repo_names(plan_data, impl_data)
+        tested_change(name, inbox_id) for name in repo_names(plan_data, impl_data)
     ]
     # A restart during the commit stage: "nothing was committed" would be wrong, so
     # only the check at each commit counts. An agent's commit does not get here, as

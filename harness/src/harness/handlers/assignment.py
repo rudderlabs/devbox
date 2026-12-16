@@ -74,8 +74,8 @@ from harness.security.gates import (
     stopped_by_gate,
 )
 from harness.security.poc import (
-    COULD_NOT_REPRODUCE,
-    INCONCLUSIVE,
+    INCONCLUSIVE_AFTER,
+    INCONCLUSIVE_BEFORE,
     check_poc_after,
     check_poc_before,
 )
@@ -1074,19 +1074,6 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
                     stale_paths=_post_impl_stale(),
                 )
 
-                # Not once the implementation is complete: in this mode it starts only
-                # after this gate has passed. A restart in the gates before the commit
-                # would otherwise need a sandbox that lives long enough for both
-                # calls, up to an hour each.
-                if impl_pending and stopped_by_gate(
-                    state,
-                    inbox_id,
-                    target_id,
-                    lambda: check_poc_before(state.plugins, plan_data, ticket, info),
-                    error_message=COULD_NOT_REPRODUCE,
-                ):
-                    return
-
                 from harness.implementation import implementation_started
 
                 impl_is_fresh = not implementation_started(
@@ -1097,6 +1084,27 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
                         if isinstance(r, Mapping) and isinstance(r.get("name"), str)
                     ],
                 )
+
+                # Not once an implementation agent has started: in this mode that
+                # happens only after this gate has passed, and from then on the files
+                # can have a part of the fix. A restart in the gates before the commit
+                # would also need a sandbox that lives long enough for both calls, up
+                # to an hour each.
+                if (
+                    impl_pending
+                    and impl_is_fresh
+                    and stopped_by_gate(
+                        state,
+                        inbox_id,
+                        target_id,
+                        lambda: check_poc_before(
+                            state.plugins, plan_data, ticket, info
+                        ),
+                        error_message=INCONCLUSIVE_BEFORE,
+                    )
+                ):
+                    return
+
                 if has_live_channel and impl_pending and impl_is_fresh:
                     try:
                         plan_body = PLAN_MD.read_text()
@@ -1239,9 +1247,9 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
                             inbox_id,
                             target_id,
                             lambda: check_poc_after(
-                                state.plugins, plan_data, ticket, info
+                                state.plugins, plan_data, impl_data, ticket, info
                             ),
-                            error_message=INCONCLUSIVE,
+                            error_message=INCONCLUSIVE_AFTER,
                         )
                         or stopped_by_gate(
                             state,
