@@ -258,6 +258,9 @@ def _check_repo(
         # and the same time in whole seconds. The fix must not get the same time.
         sleep(1)
         _checkout_tree(path, repo)
+        # Raises when a nested repository has changes of its own, from the agent or
+        # from the first run: they are not restored, and not in the commit.
+        _git(path, "diff-files", "--quiet", "--ignore-submodules=none")
         repo.green_exit_code = _run(path, command, f"{name}-green.log")
         _save(record)
     return None if repo.green_exit_code == 0 else TEST_FAILS_WITH_FIX

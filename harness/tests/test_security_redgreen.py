@@ -595,6 +595,24 @@ class TestRedGreen(unittest.TestCase):
         )
         self.assertEqual(_git(path / "nested", "status", "--short"), "")
 
+    def test_changes_inside_a_nested_repo_fail_the_gate(self) -> None:
+        """The commit does not have them, so the test must not pass with them."""
+        path = self._repo()
+        nested = path / "nested"
+        self._nested_repo(nested)
+        self._remember("repo-a")
+        for change in ("echo >> nested/file.txt", "touch nested/new.txt"):
+            entry = _entry(regression_test_command=f"{change}; {COMMAND}")
+            # The second time they are there before the first run.
+            for entries in ((entry,), ()):
+                with self.subTest(change, before=not entries):
+                    self.record_json.unlink(missing_ok=True)
+                    self.assertEqual(self._check(*entries), REDGREEN_CHECK_ERROR)
+                    self.assertEqual(self._results(), (1, None))
+            _git(nested, "reset", "-q", "--hard")
+            _git(nested, "clean", "-fdq")
+        self.assertIsNone(self._check())
+
     def test_the_agents_are_asked_for_the_two_fields(self) -> None:
         rules = " ".join(SECURITY_RULES.split())
         for text in (
