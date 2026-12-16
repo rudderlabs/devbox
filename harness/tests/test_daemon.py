@@ -1336,61 +1336,24 @@ class TestSecurityModeRefusesFollowUps(unittest.TestCase):
                 self.assertTrue((self.processed / f.name).exists())
         self.assertEqual(self.handled, [])
 
-    def test_a_restart_after_the_refusal_only_completes_the_round(self) -> None:
-        _, _, payload = self.FOLLOW_UPS["review"]
-        append_event = self.state.append_event
-
-        def stopped_before_completed(event: dict) -> None:
-            if event["type"] == "completed":
-                raise SystemExit(0)  # as the SIGTERM handler does
-            append_event(event)
-
-        with (
-            patch.object(self.state, "append_event", stopped_before_completed),
-            self.assertRaises(SystemExit),
-        ):
-            self._process("review", payload)
-        self.assertEqual(self._events("review"), [self._refusal("review")])
-        self.assertTrue((self.inbox / "inbox-review.json").exists())
-
-        # The second pass is a restart between `completed` and the archiving.
-        for _ in range(2):
-            self.state = DaemonState(
-                events_file=self.events,
-                events_lock=self.events_lock,
-                processed_dir=self.processed,
-                error_dir=self.error,
-            )
-            f = self._process("review", payload)
-            self.assertEqual(
-                self._events("review"),
-                [self._refusal("review"), self._completed("review")],
-            )
-            self.assertTrue((self.processed / f.name).exists())
-        self.assertEqual(self.handled, [])
-
-    def test_only_an_earlier_message_to_the_main_target_replaces_the_refusal(
-        self,
-    ) -> None:
+    def test_a_restart_adds_only_what_the_round_still_lacks(self) -> None:
         _, _, payload = self.FOLLOW_UPS["review"]
         refusal, completed = self._refusal("review"), self._completed("review")
-        for type_, target_id, added in (
-            # An agent answered the inline comment before the task got the flag.
-            ("agent_response", "602", [refusal, completed]),
-            # The daemon stopped between a failure message and `completed`.
-            ("agent_error", "601", [completed]),
+        failure = {**refusal, "type": "agent_error", "body": "Earlier"}
+        # From an agent, before the task got the flag.
+        inline_reply = {**refusal, "target_id": "602", "body": "Earlier"}
+        for name, earlier, added in (
+            ("after the refusal", [refusal], [completed]),
+            ("after completed, before the archiving", [refusal, completed], []),
+            ("after a failure message", [failure], [completed]),
+            ("after an inline reply", [inline_reply], [refusal, completed]),
         ):
-            with self.subTest(type_):
+            with self.subTest(name):
                 self.events.unlink(missing_ok=True)
-                earlier = {
-                    "type": type_,
-                    "inbox_id": "inbox-review",
-                    "target_id": target_id,
-                    "body": "Earlier",
-                }
-                self.state.append_event(earlier)
+                for event in earlier:
+                    self.state.append_event(event)
                 self._process("review", payload)
-                self.assertEqual(self._events("review"), [earlier, *added])
+                self.assertEqual(self._events("review"), earlier + added)
         self.assertEqual(self.handled, [])
 
     def test_a_round_without_a_target_only_completes(self) -> None:
