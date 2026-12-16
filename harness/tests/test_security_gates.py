@@ -60,12 +60,13 @@ class TestSecurityGates(unittest.TestCase):
         )
         self.later_stage = MagicMock()
         self.enterContext(patch.dict(os.environ, HARNESS_EXP_SECURITY="true"))
-        self.first_stages = [
-            self.enterContext(
-                patch.object(assignment_module, name, side_effect=AssertionError(name))
+        # The first thing the real handler runs, so a restart that runs any stage
+        # fails the test.
+        self.enterContext(
+            patch.object(
+                assignment_module, "setup_workspace", side_effect=AssertionError
             )
-            for name in ("setup_workspace", "_run_planning_stage")
-        ]
+        )
 
     def _events(self) -> list[dict[str, Any]]:
         return [
@@ -97,18 +98,12 @@ class TestSecurityGates(unittest.TestCase):
         with patch.object(daemon_module, "process_assignment", handler):
             self._deliver()
 
-    def _redeliver(self) -> None:
-        """Deliver to the real handler, which must not run a stage."""
-        self._deliver()
-        for stage in self.first_stages:
-            stage.assert_not_called()
-
     def test_a_failed_gate_ends_the_round_for_good(self) -> None:
         self._deliver_to_gate(lambda: MESSAGE)
         self.later_stage.assert_not_called()
         self.assertEqual(self._events(), [_posted(MESSAGE), COMPLETED])
 
-        self._redeliver()
+        self._deliver()
         self.assertEqual(self._events(), [_posted(MESSAGE), COMPLETED])
         # Another round of the same task is free to run.
         self.assertFalse(gate_failed(self.state, "inbox-2"))
@@ -133,7 +128,7 @@ class TestSecurityGates(unittest.TestCase):
                 self.assertEqual(self._events(), [_posted(MESSAGE)])
 
                 os.environ["HARNESS_EXP_SECURITY"] = flag_after_restart
-                self._redeliver()
+                self._deliver()
                 self.assertEqual(self._events(), [_posted(MESSAGE), COMPLETED])
 
     def test_the_text_of_an_error_is_neither_posted_nor_logged(self) -> None:
