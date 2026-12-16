@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -1194,7 +1195,7 @@ class TestAgentErrorContract(unittest.TestCase):
         self.assertEqual(
             errors[0]["body"],
             assignment_module._format_completion_body(
-                commit_repos, plan_data, impl_data, "failed"
+                commit_repos, plan_data, impl_data, {}, "failed"
             ),
         )
         self.assertNotIn("RuntimeError", errors[0]["body"])
@@ -1342,61 +1343,24 @@ class TestSecurityModeRefusesFollowUps(unittest.TestCase):
                 self.assertTrue((self.processed / f.name).exists())
         self.assertEqual(self.handled, [])
 
-    def test_a_restart_after_the_refusal_only_completes_the_round(self) -> None:
-        _, _, payload = self.FOLLOW_UPS["review"]
-        append_event = self.state.append_event
-
-        def stopped_before_completed(event: dict) -> None:
-            if event["type"] == "completed":
-                raise SystemExit(0)  # as the SIGTERM handler does
-            append_event(event)
-
-        with (
-            patch.object(self.state, "append_event", stopped_before_completed),
-            self.assertRaises(SystemExit),
-        ):
-            self._process("review", payload)
-        self.assertEqual(self._events("review"), [self._refusal("review")])
-        self.assertTrue((self.inbox / "inbox-review.json").exists())
-
-        # The second pass is a restart between `completed` and the archiving.
-        for _ in range(2):
-            self.state = DaemonState(
-                events_file=self.events,
-                events_lock=self.events_lock,
-                processed_dir=self.processed,
-                error_dir=self.error,
-            )
-            f = self._process("review", payload)
-            self.assertEqual(
-                self._events("review"),
-                [self._refusal("review"), self._completed("review")],
-            )
-            self.assertTrue((self.processed / f.name).exists())
-        self.assertEqual(self.handled, [])
-
-    def test_only_an_earlier_message_to_the_main_target_replaces_the_refusal(
-        self,
-    ) -> None:
+    def test_a_restart_adds_only_what_the_round_still_lacks(self) -> None:
         _, _, payload = self.FOLLOW_UPS["review"]
         refusal, completed = self._refusal("review"), self._completed("review")
-        for type_, target_id, added in (
-            # An agent answered the inline comment before the task got the flag.
-            ("agent_response", "602", [refusal, completed]),
-            # The daemon stopped between a failure message and `completed`.
-            ("agent_error", "601", [completed]),
+        failure = {**refusal, "type": "agent_error", "body": "Earlier"}
+        # From an agent, before the task got the flag.
+        inline_reply = {**refusal, "target_id": "602", "body": "Earlier"}
+        for name, earlier, added in (
+            ("after the refusal", [refusal], [completed]),
+            ("after completed, before the archiving", [refusal, completed], []),
+            ("after a failure message", [failure], [completed]),
+            ("after an inline reply", [inline_reply], [refusal, completed]),
         ):
-            with self.subTest(type_):
+            with self.subTest(name):
                 self.events.unlink(missing_ok=True)
-                earlier = {
-                    "type": type_,
-                    "inbox_id": "inbox-review",
-                    "target_id": target_id,
-                    "body": "Earlier",
-                }
-                self.state.append_event(earlier)
+                for event in earlier:
+                    self.state.append_event(event)
                 self._process("review", payload)
-                self.assertEqual(self._events("review"), [earlier, *added])
+                self.assertEqual(self._events("review"), earlier + added)
         self.assertEqual(self.handled, [])
 
     def test_a_round_without_a_target_only_completes(self) -> None:
@@ -1592,7 +1556,7 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith("HARNESS_")}
         with (
             patch.dict(os.environ, env | settings, clear=True),
-            # The real setup, so that a restart syncs the repositories with origin.
+            # The real setup, with its sync of the repositories with origin.
             patch.object(assignment_module, "SYNC_REPOS_BEFORE_PLANNING", True),
             patch.object(assignment_module, "HARNESS_DIR", self.dir),
             patch.object(assignment_module, "MEMORY_DIR", self.dir / "memory"),
@@ -1651,6 +1615,47 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
 
     def test_the_dry_run_setting_cannot_turn_publishing_back_on(self) -> None:
         self._check_nothing_published({"HARNESS_DRY_RUN_PUBLISH": "false"})
+
+    def test_a_review_json_damaged_after_the_review_loses_no_finding(self) -> None:
+        commit = assignment_module.run_commit_stage
+
+        def damage_and_commit(*args):
+            (self.dir / "review.json").write_text("{", encoding="utf-8")
+            return commit(*args)
+
+        with patch.object(
+            assignment_module, "run_commit_stage", side_effect=damage_and_commit
+        ):
+            self._process({"HARNESS_EXP_SECURITY": "true"})
+        [response] = [e for e in self._events() if e["type"] == "agent_response"]
+        self.assertIn(_UNRESOLVED_LINES, response["body"])
+
+    def test_a_restart_after_the_review_has_its_findings_and_run_notes(self) -> None:
+        iteration = {
+            "verdict": "approve",
+            "summary": "s",
+            "findings": [],
+            "next_steps": [],
+            "generated_at": "2026-01-01T00:00:00Z",
+        }
+        saved = {
+            **_review_data(_UNRESOLVED),
+            "inbox_id": "inbox-s",
+            "iterations": [iteration, {**iteration, "working_tree_mutated": True}],
+            "termination_reason": "scope_lost",
+        }
+        (self.dir / "review.json").write_text(json.dumps(saved), encoding="utf-8")
+        self._process({"HARNESS_EXP_SECURITY": "true"})
+        [response] = [e for e in self._events() if e["type"] == "agent_response"]
+        self.assertIn(
+            f"{_UNRESOLVED_LINES}\n\n"
+            "⚠️ Review lens agents modified the working tree in iteration(s) 2 — "
+            "inspect the diff for reviewer-introduced changes.\n\n"
+            "⚠️ A review or review-fix pass removed every change in at least one "
+            "repository of this run; verify the diff is complete.\n\n"
+            "Not pushed:",
+            response["body"],
+        )
 
     def test_without_the_flag_the_findings_are_in_the_pr_body_only(self) -> None:
         client = self._process({})
@@ -1883,6 +1888,38 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
     def test_a_restart_after_the_gates_saves_no_start_commits(self) -> None:
         self._check_refused_after_a_restart(lambda: self.start_commits.unlink())
 
+    def test_a_shutdown_while_the_change_is_compared(self) -> None:
+        """The killed `git add` leaves the index locked, after the gates have passed."""
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        signal.signal(signal.SIGTERM, daemon_module._on_sigterm)
+        stop = f"kill -TERM {os.getpid()}; sleep 5"
+
+        def stop_the_next_git_add(*_args: object) -> None:
+            info = self.repo / ".git" / "info"
+            info.mkdir(exist_ok=True)
+            (info / "attributes").write_text("app.py filter=stop\n", encoding="utf-8")
+            self._git("config", "filter.stop.clean", stop)
+            # Git runs the filter only when the file looks changed.
+            os.utime(self.repo / "app.py", (0, 0))
+
+        with (
+            patch.object(
+                assignment_module, "check_disclosure", side_effect=stop_the_next_git_add
+            ),
+            self.assertRaises(SystemExit),
+        ):
+            self._process({"HARNESS_EXP_SECURITY": "true"}, ("body", "body"))
+        self.assertTrue((self.dir / "gates.json").exists())
+        self.assertTrue((self.repo / ".git" / "index.lock").exists())
+        self._git("config", "--unset", "filter.stop.clean")
+
+        self._restart_without_new_tests()
+        self.assertEqual(
+            self._git_in_both_repos("log", "-1", "--format=%s"),
+            ["fix: thing", "fix: thing"],
+        )
+        self.assertEqual(self._events()[-1]["status"], "completed")
+
     def test_a_restart_after_the_first_commit_refuses_only_the_second(self) -> None:
         self._stop_at_the_commit_of("repo-b")
         committed = self._git_in_both_repos("rev-parse", "HEAD")
@@ -2012,17 +2049,15 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         )
         self._check_committed_as_tested(seed)
 
-    def test_a_restart_before_the_gates_have_passed_tests_the_new_commit(self) -> None:
-        _, origin_head = self._stop_and_restart(
+    def test_a_restart_before_the_gates_have_passed_does_not_sync(self) -> None:
+        seed, _ = self._stop_and_restart(
             {"HARNESS_EXP_SECURITY": "true"},
             (assignment_module, "check_disclosure"),
             file="other.py",
         )
-        self._check_committed_as_tested(origin_head)
+        self._check_committed_as_tested(seed)
 
-    def test_a_restart_brings_the_fix_back_before_the_sync(self) -> None:
-        # Stopped with the fix not in the files. The sync would then take a commit
-        # that the fix conflicts with.
+    def test_a_restart_brings_the_fix_back(self) -> None:
         seed, _ = self._stop_and_restart(
             {"HARNESS_EXP_SECURITY": "true"},
             (redgreen_module, "_run"),
@@ -2030,6 +2065,52 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
             file="app.py",
         )
         self._check_committed_as_tested(seed)
+
+    def test_a_restart_between_the_sync_and_the_start_commits_syncs(self) -> None:
+        # What an earlier assignment of this task saved does not count.
+        earlier = {"inbox_id": "inbox-r", "commits": {"repo-a": "0"}}
+        self.start_commits.write_text(json.dumps(earlier), encoding="utf-8")
+        _, origin_head = self._stop_and_restart(
+            {"HARNESS_EXP_SECURITY": "true"},
+            (assignment_module, "save_start_commits"),
+            file="other.py",
+        )
+        self._check_committed_as_tested(origin_head)
+
+    def _check_refused_after_a_restart_before_the_gates(
+        self, agent: Callable[[], object]
+    ) -> None:
+        def act_and_stop() -> None:
+            agent()
+            raise SystemExit
+
+        with self.assertRaises(SystemExit):
+            self._process({"HARNESS_EXP_SECURITY": "true"}, during_review=act_and_stop)
+        head = self._git("rev-parse", "HEAD")
+        self._process({"HARNESS_EXP_SECURITY": "true"})
+        self.assertEqual(self._git("rev-parse", "HEAD"), head)
+        self._check_ended_by_gate(redgreen_module.UNTESTED_CHANGE)
+
+    def test_an_agents_commit_that_is_on_origin_is_refused_after_a_restart(
+        self,
+    ) -> None:
+        def commit_and_push() -> None:
+            self._agent_commits_everything()
+            self._git("push", "-q", "origin", "HEAD:main")
+
+        self._check_refused_after_a_restart_before_the_gates(commit_and_push)
+
+    def test_an_agents_pull_is_refused_after_a_restart(self) -> None:
+        def pull() -> None:
+            self._origin_commits("other.py")
+            self._git("pull", "-q", "--ff-only", "origin", "main")
+
+        self._check_refused_after_a_restart_before_the_gates(pull)
+
+    def test_an_agents_checkout_is_refused_after_a_restart(self) -> None:
+        self._check_refused_after_a_restart_before_the_gates(
+            lambda: self._git("checkout", "-q", self._agents_commit_elsewhere())
+        )
 
     def test_an_error_while_bringing_the_fix_back_ends_the_round(self) -> None:
         with patch.object(
@@ -2046,6 +2127,9 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         )
 
     def test_without_the_flag_a_restart_syncs_and_no_test_runs(self) -> None:
+        # As when the task had the flag and lost it.
+        saved = json.dumps({"inbox_id": "inbox-s", "commits": {}})
+        self.start_commits.write_text(saved, encoding="utf-8")
         with patch.object(common_module, "tested_change") as tested_change:
             _, origin_head = self._stop_and_restart(
                 {}, (common_module, "commit_one_repo"), file="other.py"
@@ -2053,7 +2137,7 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         tested_change.assert_not_called()
         self.assertEqual(self._git("rev-parse", "HEAD^"), origin_head)
         self.assertFalse(self.redgreen_json.parent.exists())
-        self.assertFalse(self.start_commits.exists())
+        self.assertEqual(self.start_commits.read_text(encoding="utf-8"), saved)
 
 
 class TestWhereTheTaskTextGoes(unittest.TestCase):
@@ -2217,6 +2301,10 @@ class TestWhereTheTaskTextGoes(unittest.TestCase):
         self._turn_on_security_mode()
         self._process()
         self._check_briefs(self.answers, rules=1)
+        # The messages are for people: the plan's has the task, none has the rules.
+        messages = "\n".join(e.get("body", "") for e in self._events())
+        self.assertIn("- **task**: Do the thing\n\ndetails\n- **task_key**", messages)
+        self.assertNotIn("security_rules", messages)
 
     def test_once_in_each_brief_after_a_restart_that_reuses_the_plan(self) -> None:
         self._turn_on_security_mode()
@@ -2693,9 +2781,9 @@ class TestPollIntervalConfig(unittest.TestCase):
 class TestFormatCompletionBody(unittest.TestCase):
     """_format_completion_body builds the user-facing completion message."""
 
-    def _format(self, summary_repos, plan_data, impl_data, status):
+    def _format(self, summary_repos, plan_data, impl_data, status, review_data=None):
         return assignment_module._format_completion_body(
-            summary_repos, plan_data, impl_data, status
+            summary_repos, plan_data, impl_data, review_data or {}, status
         )
 
     def test_completed_recap_before_pr_list(self) -> None:
@@ -2822,10 +2910,9 @@ class TestFormatCompletionBody(unittest.TestCase):
         self.assertIn("https://github.com/o/repo-a/pull/9", body)
 
     def _format_in_security_mode(
-        self, review_json: str | None, status: str = "completed", done: str = "did a"
+        self, findings: list[dict], status: str = "completed", done: str = "did a"
     ) -> str:
-        """The message for repo-a and repo-b, with this text in review.json
-        (None: no such file)."""
+        """The message for repo-a and repo-b."""
         pr_statuses = {
             "completed": ("not_pushed", "no_changes"),
             "partial_failure": ("not_pushed", "push_failed"),
@@ -2842,44 +2929,33 @@ class TestFormatCompletionBody(unittest.TestCase):
                 {"name": "repo-b", "summary": "did b"},
             ]
         }
-        with tempfile.TemporaryDirectory() as d:
-            path = Path(d) / "review.json"
-            if review_json is not None:
-                path.write_text(review_json, encoding="utf-8")
-            with (
-                patch.dict(os.environ, {"HARNESS_EXP_SECURITY": "true"}),
-                patch.object(assignment_module, "REVIEW_JSON", path),
-            ):
-                return self._format(repos, plan, impl, status)
+        with patch.dict(os.environ, {"HARNESS_EXP_SECURITY": "true"}):
+            return self._format(repos, plan, impl, status, _review_data(findings))
 
     def test_security_mode_lists_every_repo_with_its_findings(self) -> None:
         for status in ("completed", "partial_failure", "failed"):
             with self.subTest(status):
-                body = self._format_in_security_mode(
-                    json.dumps(_review_data(_UNRESOLVED)), status
-                )
+                body = self._format_in_security_mode(_UNRESOLVED, status)
                 self.assertIn(
                     "\n\n**repo-a**\n- _Planned:_ plan a\n- _Done:_ did a\n"
                     f"{_UNRESOLVED_LINES}\n\n**repo-b**\n- _Done:_ did b\n\n",
                     body,
                 )
 
+    def test_security_mode_with_the_review_turned_off(self) -> None:
+        # _review_data([]) is what run_self_review_loop returns then.
+        self.assertEqual(
+            self._format_in_security_mode([]),
+            "✅ **Task completed.** No pull requests were opened.\n\n"
+            "**repo-a**\n- _Planned:_ plan a\n- _Done:_ did a\n\n"
+            "**repo-b**\n- _Done:_ did b\n\nNot pushed:\n\n- repo-a",
+        )
+
     def test_security_mode_keeps_a_repo_without_a_summary(self) -> None:
-        body = self._format_in_security_mode(json.dumps(_review_data([])), done="")
+        body = self._format_in_security_mode([], done="")
         self.assertIn(
             "**repo-a**\n- _Planned:_ plan a\n- _Done:_ (no summary)\n\n", body
         )
-
-    def test_security_mode_says_when_the_findings_cannot_be_read(self) -> None:
-        note = "\n\n⚠️ The review findings could not be read."
-        clean = self._format_in_security_mode(json.dumps(_review_data([])))
-        self.assertNotIn(note, clean)
-        bad_finding = _review_data([{**_UNRESOLVED[0], "disposition": "other"}])
-        for text in (None, "{", "[]", json.dumps(bad_finding)):
-            with self.subTest(text):
-                body = self._format_in_security_mode(text)
-                self.assertIn(note, body)
-                self.assertEqual(body.replace(note, ""), clean)
 
     def test_security_mode_closes_agent_text_before_the_findings(self) -> None:
         for done, closed in (
@@ -2887,9 +2963,7 @@ class TestFormatCompletionBody(unittest.TestCase):
             ("see\n<!-- x", "see\n  <!-- x\n  -->"),
         ):
             with self.subTest(done):
-                body = self._format_in_security_mode(
-                    json.dumps(_review_data(_UNRESOLVED)), done=done
-                )
+                body = self._format_in_security_mode(_UNRESOLVED, done=done)
                 self.assertIn(f"- _Done:_ {closed}\n{_UNRESOLVED_LINES}", body)
 
 
@@ -3654,7 +3728,7 @@ class TestMaybeConfigureDeepagentsLogging(unittest.TestCase):
     def _log(self, settings: dict[str, str]) -> tuple[str, str]:
         """Set logging up with these settings, then log as the harness and as an
         agent. Returns what reached stderr and the session's log file."""
-        root, agents = logging.getLogger(), logging.getLogger(LOGGER_NAME)
+        root, agents = logging.getLogger(), logging.getLogger("deepagents")
         for logger in (root, logging.getLogger("httpx")):
             self.addCleanup(logger.setLevel, logger.level)
         with (
@@ -3674,13 +3748,15 @@ class TestMaybeConfigureDeepagentsLogging(unittest.TestCase):
                 session.logger.info("unwritable \udcff")
             # These meet no log file: the session is closed, or there is none.
             session.logger.error("agent: after its session")
-            agents.error("agent: without a session")
+            logging.getLogger(LOGGER_NAME).error("agent: without a session")
+            # Where the library's file tools log a bad glob, for example.
+            logging.getLogger("deepagents.backends.filesystem").warning("agent: tool")
             return stderr.getvalue(), session.path.read_text(encoding="utf-8")
 
     def test_agent_logs_reach_stderr_and_the_session_file(self) -> None:
         stderr, log_file = self._log({})
         self.assertIn("from the harness", stderr)
-        self.assertEqual(stderr.count("agent: "), 3)
+        self.assertEqual(stderr.count("agent: "), 4)
         self.assertIn("agent: in a session", log_file)
 
     def test_security_mode_keeps_agent_logs_off_stderr(self) -> None:

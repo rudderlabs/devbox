@@ -6,16 +6,13 @@ import contextlib
 import io
 import json
 import os
-import sys
 import tempfile
 import unittest
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
-
-REPO_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO_ROOT))
 
 from harness import daemon as daemon_module
 from harness.daemon import DaemonState, process_one_inbox_file
@@ -153,6 +150,22 @@ class TestSecurityGates(unittest.TestCase):
             stderr.getvalue(), "daemon: gate of assignment inbox-1 failed: ValueError\n"
         )
 
+    def test_repos_that_the_disclosure_check_cannot_read_are_a_failure(self) -> None:
+        for repos in (None, ["repo-a"]):
+            with self.subTest(repos):
+                self.state.events_file.unlink(missing_ok=True)
+                self._deliver_to_gate(
+                    partial(
+                        check_disclosure,
+                        ENTRY["payload"],
+                        "ABC-1",
+                        "inbox-1",
+                        {"repos": repos},
+                    )
+                )
+                self.later_stage.assert_not_called()
+                self.assertEqual(self._events(), [_posted(ERROR_MESSAGE), COMPLETED])
+
     def test_a_shutdown_during_a_check_is_not_a_failure(self) -> None:
         with self.assertRaises(SystemExit):
             self._deliver_to_gate(MagicMock(side_effect=SystemExit(0)))
@@ -195,7 +208,10 @@ class TestDisclosureCheck(unittest.TestCase):
             (f"See {self.URL}.", True),
             (f"See {self.URL.upper()}", True),
             ("\u200b".join(self.URL), True),
+            (f"{self.URL.upper()}\u00b9", True),
+            (f"{self.URL}\u200b3 repos", True),
             (f"{self.URL}3", False),
+            (f"{self.URL}\uff13", False),
             ("acme/issues/12", False),
         ):
             with self.subTest(text):
@@ -247,8 +263,8 @@ class TestDisclosureCheck(unittest.TestCase):
             branch = pr_branch("ABC-1", "fix", "inbox-1")
             self.assertTrue(self._check({"pr_title": "fix"}, title=branch))
 
-    def test_a_malformed_entry_is_not_an_error(self) -> None:
-        for repo in ("repo-a", {}, {"pr_body": 5}):
+    def test_a_text_that_is_no_string_is_not_an_error(self) -> None:
+        for repo in ({}, {"pr_body": 5}):
             with self.subTest(repo):
                 self.assertFalse(self._check(repo))
 

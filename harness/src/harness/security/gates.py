@@ -110,16 +110,16 @@ def check_disclosure(
         # Not in the middle of a word. `\b` would miss the Markdown `_title_`.
         quotes.append(r"(?<![^\W_])" + re.escape(title[0]))
 
-    for repo in impl_data.get("repos") or []:
-        if not isinstance(repo, dict):
-            continue
+    for repo in impl_data["repos"]:
         for text in (
             pr_branch(task_key, str(repo.get("pr_title")), inbox_id),
             repo.get("commit_message"),
             repo.get("pr_title"),
             repo.get("pr_body"),
         ):
-            normalized = _normalize(str(text))
-            if any(re.search(quote, normalized) for quote in quotes):
+            # Also as written: `_normalize` can put a digit right after the URL,
+            # for example from a footnote mark.
+            forms = (str(text).casefold(), _normalize(str(text)))
+            if any(re.search(quote, form) for quote in quotes for form in forms):
                 return TICKET_QUOTED
     return None
