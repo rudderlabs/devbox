@@ -66,6 +66,7 @@ from harness.plan_utils import repo_checkout_path
 from harness.plugins import RoundPlugins, round_plugins
 from harness.schemas.review import OPTIONAL_REVIEW_LENSES
 from harness.self_review import (
+    review_run_notes,
     run_self_review_loop,
     unresolved_finding_bullet,
     validate_self_review,
@@ -743,7 +744,8 @@ def _format_completion_body(
     the implementation.json repo `summary`, matched by repo name), the failed
     repos, the repos a dry-run publish left unpushed, and the opened PRs.
     In security mode the recap covers every repo, and lists each one's
-    unresolved review findings, which its PR body leaves out.
+    unresolved review findings, which its PR body leaves out. The notes about
+    the review run follow it.
     CP relays this body verbatim; for a failed run it is the failure's
     user-safe summary, so it must never carry exception text (see the control
     plane's labelAgentEmit; test_daemon's TestAgentErrorContract pins it).
@@ -814,6 +816,8 @@ def _format_completion_body(
     parts = [headline]
     if recap:
         parts.append(recap)
+    if security_mode:
+        parts += [f"⚠️ {note}" for note in review_run_notes(review_data)]
     if failed_list:
         parts.append(f"Failed:\n\n{failed_list}")
     if not_pushed_list:

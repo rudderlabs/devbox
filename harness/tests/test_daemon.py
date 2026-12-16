@@ -1408,7 +1408,7 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         [response] = [e for e in self._events() if e["type"] == "agent_response"]
         self.assertIn(_UNRESOLVED_LINES, response["body"])
 
-    def test_a_restart_after_the_review_has_its_findings(self) -> None:
+    def test_a_restart_after_the_review_has_its_findings_and_run_notes(self) -> None:
         iteration = {
             "verdict": "approve",
             "summary": "s",
@@ -1426,7 +1426,12 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         self._process({"HARNESS_EXP_SECURITY": "true"})
         [response] = [e for e in self._events() if e["type"] == "agent_response"]
         self.assertIn(
-            f"{_UNRESOLVED_LINES}\n\nNot pushed:",
+            f"{_UNRESOLVED_LINES}\n\n"
+            "⚠️ Review lens agents modified the working tree in iteration(s) 2 — "
+            "inspect the diff for reviewer-introduced changes.\n\n"
+            "⚠️ A review or review-fix pass removed every change in at least one "
+            "repository of this run; verify the diff is complete.\n\n"
+            "Not pushed:",
             response["body"],
         )
 

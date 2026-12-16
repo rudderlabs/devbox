@@ -1961,6 +1961,7 @@ class TestReviewLoop(unittest.TestCase):
         self.assertEqual(review_data["termination_reason"], "scope_lost")
         self.assertEqual(review_data["final_verdict"], "loop_exhausted")
         self.assertIn("removed every change", impl["repos"][0]["pr_body"])
+        self.assertIn("verify this PR's diff is complete", impl["repos"][0]["pr_body"])
 
     def test_changed_files_git_failure_degrades(self) -> None:
         review_data, impl = self._run(
