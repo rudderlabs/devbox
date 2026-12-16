@@ -10,6 +10,7 @@ from harness.schemas.artifacts import (
     PlanComponent,
     PlanRepo,
     RepoImplementationOutput,
+    SecurityRepoImplementationOutput,
 )
 from harness.schemas.planning import (
     OrientationOutput,
@@ -54,4 +55,5 @@ __all__ = [
     "ReviewFixDecision",
     "ReviewLensFinding",
     "ReviewLensOutput",
+    "SecurityRepoImplementationOutput",
 ]

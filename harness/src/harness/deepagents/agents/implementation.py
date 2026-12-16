@@ -5,7 +5,8 @@ A minimal preset: it wires the invariant implementation discipline
 repository. The brief is opaque — the caller assembles it (a
 ``<repo>``/``<task>``/``<context>`` convention is recommended but not enforced).
 Structured output is caller-supplied via ``response_format``; the
-implementation stage passes ``RepoImplementationOutput``.
+implementation stage passes ``RepoImplementationOutput``, or its subclass for
+security mode.
 
 The repository's own instructions (``AGENTS.md``/``CLAUDE.md``), curated
 knowledge from the configured directory, skills, and the harness memory-writing tool come from

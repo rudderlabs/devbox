@@ -16,6 +16,7 @@ from harness.deepagents.model import (
     build_model,
     resolve_model,
 )
+from harness.env_flags import security_mode_enabled
 from harness.events import RoundEvents
 from harness.git import changed_files
 from harness.paths import HARNESS_DIR, IMPLEMENTATION_JSON, WORKSPACE
@@ -26,6 +27,7 @@ from harness.schemas import (
     Plan,
     PlanRepo,
     RepoImplementationOutput,
+    SecurityRepoImplementationOutput,
 )
 from harness.util import iso_now, safe_marker_fragment, write_json
 
@@ -102,6 +104,10 @@ def _canonical_repo_output(
         commit_message=repo_output.commit_message,
         pr_title=repo_output.pr_title,
         pr_body=repo_output.pr_body,
+        # Reported in security mode only; the marker has them as extra fields.
+        **repo_output.model_dump(
+            include={"regression_tests", "regression_test_command"}
+        ),
     )
 
 
@@ -146,7 +152,11 @@ def _run_one_repo_with_retries(
             model=model,
             repo_path=repo_path,
             thread_id=thread_id,
-            response_format=RepoImplementationOutput,
+            response_format=(
+                SecurityRepoImplementationOutput
+                if security_mode_enabled()
+                else RepoImplementationOutput
+            ),
             knowledge_subpaths=knowledge_subpaths,
             repo=repo.name,
             stage="implementation",
