@@ -36,7 +36,6 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from harness.deepagents.file_logging import LOGGER_NAME as AGENT_LOGGER_NAME
 from harness.env_flags import security_mode_enabled
 from harness.events import (
     RETRYABLE_ASSIGNMENT_ERROR_EVENT_FIELD,
@@ -101,7 +100,8 @@ def _maybe_configure_deepagents_logging() -> None:
     basicConfig at INFO and quiet the noisy httpx logger.
 
     In security mode those records stay off stderr: they quote the ticket. Each
-    session's own log file still gets them.
+    session's own log file still gets them. The deepagents library's own records
+    stay off it too, and no file gets those: they can quote a tool's input.
     """
     logging.basicConfig(
         level=logging.INFO,
@@ -110,7 +110,7 @@ def _maybe_configure_deepagents_logging() -> None:
     )
     logging.getLogger("httpx").setLevel(logging.WARNING)
     if security_mode_enabled():
-        agent_logger = logging.getLogger(AGENT_LOGGER_NAME)
+        agent_logger = logging.getLogger("deepagents")
         agent_logger.propagate = False
         # Python writes a warning that meets no handler at all to stderr, such
         # as one logged after its session has closed the log file.

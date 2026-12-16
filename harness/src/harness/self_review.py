@@ -368,6 +368,9 @@ def assemble_fix_brief(
     account = _defang(
         json.dumps({"summary": current_summary, "design_notes": design_notes}, indent=2)
     )
+    reason_place = (
+        "the task's completion message" if security_mode_enabled() else "the PR body"
+    )
     return "\n".join([
         "<harness_context>",
         f"<task>{task}</task>",
@@ -419,7 +422,7 @@ def assemble_fix_brief(
             "is riskier than the issue, or it asks for a human decision "
             "rather than a code change). Do not decline on severity alone — a "
             "`medium` or `low` finding that is real and cheap to fix should be "
-            "fixed. Your reason appears verbatim in the PR body for human "
+            f"fixed. Your reason appears verbatim in {reason_place} for human "
             "adjudication."
         ),
         "",
@@ -1305,6 +1308,30 @@ def _disabled_review_data(
     )
 
 
+def review_run_notes(review_data: Mapping[str, Any]) -> list[str]:
+    """Warnings about the review run itself. Fixed text and iteration numbers:
+    nothing from a finding goes in."""
+    notes = []
+    mutated = [
+        str(n)
+        for n, iteration in enumerate(review_data["iterations"], start=1)
+        if iteration.get("working_tree_mutated")
+    ]
+    if mutated:
+        notes.append(
+            "Review lens agents modified the working tree in iteration(s) "
+            f"{', '.join(mutated)} — inspect the diff for reviewer-introduced changes."
+        )
+    if review_data["termination_reason"] == "scope_lost":
+        # Security mode opens no PR.
+        diff = "the diff" if security_mode_enabled() else "this PR's diff"
+        notes.append(
+            "A review or review-fix pass removed every change in at least one "
+            f"repository of this run; verify {diff} is complete."
+        )
+    return notes
+
+
 def _annotate_pr_bodies(
     impl_data: dict[str, Any],
     unresolved: list[dict[str, Any]],
@@ -1829,7 +1856,6 @@ def _load_review_resume(inbox_id: str, max_iters: int) -> dict[str, Any] | None:
             "declined_context": declined_context,
             "settled_repos": set(state.get("settled_repos") or []),
             "settled_declines": settled_declines,
-            "mutated_iterations": list(state.get("mutated_iterations") or []),
         }
     except Exception as exc:
         print(
@@ -2134,7 +2160,6 @@ def _run_review_iterations(
     # so a later re-raise carries the implementer's rationale forward instead
     # of harness boilerplate.
     settled_declines: dict[str, list[dict[str, Any]]] = {}
-    mutated_iterations: list[int] = []
     start_iter = 1
     if resume is not None:
         iterations = list(resume["iterations"])
@@ -2142,7 +2167,6 @@ def _run_review_iterations(
         declined_context = list(resume["declined_context"])
         settled_repos = set(resume["settled_repos"])
         settled_declines = dict(resume["settled_declines"])
-        mutated_iterations = list(resume["mutated_iterations"])
         start_iter = resume["iteration"] + (1 if resume["phase"] == "done" else 0)
 
     def _checkpoint(
@@ -2160,7 +2184,6 @@ def _run_review_iterations(
             "declined_context": declined_context,
             "settled_repos": sorted(settled_repos),
             "settled_declines": settled_declines,
-            "mutated_iterations": mutated_iterations,
             "fix_iterations": fix_iterations,
             "fix": fix,
             "review": review,
@@ -2360,7 +2383,6 @@ def _run_review_iterations(
                     f"untouched; flagging the iteration record"
                 )
                 iter_data["working_tree_mutated"] = True
-                mutated_iterations.append(i)
                 # The commit stage stages whatever is in the tree; keep the
                 # record honest about what that now is.
                 impl_data = refresh_changed_files(impl_data)
@@ -2798,19 +2820,9 @@ def _run_review_iterations(
     )
     validate_self_review(review_data)
 
-    notes = []
-    if mutated_iterations:
-        notes.append(
-            "Review lens agents modified the working tree in iteration(s) "
-            f"{', '.join(str(n) for n in mutated_iterations)} — inspect the diff "
-            "for reviewer-introduced changes."
-        )
-    if termination == "scope_lost":
-        notes.append(
-            "A review or review-fix pass removed every change in at least one "
-            "repository of this run; verify this PR's diff is complete."
-        )
-    impl_data = _annotate_pr_bodies(impl_data, unresolved, notes)
+    impl_data = _annotate_pr_bodies(
+        impl_data, unresolved, review_run_notes(review_data)
+    )
     write_json(IMPLEMENTATION_JSON, impl_data)
 
     write_json(REVIEW_JSON, review_data)

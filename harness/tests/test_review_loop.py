@@ -1281,6 +1281,18 @@ class TestReviewLoop(unittest.TestCase):
             "or it asks for a human decision rather than a code change", brief
         )
 
+    def test_fix_brief_says_where_the_decline_reason_appears(self) -> None:
+        for flag, place in (
+            ({}, "the PR body"),
+            ({"HARNESS_EXP_SECURITY": "true"}, "the task's completion message"),
+        ):
+            with self.subTest(place), patch.dict(os.environ, flag):
+                self._run([[_crit_finding()], []], fix_scripts=[{"config-backend": {}}])
+                self.assertIn(
+                    f" Your reason appears verbatim in {place} for human adjudication.",
+                    self.fix_calls[0][2],
+                )
+
     def test_ungrounded_critical_demoted_not_fatal(self) -> None:
         """A critical/high finding without file+line is a legal strict-schema
         lens response; the harness demotes it to medium instead of letting the
@@ -1994,6 +2006,7 @@ class TestReviewLoop(unittest.TestCase):
         self.assertEqual(review_data["termination_reason"], "scope_lost")
         self.assertEqual(review_data["final_verdict"], "loop_exhausted")
         self.assertIn("removed every change", impl["repos"][0]["pr_body"])
+        self.assertIn("verify this PR's diff is complete", impl["repos"][0]["pr_body"])
 
     def test_changed_files_git_failure_degrades(self) -> None:
         review_data, impl = self._run(
