@@ -506,7 +506,8 @@ def commit_one_repo(
     existing branch is checked out and pushed.
 
     In security mode only `tested` is committed, pushed or accepted as already
-    published, and everything is refused without it.
+    published, and everything is refused without it. A branch that exists only
+    locally is replaced by a new one from HEAD.
     """
     if tested is None and security_mode_enabled():
         raise UntestedChangeError(branch_name)
@@ -553,42 +554,32 @@ def commit_one_repo(
         # or stop the push.
         git += HOOKS_OFF
 
+    def run(step: str, *args: str, **kwargs: Any) -> None:
+        try:
+            run_cmd([*git, *args], check=True, **kwargs)
+        except subprocess.CalledProcessError as e:
+            detail = e.stderr.strip() or e.stdout.strip() or str(e)
+            raise CommitPublishError(
+                f"git {step} failed for {repo}: {detail}", branch=branch_name
+            ) from e
+
     # Resuming onto a branch a prior attempt created. It may have crashed after
     # `checkout -b` but before committing, leaving the real changes uncommitted —
     # stage and commit them so we never push an empty branch.
     resuming = tested is None and _git_local_branch_exists(repo, branch_name)
     # In security mode always from HEAD, which is compared with the tested change. An
     # agent can have made a branch of this name, and its commits must not be used.
-    new_branch = "-b" if tested is None else "-B"
-    step = "checkout" if resuming else "staging"
-    try:
-        run_cmd(
-            [*git, "checkout", *([] if resuming else [new_branch]), branch_name],
-            check=True,
-        )
-        step = "staging"
-        run_cmd([*git, "add", "-A"], check=True)
-    except subprocess.CalledProcessError as e:
-        detail = e.stderr.strip() or e.stdout.strip() or str(e)
-        raise CommitPublishError(
-            f"git {step} failed for {repo}: {detail}", branch=branch_name
-        ) from e
+    if resuming:
+        run("checkout", "checkout", branch_name)
+    else:
+        run("staging", "checkout", "-b" if tested is None else "-B", branch_name)
+    run("staging", "add", "-A")
 
     if tested is not None and not tested.is_checked_out():
         raise UntestedChangeError(branch_name)
 
     if _git_has_staged_changes(repo):
-        try:
-            run_cmd(
-                [*git, "commit", "-m", commit_message],
-                check=True,
-                env=commit_identity_env(repo),
-            )
-        except subprocess.CalledProcessError as e:
-            detail = e.stderr.strip() or e.stdout.strip() or str(e)
-            raise CommitPublishError(
-                f"git commit failed for {repo}: {detail}", branch=branch_name
-            ) from e
+        run("commit", "commit", "-m", commit_message, env=commit_identity_env(repo))
     elif not resuming and (tested is None or _git_head_sha(repo) == tested.head):
         # Otherwise HEAD can be the prior attempt's commit, which is pushed below.
         raise CommitPublishError(
