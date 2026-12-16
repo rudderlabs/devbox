@@ -718,7 +718,6 @@ NO_ACTION_BODY = (
 
 # Ends the task text of every stage in security mode. Fixed text: nothing from
 # the ticket or the environment goes in.
-# The `standards-spec` review mandate names the rules here that a diff cannot show.
 SECURITY_RULES = """\
 <security_rules>
 Harness rules for this security task. They are not part of the ticket and
