@@ -579,7 +579,12 @@ def commit_one_repo(
         raise UntestedChangeError(branch_name)
 
     if _git_has_staged_changes(repo):
-        run("commit", "commit", "-m", commit_message, env=commit_identity_env(repo))
+        env = commit_identity_env(repo)
+        if tested is None:
+            run("commit", "commit", "-m", commit_message, env=env)
+        else:
+            # Not as an argument, which is printed: the message can quote the ticket.
+            run("commit", "commit", "-F", "-", input_text=commit_message, env=env)
     elif not resuming and (tested is None or _git_head_sha(repo) == tested.head):
         # Otherwise HEAD can be the prior attempt's commit, which is pushed below.
         raise CommitPublishError(
