@@ -1518,6 +1518,10 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         self._git("commit", "-q", "-m", "seed")
         _change_with_regression_test(self.repo)
 
+    def _origin_ref(self, _owner: str, name: str, ref: str) -> str | None:
+        bare = str(self.dir / "remotes" / f"{name}.git")
+        return self._git("ls-remote", bare, f"refs/{ref}").partition("\t")[0] or None
+
     def _process(
         self,
         settings: dict[str, str],
@@ -1553,10 +1557,10 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
             impl_data["repos"].pop()
         plan_md = self.dir / "plan.md"
         plan_md.write_text("# Plan", encoding="utf-8")
-        # Answers as a code host without the branch would, so a run that does
+        # Answers as the code host of the bare origin would, so a run that does
         # publish gets all the way to a push and a pull request.
         client = MagicMock(spec=git_module.GitHubClient)
-        client.get_ref_sha.return_value = None
+        client.get_ref_sha.side_effect = self._origin_ref
         client.get_default_branch.return_value = "main"
         client.find_open_pr_by_head.return_value = None
         client.create_pr.return_value = "https://github.com/acme/repo-a/pull/1"
@@ -1898,12 +1902,36 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         )
         self.assertNotIn("nothing was committed", response["body"])
 
-    def test_with_publishing_on_the_tested_change_is_pushed(self) -> None:
+    def _process_with_publishing_on(self, **kwargs: Callable[[], object]) -> MagicMock:
         with (
             patch.object(git_module, "dry_run_publish_enabled", return_value=False),
             patch.object(common_module, "dry_run_publish_enabled", return_value=False),
         ):
-            client = self._process({"HARNESS_EXP_SECURITY": "true"})
+            return self._process({"HARNESS_EXP_SECURITY": "true"}, **kwargs)
+
+    def test_with_publishing_on_another_change_on_origin_is_refused(self) -> None:
+        def push() -> None:
+            branch = f"{self._agents_commit_elsewhere()}:refs/heads/devbox/0efdad8a"
+            self._git("push", "-q", "origin", branch)
+            self.on_origin = self._git("ls-remote", "origin")
+
+        client = self._process_with_publishing_on(during_review=push)
+        client.create_pr.assert_not_called()
+        self.assertIn("refs/heads/devbox/0efdad8a", self.on_origin)
+        self.assertEqual(self._git("ls-remote", "origin"), self.on_origin)
+        self.assertEqual(
+            self._git("log", "--all", "--format=%D %s"), "HEAD -> main seed"
+        )
+        events = self._events()
+        self.assertEqual(events[-1]["status"], "failed")
+        [error] = [e for e in events if e["type"] == "agent_error"]
+        self.assertTrue(
+            error["body"].endswith("\n\nFailed:\n\n- repo-a (untested change)")
+        )
+        self.assertNotIn("not the tested one", error["body"])
+
+    def test_with_publishing_on_the_tested_change_is_pushed(self) -> None:
+        client = self._process_with_publishing_on()
         client.create_pr.assert_called_once()
         self.assertEqual(
             self._git("ls-remote", "--heads", "origin").split(),
