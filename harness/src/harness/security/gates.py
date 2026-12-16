@@ -30,8 +30,8 @@ def stopped_by_gate(
     in `check` fails the gate with `error_message`. It is not raised, as the
     control plane would then run the assignment again.
 
-    Every message is a constant: no text from the ticket, a model or an error. It
-    does not name security mode or say that the change is a security fix.
+    Every message is a short constant: no text from the ticket, a model or an error.
+    It does not name security mode or say that the change is a security fix.
     """
     if not security_mode_enabled():
         return False
@@ -50,7 +50,8 @@ def stopped_by_gate(
         "type": "agent_error",
         "inbox_id": inbox_id,
         "target_id": target_id,
-        "body": message,
+        # The control plane shows nothing for an empty body.
+        "body": message or error_message,
         GATE_FAILURE_EVENT_FIELD: True,
     })
     state.append_event({"type": "completed", "inbox_id": inbox_id, "status": "failed"})

@@ -155,6 +155,7 @@ class TestSecurityGates(unittest.TestCase):
     def test_an_empty_message_is_a_failure(self) -> None:
         self._deliver_to_gate(lambda: "")
         self.later_stage.assert_not_called()
+        self.assertEqual(self._events(), [_posted(ERROR_MESSAGE), COMPLETED])
 
     def test_the_round_goes_on_after_a_gate_that_passes(self) -> None:
         self._deliver_to_gate(lambda: None)
