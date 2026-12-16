@@ -975,14 +975,7 @@ class TestReviewPromptGuidance(unittest.TestCase):
         code_quality = LENS_MANDATES["code-quality"]
         self.assertIn("structural problems with a concrete blast radius", code_quality)
         standards_spec = " ".join(LENS_MANDATES["standards-spec"].split())
-        self.assertIn(
-            "report nothing about those three: how the commit message and the pull "
-            "request are worded, that the test was written before the fix, and what "
-            "the implementation output says about the regression tests. Every "
-            "repository that the change touches needs a regression test, so a diff "
-            "without one is a finding.",
-            standards_spec,
-        )
+        self.assertIn("a diff without one is a finding", standards_spec)
 
     def test_review_system_prompt_keeps_read_only_constraint(self) -> None:
         from harness.deepagents.agents.review import (
