@@ -301,7 +301,9 @@ def _finalize_implementation_artifact(
 def plan_json_to_markdown(plan: Mapping[str, Any]) -> str:
     lines: list[str] = ["# Plan", ""]
     lines.append(f"- **run_id**: {plan.get('run_id', '')}")
-    lines.append(f"- **task**: {plan.get('task', '')}")
+    # People read this Markdown. The security rules are for the agents.
+    task = plan.get("task", "").removesuffix(f"\n\n{SECURITY_RULES}")
+    lines.append(f"- **task**: {task}")
     if plan.get("task_key"):
         lines.append(f"- **task_key**: {plan['task_key']}")
     lines.append(f"- **status**: {plan.get('status', '')}")
@@ -760,9 +762,7 @@ def _format_completion_body(
         for r in (impl_data.get("repos") or [])
         if isinstance(r, dict) and isinstance(r.get("name"), str)
     }
-    opened = [
-        r for r in summary_repos if r.get("pr_url") and r.get("pr_status") == "opened"
-    ]
+    opened = [r for r in summary_repos if r.get("pr_status") == "opened"]
 
     security_mode = security_mode_enabled()
     findings = review_data["unresolved_findings"] if security_mode else []
