@@ -73,7 +73,7 @@ plugin as a complete package.
 | `followup_start` | `ctx`, `kind` | 30 seconds | Each time the daemon is about to run or resume a follow-up round, before its agent runs. `kind` is the round's inbox kind: `comment`, `review` or `ci_result`. It does not run for a round whose agent has already finished. |
 | `preview_wake` | `ctx`, `mode`, `target_service` | 30 seconds | Each time someone opens the task's preview link while its services are not running ([below](#bring-a-preview-back)). No agent runs. |
 | `prompt_fragments` | `ctx`, `stage` | 10 seconds | Each time the daemon is about to start the agents of a stage. Returns text for their system prompt ([below](#add-text-to-an-agents-system-prompt)). |
-| `security_poc` | `ctx`, `phase`, `task`, `repos` | 60 minutes | In security mode only ([below](#try-a-proof-of-concept)). Tries the ticket's proof of concept on the repositories and returns `exploited` or `refused`. It fails closed: anything else is a failure. |
+| `security_poc` | `ctx`, `phase`, `task`, `repos` | 60 minutes | In security mode only, before the implementation and again before the commit ([below](#try-a-proof-of-concept)). Tries the ticket's proof of concept on the repositories and returns `exploited` or `refused`. It fails closed: anything else is a failure. |
 
 Every hook follows the same rules, except that `security_poc`
 [fails closed and has a budget that includes its agents' time](#try-a-proof-of-concept):
@@ -635,8 +635,18 @@ calls `preview_wake`, and the plugin starts its services again:
 
 `security_poc` runs the ticket's proof of concept (PoC) against the
 repositories and says whether it still works. It runs in
-[security mode](configuration.md#settings-for-the-agent) and nowhere else. No
-stage of an assignment calls it.
+[security mode](configuration.md#settings-for-the-agent) and nowhere else. An
+assignment calls it in two phases:
+
+| Phase | When | The assignment goes on after |
+|---|---|---|
+| `before` | Once the plan is there, before the implementation, on each repository's current commit. | `exploited` |
+| `after` | Once the regression test of every changed repository has passed, before anything is committed. | `refused` |
+
+Any other outcome fails the task with one of three fixed messages: could not
+reproduce (`before`), still exploitable (`after` returned `exploited`) or
+inconclusive (`after` gave no verdict). No setting skips a phase. The hook is
+not called when the plan has no repository.
 
 ```python
 from harness.plugins import Plugin, PluginContext, PocRepo, hook
@@ -654,9 +664,9 @@ class Poc(Plugin):
 
 | Argument | What it is |
 |---|---|
-| `phase` | `before`: the repositories are without the change. `after`: they have it. |
+| `phase` | `before` or `after`. |
 | `task` | The task's text. |
-| `repos` | A `PocRepo` for each repository of the plan: `name`, `path` (its checkout), `base_sha` (the commit without the change) and `tree` (the git tree with the whole change, `None` in `before`). |
+| `repos` | A `PocRepo` for each repository of the plan, changed or not: `name`, `path` (its checkout), `base_sha` (the commit without the change) and `tree` (the git tree with the whole change, `None` in `before`). |
 
 - **Return exactly `exploited` or `refused`**, as a plain string. Return
   `refused` only when the PoC ran and did not work. When it could not run, for
@@ -673,16 +683,26 @@ class Poc(Plugin):
   the harness waits for it for the rest of the budget. A hook over its budget
   is abandoned, not stopped, and so is an agent it has running.
 - **The sandbox's lifetime is shorter than the budget** unless you raise it:
-  `SANDBOX_TIMEOUT_SECONDS` is 30 minutes by default. A call ends with its
-  sandbox. A hook that takes longer than the lifetime never finishes.
-- **The result is not saved.** Try the PoC anew on every call, and do not run
-  an agent with `resume=True`: `before` and `after` are two calls of one hook,
-  and the second would
+  `SANDBOX_TIMEOUT_SECONDS` is 30 minutes by default. Make it long enough for
+  both calls and the work around them. Nothing is posted during a call. A call
+  ends with its sandbox, and the phase starts over in the next one. The control
+  plane starts a new sandbox up to `MAX_TASK_RETRIES` times (3 by default). So
+  when a phase never fits, the task fails with a message that the sandbox was
+  terminated, and not with one of the three above.
+- **The result is not saved**, so a restart can call a phase again. `before` is
+  called until the implementation is complete, on the commit that each
+  repository is then at. The files can have part of the change by then: build
+  from `base_sha`, not from the files. `after` is called until all checks
+  before the commit have passed.
+- **Try the PoC anew on every call.** Do not run an agent with `resume=True`:
+  `before` and `after` are two calls of one hook, and the second would
   [continue the first one's conversation](#an-agent-and-a-restart).
 - **Leave the repositories as they were**, and commit nothing in them: build in
-  a copy. What a call leaves there would become part of the change, or make it
-  differ from the one that was tested. Stop what you start too: a server left
-  from `before` would answer the PoC of `after`.
+  a copy. The harness does not look for an edit that `before` left: it becomes
+  part of the change and is committed with it. A commit made in `before` fails
+  the task, and so does anything that `after` leaves different from what was
+  tested. Stop what you start too: a server left from `before` would answer
+  the PoC of `after`.
 - **Keep the ticket's text out of the log.** The harness's log gets what the
   hook prints or writes to `ctx.log`. The output of `ctx.spawn` stays on the
   task's volume. `ctx.say` does nothing here, and an agent posts no progress.
@@ -813,8 +833,8 @@ logged (`daemon: plugin not loaded: …`) and left out, and the others run.
 That includes a plugin that takes more than 30 seconds to import and create:
 the daemon goes on without it. The
 build-time check is what keeps a broken plugin out. It matters most for
-[`security_poc`](#try-a-proof-of-concept), which fails when its only plugin is
-left out.
+[`security_poc`](#try-a-proof-of-concept): when its only plugin is left out, a
+task in security mode fails.
 
 ## Test a plugin
 
