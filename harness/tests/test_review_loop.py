@@ -3687,23 +3687,17 @@ class TestReviewLoop(unittest.TestCase):
             "code-review": ["high"] * 3,
             "security": ["critical"] * 2,
         }
-        impl = _impl_data()
-        impl["repos"][0] |= {"name": "repo-a", "path": "/workspace/repo-a"}
         with patch.dict(os.environ, {"HARNESS_EXP_SECURITY": "true"}):
             review_data, _impl = self._run(
                 [],
-                impl_data=impl,
                 lens_outputs={
-                    (1, "repo-a", lens): {
-                        "findings": [
-                            _crit_finding(title=f"{lens} {k}", severity=severity)
-                            for k, severity in enumerate(found)
-                        ],
+                    (1, "config-backend", lens): {
+                        "findings": [_crit_finding(severity=s) for s in found],
                         "summary": "s",
                     }
                     for lens, found in severities.items()
                 },
-                fix_scripts=[{"repo-a": {"tree_change": False}}],
+                fix_scripts=[{"config-backend": {"tree_change": False}}],
             )
         iteration = review_data["iterations"][0]
         self.assertEqual(
