@@ -1003,7 +1003,8 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
                 ):
                     return
                 # In security mode agents run only once the start commits are saved.
-                # From then on HEAD must not move, so a restart does not sync.
+                # From then on HEAD must not move, so a restart does not sync. After the
+                # gates that holds also when the file is gone.
                 agents_ran = security_mode_enabled() and (
                     gates_passed or start_commits(inbox_id) is not None
                 )
