@@ -12,16 +12,34 @@ import dataclasses
 import logging
 import threading
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any, Literal
 
 from harness.plugins._agents import HookAgentClock
 from harness.plugins._api import HOOKS, PocRepo, TaskInfo
-from harness.plugins._registry import PluginRegistry, _call
+from harness.plugins._registry import PluginRegistry
 
 _HOOK = "security_poc"
+_VERDICTS = ("exploited", "refused")
 
 _log = logging.getLogger("harness.plugins")
+
+
+def _run(
+    handler: Callable[..., Any], args: tuple[Any, ...], outcome: list[str]
+) -> None:
+    """Thread body: adds the verdict, or what the hook did instead.
+
+    Only a plain string leaves this thread: even to read or free what the hook
+    raised or returned can run the plugin's code.
+    """
+    try:
+        value = handler(*args)
+        # The exact type: a subclass of str can run the plugin's code.
+        ok = type(value) is str and value in _VERDICTS
+        outcome.append(value if ok else "returned no verdict")
+    except BaseException as exc:
+        outcome.append(f"failed: {type(exc).__name__}")
 
 
 def call_security_poc(
@@ -57,37 +75,31 @@ def call_security_poc(
         ctx = dataclasses.replace(
             registry.context(plugin, task=info), _agent_clock=clock, _hook=_HOOK
         )
-        given = tuple(repos)
-        outcome: list[tuple[bool, Any]] = []
+        outcome: list[str] = []
         thread = threading.Thread(
             target=contextvars.copy_context().run,
-            args=(_call, plugin.hooks[_HOOK], (ctx, phase, task, given), outcome),
+            args=(_run, plugin.hooks[_HOOK], (ctx, phase, task, tuple(repos)), outcome),
             name=f"plugin-{plugin.name}-{_HOOK}",
             daemon=True,
         )
         deadline = time.monotonic() + budget
         thread.start()
         thread.join(deadline - time.monotonic())
-        overran = thread.is_alive()
         # An agent of a thread the hook left is part of the call too.
-        if not clock.close(deadline - time.monotonic()) or overran:
+        idle = clock.close(deadline - time.monotonic())
+        # The time too: a hook that kept the interpreter lock past the deadline
+        # can have ended by now.
+        if not idle or thread.is_alive() or time.monotonic() > deadline:
             _log.error(
-                "plugin %s: %s is still running after %gs; abandoned",
+                "plugin %s: %s took longer than %gs; abandoned",
                 plugin.name,
                 _HOOK,
                 budget,
             )
             return None
-        ok, value = outcome[0]
-        if not ok:
-            _log.error(
-                "plugin %s: %s failed: %s", plugin.name, _HOOK, type(value).__name__
-            )
-            return None
-        # The exact type: a subclass of str can run the plugin's code.
-        if type(value) is str and value in ("exploited", "refused"):
-            return value
-        _log.error("plugin %s: %s returned no verdict", plugin.name, _HOOK)
+        if outcome[0] in _VERDICTS:
+            return outcome[0]
+        _log.error("plugin %s: %s %s", plugin.name, _HOOK, outcome[0])
     except Exception as exc:
         _log.error("%s: the call failed: %s", _HOOK, type(exc).__name__)
     return None

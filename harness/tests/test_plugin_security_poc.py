@@ -119,6 +119,28 @@ class VerdictTests(SecurityPocTestCase):
                     f"acme.poc: security_poc failed: {type(error).__name__}", line
                 )
 
+    def test_what_the_hook_raised_or_returned_stays_on_its_thread(self) -> None:
+        threads: list[str] = []
+
+        class Meta(type):
+            @property
+            def __name__(cls) -> str:
+                threads.append(threading.current_thread().name)
+                raise SystemExit(SECRET)
+
+        class Odd(Exception, metaclass=Meta):
+            def __del__(self) -> None:
+                threads.append(threading.current_thread().name)
+
+        def raises(*_: Any) -> None:
+            raise Odd
+
+        for act in (raises, lambda *_: Odd()):
+            with self.subTest(act):
+                threads.clear()
+                self.fails(lambda act=act: self.call(_plugin(act)))
+                self.assertEqual(set(threads), {"plugin-acme.poc-security_poc"})
+
     def test_a_call_that_cannot_be_made_is_a_failure(self) -> None:
         registry = registry_for([_plugin(lambda *_: "refused")], root=self.root)
         error = RuntimeError("can't start new thread")
@@ -210,7 +232,7 @@ class BudgetTests(SecurityPocTestCase):
         spec = dataclasses.replace(HOOKS["security_poc"], budget_seconds=budget)
         with patch.dict(HOOKS, {"security_poc": spec}):
             line = self.fails(lambda: self.call(_plugin(act), agents=self.answer))
-        self.assertIn(f"still running after {budget:g}s; abandoned", line)
+        self.assertIn(f"took longer than {budget:g}s; abandoned", line)
         self.assertFalse(self.done.is_set())
         self.release.set()
         self.assertTrue(self.done.wait(5))
@@ -224,6 +246,16 @@ class BudgetTests(SecurityPocTestCase):
             return "refused"
 
         self.assert_overruns(act, 0.05)
+
+    def test_a_verdict_after_the_deadline_is_a_failure(self) -> None:
+        with patch("time.monotonic", return_value=0.0) as now:
+
+            def act(*_: Any) -> str:
+                now.return_value = HOOKS["security_poc"].budget_seconds + 1
+                return "refused"
+
+            line = self.fails(lambda: self.call(_plugin(act)))
+        self.assertIn("took longer than 3600s; abandoned", line)
 
     def test_the_budget_goes_on_while_the_hooks_agent_runs(self) -> None:
         def act(ctx: PluginContext, *_: Any) -> str:
