@@ -46,6 +46,7 @@ from harness.events import (
     iter_events,
 )
 from harness.git import apply_repo_commit_identities, setup_git_signing
+from harness.handlers._common import _covered_target_ids
 from harness.handlers.assignment import process_assignment
 from harness.handlers.ci_result import process_ci_result
 from harness.handlers.comment import process_comment
@@ -338,13 +339,14 @@ def _refuse_follow_up(entry: dict[str, Any], state: DaemonState) -> None:
     """Answer a comment, review or ci_result round without its handler.
 
     For security mode, where no follow-up agent may start: it has its own shell
-    and can push. A restart mid-round posts no second refusal.
+    and can push. After a restart mid-round, a primary target that already got a
+    reply or a failure message gets no refusal on top.
     """
     inbox_id = entry["id"]
     if state.has_event_for(inbox_id=inbox_id, type_="completed"):
         return
     target_id = _primary_target_id(entry)
-    if target_id and not state.has_event_for(inbox_id=inbox_id, type_="agent_response"):
+    if target_id and target_id not in _covered_target_ids(state.events_file, inbox_id):
         state.append_event({
             # Not agent_error: CP presents that as a failed round, on most
             # sources with the advice to try again in place of this text.

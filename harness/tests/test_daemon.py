@@ -1369,6 +1369,30 @@ class TestSecurityModeRefusesFollowUps(unittest.TestCase):
             self.assertTrue((self.processed / f.name).exists())
         self.assertEqual(self.handled, [])
 
+    def test_only_an_earlier_message_to_the_main_target_replaces_the_refusal(
+        self,
+    ) -> None:
+        _, _, payload = self.FOLLOW_UPS["review"]
+        refusal, completed = self._refusal("review"), self._completed("review")
+        for type_, target_id, added in (
+            # An agent answered the inline comment before the task got the flag.
+            ("agent_response", "602", [refusal, completed]),
+            # The daemon stopped between a failure message and `completed`.
+            ("agent_error", "601", [completed]),
+        ):
+            with self.subTest(type_):
+                self.events.unlink(missing_ok=True)
+                earlier = {
+                    "type": type_,
+                    "inbox_id": "inbox-review",
+                    "target_id": target_id,
+                    "body": "Earlier",
+                }
+                self.state.append_event(earlier)
+                self._process("review", payload)
+                self.assertEqual(self._events("review"), [earlier, *added])
+        self.assertEqual(self.handled, [])
+
     def test_a_round_without_a_target_only_completes(self) -> None:
         for kind in self.FOLLOW_UPS:
             with self.subTest(kind):
