@@ -20,7 +20,6 @@ under `TYPE_CHECKING` and no import cycle forms.
 
 from __future__ import annotations
 
-import contextlib
 import logging
 import sys
 from collections.abc import Mapping
@@ -1009,11 +1008,7 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
                     error_message=REDGREEN_CHECK_ERROR,
                 ):
                     return
-                with (
-                    contextlib.nullcontext()
-                    if gates_passed
-                    else save_start_commits(inbox_id)
-                ):
+                with save_start_commits(inbox_id, gates_passed=gates_passed):
                     setup_workspace(
                         task_key, run_id, full_task, sync_repos=not gates_passed
                     )

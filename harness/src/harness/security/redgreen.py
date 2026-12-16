@@ -343,7 +343,7 @@ def _start_commits(inbox_id: str) -> dict[str, str] | None:
 
 
 @contextlib.contextmanager
-def save_start_commits(inbox_id: str) -> Iterator[None]:
+def save_start_commits(inbox_id: str, *, gates_passed: bool = False) -> Iterator[None]:
     """Save which commit each checkout is at before an agent runs: one that an agent
     makes later is not tested. Goes around the sync with origin.
 
@@ -351,9 +351,11 @@ def save_start_commits(inbox_id: str) -> Iterator[None]:
     saved commit then gets the one that the sync moves it to. One that is not has
     an agent's commit, and keeps the saved one. One that has none gets none.
 
-    Outside security mode it does nothing.
+    Outside security mode it does nothing. The same on a restart after the gates
+    passed: there is no sync then, and when the file is missing, the commits of that
+    moment can be an agent's.
     """
-    if not security_mode_enabled():
+    if gates_passed or not security_mode_enabled():
         yield
         return
     saved = _start_commits(inbox_id)
