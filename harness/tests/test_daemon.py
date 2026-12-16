@@ -2057,6 +2057,15 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         )
         self._check_committed_as_tested(seed)
 
+    def test_a_restart_brings_the_fix_back(self) -> None:
+        seed, _ = self._stop_and_restart(
+            {"HARNESS_EXP_SECURITY": "true"},
+            (redgreen_module, "_run"),
+            (redgreen_module, "_restore"),
+            file="app.py",
+        )
+        self._check_committed_as_tested(seed)
+
     def test_a_restart_between_the_sync_and_the_start_commits_syncs(self) -> None:
         # What an earlier assignment of this task saved does not count.
         earlier = {"inbox_id": "inbox-r", "commits": {"repo-a": "0"}}
@@ -2102,15 +2111,6 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         self._check_refused_after_a_restart_before_the_gates(
             lambda: self._git("checkout", "-q", self._agents_commit_elsewhere())
         )
-
-    def test_a_restart_brings_the_fix_back(self) -> None:
-        seed, _ = self._stop_and_restart(
-            {"HARNESS_EXP_SECURITY": "true"},
-            (redgreen_module, "_run"),
-            (redgreen_module, "_restore"),
-            file="app.py",
-        )
-        self._check_committed_as_tested(seed)
 
     def test_an_error_while_bringing_the_fix_back_ends_the_round(self) -> None:
         with patch.object(
