@@ -57,7 +57,7 @@ def stopped_by_gate(
     return True
 
 
-def gate_failed(state: DaemonState, inbox_id: str) -> bool:
+def gate_failure_posted(state: DaemonState, inbox_id: str) -> bool:
     """Whether the message of a failed gate is already posted for this round."""
     return any(
         e.get("inbox_id") == inbox_id and e.get(GATE_FAILURE_EVENT_FIELD)

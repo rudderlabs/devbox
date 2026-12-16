@@ -21,7 +21,7 @@ from harness import daemon as daemon_module
 from harness.daemon import DaemonState, process_one_inbox_file
 from harness.events import GATE_FAILURE_EVENT_FIELD, iter_events
 from harness.handlers import assignment as assignment_module
-from harness.security.gates import gate_failed, stopped_by_gate
+from harness.security.gates import gate_failure_posted, stopped_by_gate
 
 MESSAGE = "The check did not pass, so I stopped."
 ERROR_MESSAGE = "The check could not run, so I stopped."
@@ -106,7 +106,7 @@ class TestSecurityGates(unittest.TestCase):
         self._deliver()
         self.assertEqual(self._events(), [_posted(MESSAGE), COMPLETED])
         # Another round of the same task is free to run.
-        self.assertFalse(gate_failed(self.state, "inbox-2"))
+        self.assertFalse(gate_failure_posted(self.state, "inbox-2"))
 
     def test_a_restart_after_the_message_only_completes_the_round(self) -> None:
         append_event = self.state.append_event
