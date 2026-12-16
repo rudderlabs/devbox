@@ -409,10 +409,11 @@ class PluginRegistry:
     def handlers(self, hook_name: str) -> list[LoadedPlugin]:
         """The plugins whose ``hook_name`` the harness calls, in order.
 
-        None in security mode: any hook can pass the ticket's text on. Whoever
-        calls a hook or uses its saved result asks here first.
+        In security mode only ``security_poc`` has any, as every other hook
+        can pass the ticket's text on. Outside it, every hook but that one.
+        Whoever calls a hook or uses its saved result asks here first.
         """
-        if security_mode_enabled():
+        if security_mode_enabled() != (hook_name == "security_poc"):
             return []
         return [plugin for plugin in self.plugins if hook_name in plugin.hooks]
 
