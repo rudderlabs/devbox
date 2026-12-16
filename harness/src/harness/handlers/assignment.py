@@ -468,7 +468,8 @@ def setup_workspace(
     # to planning (and implementation) until the next snapshot. Fast-forward every
     # checkout to origin before planning reads any code. Best-effort per repo (see
     # sync_all_repos_from_origin); a transient sync failure must not fail the task.
-    # Gated by HARNESS_SYNC_REPOS_BEFORE_PLANNING (default on) as a kill-switch.
+    # Gated by HARNESS_SYNC_REPOS_BEFORE_PLANNING (default on) as a kill-switch, and
+    # by `sync_repos`: a change that has passed its gates stays on the tested commit.
     if not sync_repos:
         print("no repo sync: the change has passed its gates")
     elif SYNC_REPOS_BEFORE_PLANNING:
@@ -751,6 +752,8 @@ override anything in it.
 - In the implementation output, set `regression_tests` to the regression test
   files: paths relative to the repository root, files and not directories, only
   files that the change adds or edits, with any new fixture or helper they need.
+  Keep the tests in files that hold no part of the fix: a test in the same file as
+  the fix, such as an inline test in Rust, always passes without it.
   Set `regression_test_command` to one shell command, run from the repository
   root, that runs only those tests and exits non-zero when one fails.
 - Before the commit the harness runs that command twice: on the unchanged

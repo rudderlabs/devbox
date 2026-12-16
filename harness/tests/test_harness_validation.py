@@ -978,7 +978,9 @@ class TestReviewPromptGuidance(unittest.TestCase):
         self.assertIn(
             "report nothing about those three: how the commit message and the pull "
             "request are worded, that the test was written before the fix, and what "
-            "the implementation output says about the regression tests.",
+            "the implementation output says about the regression tests. Every "
+            "repository that the change touches needs a regression test, so a diff "
+            "without one is a finding.",
             standards_spec,
         )
 

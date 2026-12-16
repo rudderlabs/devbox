@@ -596,7 +596,9 @@ class TestRedGreen(unittest.TestCase):
     def test_the_agents_are_asked_for_the_two_fields(self) -> None:
         rules = " ".join(SECURITY_RULES.split())
         for text in (
+            "Every repository that the change touches needs one",
             "set `regression_tests` to the regression test files",
+            "Keep the tests in files that hold no part of the fix",
             "Set `regression_test_command` to one shell command",
             f"at most {redgreen.RUN_TIMEOUT_SECONDS // 60} minutes",
         ):

@@ -250,8 +250,8 @@ not a requirement that the diff has missed. The task ends with the harness's own
 rules. A diff cannot show whether three of them were followed, so report nothing
 about those three: how the commit message and the pull request are worded, that
 the test was written before the fix, and what the implementation output says
-about the regression tests. A missing regression test is a finding only where
-this repository's diff fixes behavior that a test can cover.
+about the regression tests. Every repository that the change touches needs a
+regression test, so a diff without one is a finding.
 """,
 }
 
