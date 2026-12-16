@@ -73,7 +73,7 @@ plugin as a complete package.
 | `followup_start` | `ctx`, `kind` | 30 seconds | Each time the daemon is about to run or resume a follow-up round, before its agent runs. `kind` is the round's inbox kind: `comment`, `review` or `ci_result`. It does not run for a round whose agent has already finished. |
 | `preview_wake` | `ctx`, `mode`, `target_service` | 30 seconds | Each time someone opens the task's preview link while its services are not running ([below](#bring-a-preview-back)). No agent runs. |
 | `prompt_fragments` | `ctx`, `stage` | 10 seconds | Each time the daemon is about to start the agents of a stage. Returns text for their system prompt ([below](#add-text-to-an-agents-system-prompt)). |
-| `security_poc` | `ctx`, `phase`, `task`, `repos` | 60 minutes | In security mode only, before the implementation and again before the commit ([below](#try-a-proof-of-concept)). Tries the ticket's proof of concept on the repositories and returns `exploited` or `refused`. It fails closed: anything else is a failure. |
+| `security_poc` | `ctx`, `phase`, `task`, `repos` | 60 minutes | Experimental. In security mode only, before the implementation and again before the commit ([below](#try-a-proof-of-concept)). Tries the ticket's proof of concept on the repositories and returns `exploited` or `refused`. It fails closed: anything else is a failure. |
 
 Every hook follows the same rules, except that `security_poc`
 [fails closed and has a budget that includes its agents' time](#try-a-proof-of-concept):
@@ -648,6 +648,10 @@ reproduce (`before`), still exploitable (`after` returned `exploited`) or
 inconclusive (`after` gave no verdict). No setting skips a phase. A plan with
 no repository ends the task without a call.
 
+**This hook is experimental.** Its arguments, its answers and when it is called
+can change in any release, and it can be removed, without a new
+[plugin API version](#versions).
+
 ```python
 from harness.plugins import Plugin, PluginContext, PocRepo, hook
 
@@ -917,5 +921,7 @@ assert verdict() is None  # no plugin provides the hook
 - A new hook or a new context member does not change it.
 - Removing a hook or a context member, or changing what one means, raises it.
   The harness then supports the previous version for one more release.
+- An experimental hook is outside these rules. Today that is only
+  [`security_poc`](#try-a-proof-of-concept).
 - Pin the harness image your image builds on, and run `harness plugins check`
   and your plugin's tests when you move to a new one.

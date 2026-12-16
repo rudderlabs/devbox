@@ -131,11 +131,11 @@ HOOKS: dict[str, HookSpec] = {
         # A session start, a build and up to three tries at the PoC.
         budget_seconds=3600.0,
         summary=(
-            "In security mode only, where no other hook runs. Tries the "
-            "ticket's proof of concept on the repositories. phase is before, "
-            "without the change, or after, with it. task is the task's text, "
-            "and repos a tuple of PocRepo. Returns exploited or refused; "
-            "anything else is a failure."
+            "Experimental: can change without a new API version. In security "
+            "mode only, where no other hook runs. Tries the ticket's proof of "
+            "concept on the repositories. phase is before, without the change, "
+            "or after, with it. task is the task's text, and repos a tuple of "
+            "PocRepo. Returns exploited or refused; anything else is a failure."
         ),
     ),
 }

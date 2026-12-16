@@ -6,6 +6,8 @@ itself never pushes. test_daemon.py has the check in an assignment.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -122,6 +124,15 @@ class TestOnlyTheTestedChangeIsCommitted(SecurityRepoTestCase):
                 self.assertEqual(self._state("repo-a"), commits)
         self.assertEqual(self._runs(), 0)
         self.assertEqual(_git(path, "status", "--short"), "")
+
+    def test_the_commit_message_is_not_printed(self) -> None:
+        self._tested_repo()
+        with contextlib.redirect_stdout(io.StringIO()) as stdout:
+            commit = self._commit()
+        message = _git(self.workspace / "repo-a", "log", "-1", "--format=%B", commit)
+        self.assertEqual(message, "fix: thing")
+        self.assertIn(" commit -F -\n", stdout.getvalue())
+        self.assertNotIn("fix: thing", stdout.getvalue())
 
     def test_a_restart_between_the_branch_and_the_commit(self) -> None:
         _git(self._tested_repo(), "checkout", "-q", "-b", BRANCH)
