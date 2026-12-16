@@ -222,6 +222,8 @@ class TestRedGreen(unittest.TestCase):
         for stream in (sys.stdout, sys.stderr):
             assert isinstance(stream, io.StringIO)
             self.assertNotIn("src-bug", stream.getvalue())
+            # An agent chose this name, so it can quote the ticket too.
+            self.assertNotIn(TEST, stream.getvalue())
 
     def test_a_test_that_proves_nothing_fails_the_gate(self) -> None:
         self._repo()

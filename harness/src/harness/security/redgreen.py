@@ -241,7 +241,13 @@ def _check_repo(
     # Each result is saved at once, so that a restart goes on after it.
     if repo.red_exit_code is None:
         _git(path, "read-tree", "--reset", "-u", "HEAD")
-        _git(path, "--literal-pathspecs", "checkout", repo.tree, "--", *tests)
+        # Not as arguments, which are printed: a file name can quote the ticket.
+        _git(
+            path,
+            *("--literal-pathspecs", "checkout", repo.tree),
+            *("--pathspec-from-file=-", "--pathspec-file-nul"),
+            input_text="\0".join(tests),
+        )
         repo.red_exit_code = _run(path, command, f"{name}-red.log")
         _save(record)
     if repo.red_exit_code == 0:
