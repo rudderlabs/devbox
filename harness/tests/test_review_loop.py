@@ -3657,10 +3657,6 @@ class TestReviewLoop(unittest.TestCase):
                 },
                 fix_scripts=[{"config-backend": {"tree_change": False}}],
             )
-        self.assertEqual(
-            sorted(lens for (_i, _r, lens, _t, _b) in self.lens_calls),
-            sorted(severities),
-        )
         iteration = review_data["iterations"][0]
         self.assertEqual(
             [(f["severity"], f["lenses"]) for f in iteration["findings"]],

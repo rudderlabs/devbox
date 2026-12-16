@@ -160,14 +160,13 @@ def lens_set_for_repo(plan_repo: Mapping[str, Any] | None) -> list[str]:
         for lens in ((plan_repo or {}).get("additional_review_lenses") or [])
         if isinstance(lens, str)
     }
-    mode_lenses: tuple[str, ...] = ()
-    if security_mode_enabled():
+    security_mode = security_mode_enabled()
+    if security_mode:
         wanted.add("security")
-        mode_lenses = SECURITY_MODE_REVIEW_LENSES
     return [
         *BASE_REVIEW_LENSES,
         *(lens for lens in OPTIONAL_REVIEW_LENSES if lens in wanted),
-        *mode_lenses,
+        *(SECURITY_MODE_REVIEW_LENSES if security_mode else ()),
     ]
 
 
