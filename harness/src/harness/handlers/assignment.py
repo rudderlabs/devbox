@@ -1075,9 +1075,10 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
                     stale_paths=_post_impl_stale(),
                 )
 
-                # Not once the implementation is complete: it only starts after this
-                # gate has passed, and one call can take an hour. A restart before
-                # that calls the plugin again.
+                # Not once the implementation is complete: in this mode it starts only
+                # after this gate has passed. A restart in the gates before the commit
+                # would otherwise need a sandbox that lives long enough for both
+                # calls, up to an hour each.
                 if impl_pending and stopped_by_gate(
                     state,
                     inbox_id,
