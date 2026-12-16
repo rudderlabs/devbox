@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import itertools
 import os
 import posixpath
 import signal
@@ -47,8 +48,8 @@ class RepoRecord(BaseModel):
     """One repository: the commit and the staged tree that were tested, and the
     exit code of each run, None as long as there is no result.
 
-    `files_tree` is set when the change stops tracking files that stay on disk as
-    ignored ones. It is `tree` plus these files."""
+    `files_tree` is set when ignored files are in the place of files that the change
+    deletes. It is `tree` plus these files."""
 
     head: str
     tree: str
@@ -99,11 +100,19 @@ def _head_and_staged_tree(path: Path) -> tuple[str, str]:
     return _git(path, "rev-parse", "HEAD"), _git(path, "write-tree")
 
 
-def _files_tree(path: Path, tree: str) -> str | None:
-    """`tree`, which is staged, plus the files of HEAD that the change made ignored
-    ones; None when there are none.
+def _parents_and_path(file: str) -> list[str]:
+    """Of a file that git listed. It puts quotes around some names."""
+    parts = file.removeprefix('"').removesuffix('"').split("/")
+    return list(itertools.accumulate(parts, "{}/{}".format))
 
-    The run without the fix puts HEAD's copy over them, so git has to keep theirs.
+
+def _files_tree(path: Path, tree: str) -> str | None:
+    """`tree`, which is staged, plus the ignored files in the place of files that the
+    change deletes; None when there are none.
+
+    That is the same path, or one below it or above it: a file can become a
+    directory, and the reverse. The run without the fix puts HEAD's files there, so
+    git has to keep the ignored ones.
     """
     deleted = _git(
         path,
@@ -112,8 +121,15 @@ def _files_tree(path: Path, tree: str) -> str | None:
     )
     if not deleted:
         return None  # Most changes: listing all ignored files can be slow.
-    untracked = set(_git(path, "ls-files", "--others").split("\n"))
-    files = [file for file in deleted.split("\n") if file in untracked]
+    deleted_paths = [_parents_and_path(file) for file in deleted.split("\n")]
+    deleted_files = {paths[-1] for paths in deleted_paths}
+    files_and_parents = set(itertools.chain.from_iterable(deleted_paths))
+    files = [
+        file
+        for file in _git(path, "ls-files", "--others").split("\n")
+        if (paths := _parents_and_path(file))[-1] in files_and_parents
+        or not deleted_files.isdisjoint(paths)
+    ]
     if not files:
         return None
     # In an index of its own. In the repository's index a crash would leave them
