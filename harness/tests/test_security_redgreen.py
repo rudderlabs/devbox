@@ -402,6 +402,34 @@ class TestRedGreen(unittest.TestCase):
                 self.assertEqual(self._results(), (1, 0))
                 self._assert_intact()
 
+    def test_a_shutdown_while_the_change_is_staged(self) -> None:
+        """There is no record yet, and the killed `git add` leaves the index locked."""
+        for number, lock in enumerate((".git/index.lock", "../git-dir/index.lock")):
+            with self.subTest(lock):
+                name = f"repo-{number}"
+                path = self._repo(name)
+                if number:
+                    # As in a worktree, `.git` is a file.
+                    _git(path, "init", "-q", "--separate-git-dir", "../git-dir")
+                attributes = path / _git(path, "rev-parse", "--git-path", "info")
+                attributes.mkdir(exist_ok=True)
+                (attributes / "attributes").write_text("src.txt filter=stop\n")
+                stop = f"kill -TERM {os.getpid()}; sleep 5"
+                _git(path, "config", "filter.stop.clean", stop)
+                with self.assertRaises(SystemExit):
+                    self._check(_entry(name))
+                _git(path, "config", "--unset", "filter.stop.clean")
+                self.assertTrue((path / lock).exists())
+                self.assertFalse(self.record_json.exists())
+                # Git cannot read this one, which must not keep the others locked.
+                (self.workspace / "broken" / ".git").mkdir(parents=True, exist_ok=True)
+
+                restore_after_crash(INBOX)
+                self.assertFalse((path / lock).exists())
+                self.assertIsNone(self._check(_entry(name)))
+                self._assert_intact(name)
+                self.record_json.unlink()
+
     def test_files_that_the_fix_untracks_and_ignores_stay(self) -> None:
         path = self._repo()
         names = [" config*.env", "conf/é", "link"]

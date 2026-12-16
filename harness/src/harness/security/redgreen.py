@@ -161,17 +161,31 @@ def _restore(
     for name, repo in repos.items():
         try:
             path = _repo_path(name)
-            if after_crash:
-                lock = _git(path, "rev-parse", "--git-path", "index.lock")
-                (path / lock).unlink(missing_ok=True)
-                if _git(path, "rev-parse", "HEAD") != repo.head:
-                    continue
+            if after_crash and _git(path, "rev-parse", "HEAD") != repo.head:
+                continue
             _checkout_tree(path, repo)
             if _head_and_staged_tree(path) != (repo.head, repo.tree):
                 raise RuntimeError(f"{name} is not at its recorded commit and tree")
         except Exception as exc:
             errors.append(exc)
     return errors
+
+
+def remove_index_locks() -> None:
+    """Remove the index lock that a killed git command left, in every checkout of the
+    workspace.
+
+    Only for the start of an assignment, before its first stage: no git command of
+    the harness can be running then, so nothing owns a lock. A shutdown kills the
+    command it waits for, and a hard kill ends the whole container, as the daemon is
+    its main process.
+    """
+    for git_dir in WORKSPACE.glob("*/.git"):
+        path = git_dir.parent
+        # A lock that stays makes the next git command there fail.
+        with contextlib.suppress(subprocess.CalledProcessError, OSError):
+            lock = _git(path, "rev-parse", "--git-path", "index.lock")
+            (path / lock).unlink(missing_ok=True)
 
 
 def restore_after_crash(inbox_id: str) -> None:
@@ -182,9 +196,10 @@ def restore_after_crash(inbox_id: str) -> None:
     HEAD is not the recorded one had that sync already. Its old tree would undo
     origin's commits, so it is left alone.
 
-    A git command that was killed leaves the lock of the index behind. None of the
-    harness's can be running here, so the lock is removed.
+    The locks go first, also where nothing is recorded: the record is written only
+    after the change is staged in every repository.
     """
+    remove_index_locks()
     if errors := _restore(load_record(inbox_id).repos, after_crash=True):
         raise errors[0]
 
