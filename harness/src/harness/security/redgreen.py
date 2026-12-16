@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from harness.cmd_runner import run_cmd
 from harness.env_flags import security_mode_enabled
+from harness.git import HOOKS_OFF
 from harness.paths import REDGREEN_JSON, START_COMMITS_JSON, WORKSPACE
 from harness.plan_utils import repo_checkout_path
 from harness.util import load_json_file, write_json
@@ -97,8 +98,7 @@ def _git(
     env: Mapping[str, str] | None = None,
 ) -> str:
     # Without the repository's hooks: a checkout and a write of the index run some.
-    hooks_off = ("-c", "core.hooksPath=/dev/null")
-    argv = ["git", "-C", str(path), *hooks_off, *args]
+    argv = ["git", "-C", str(path), *HOOKS_OFF, *args]
     # Only the line end: a file name can start with a space.
     return run_cmd(argv, input_text=input_text, env=env).stdout.rstrip("\n")
 
@@ -395,7 +395,8 @@ class TestedChange(NamedTuple):
         return _tree_and_parents(self.path, commit) == [self.tree, self.head]
 
     def is_checked_out(self) -> bool:
-        """Whether the checkout has exactly the change, committed or not."""
+        """Whether the checkout has exactly the change, committed or not. Runs
+        `git add -A` first, so everything is staged afterwards."""
         head, tree = _head_and_staged_tree(self.path)
         return tree == self.tree and (head == self.head or self.is_commit(head))
 

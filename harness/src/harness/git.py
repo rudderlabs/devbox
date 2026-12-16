@@ -43,6 +43,9 @@ from harness.schemas import PlanRepo
 if TYPE_CHECKING:
     from harness.security.redgreen import TestedChange
 
+# Options of `git` that keep the repository's hooks from running.
+HOOKS_OFF = ("-c", "core.hooksPath=/dev/null")
+
 # ── GitHub REST client ───────────────────────────────────────────────────────
 # Used for repo metadata lookups, branch collision checks, and PR creation.
 # In-sandbox: the token is a placeholder that iron-proxy swaps at egress.
@@ -548,7 +551,7 @@ def commit_one_repo(
     if tested is not None:
         # Without the repository's hooks: they are code that could change the files
         # or stop the push.
-        git += ["-c", "core.hooksPath=/dev/null"]
+        git += HOOKS_OFF
 
     # Resuming onto a branch a prior attempt created. It may have crashed after
     # `checkout -b` but before committing, leaving the real changes uncommitted —
