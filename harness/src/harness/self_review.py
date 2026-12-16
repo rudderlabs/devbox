@@ -359,6 +359,9 @@ def assemble_fix_brief(
     account = _defang(
         json.dumps({"summary": current_summary, "design_notes": design_notes}, indent=2)
     )
+    reason_place = (
+        "the task's completion message" if security_mode_enabled() else "the PR body"
+    )
     return "\n".join([
         "<harness_context>",
         f"<task>{task}</task>",
@@ -410,7 +413,7 @@ def assemble_fix_brief(
             "is riskier than the issue, or it asks for a human decision "
             "rather than a code change). Do not decline on severity alone — a "
             "`medium` or `low` finding that is real and cheap to fix should be "
-            "fixed. Your reason appears verbatim in the PR body for human "
+            f"fixed. Your reason appears verbatim in {reason_place} for human "
             "adjudication."
         ),
         "",
