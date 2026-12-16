@@ -48,6 +48,7 @@ a git identity (`LOCAL_GIT_NAME`, `LOCAL_GIT_EMAIL`) on top of the plain image.
 | `scripts/` | The image's entrypoint and bootstrap, and `seed_inbox.py`. |
 | `tests/` | Unit tests (`unittest`). |
 | `docs/deepagents-events.md` | The format of the optional DeepAgents event files. |
+| `docs/log-events.md` | The structured JSON events the harness writes to stdout: stage durations, model usage, tool durations. |
 
 ## Running the daemon without a sandbox
 
