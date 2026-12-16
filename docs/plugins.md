@@ -640,13 +640,13 @@ assignment calls it in two phases:
 
 | Phase | When | The assignment goes on after |
 |---|---|---|
-| `before` | Once the plan is there, before the implementation, on each repository's current commit. | `exploited` |
+| `before` | Once the plan is there, before the implementation, on the commit that each repository started from. | `exploited` |
 | `after` | Once the regression test of every changed repository has passed, before anything is committed. | `refused` |
 
-Any other outcome fails the task with one of three fixed messages: could not
-reproduce (`before`), still exploitable (`after` returned `exploited`) or
-inconclusive (`after` gave no verdict). No setting skips a phase. A plan with
-no repository ends the task without a call.
+Any other outcome fails the task with a fixed message: could not reproduce
+(`before` returned `refused`), still exploitable (`after` returned `exploited`)
+or inconclusive (no verdict, with a text for each phase). No setting skips a
+phase. A plan with no repository ends the task without a call.
 
 **This hook is experimental.** Its arguments, its answers and when it is called
 can change in any release, and it can be removed, without a new
@@ -670,7 +670,7 @@ class Poc(Plugin):
 |---|---|
 | `phase` | `before` or `after`. |
 | `task` | The task's text. |
-| `repos` | A `PocRepo` for each repository of the plan, changed or not: `name`, `path` (its checkout), `base_sha` (the commit without the change) and `tree` (the git tree with the whole change, `None` in `before`). |
+| `repos` | A `PocRepo` for each repository of the plan, changed or not. In `after` also for one that only the implementation's output names; `before` did not get that one. The fields: `name`, `path` (its checkout), `base_sha` (the commit without the change) and `tree` (the git tree with the whole change, `None` in `before`). |
 
 - **Return exactly `exploited` or `refused`**, as a plain string. Return
   `refused` only when the PoC ran and did not work. When it could not run, for
@@ -693,10 +693,12 @@ class Poc(Plugin):
   that never fits fails the task after `MAX_TASK_RETRIES` new sandboxes (3 by
   default), with a message that the sandbox was terminated.
 - **The result is not saved**, so a restart can call a phase again. `before` is
-  called until the implementation is complete, on the commit that each
-  repository is then at. The files can have part of the change by then: build
-  from `base_sha`, not from the files. `after` is called until it has passed,
-  and the check of the commit and pull request texts after it has passed too.
+  called until an implementation agent has started, and not after that: the
+  files can then have a part of the change. Build from `base_sha` all the same,
+  not from the files. A repository that is at another commit than the one it
+  started from fails the task without a call. `after` is called until it has
+  passed, and the check of the commit and pull request texts after it has
+  passed too.
 - **Try the PoC anew on every call.** Do not run an agent with `resume=True`:
   `before` and `after` are two calls of one hook, and the second would
   [continue the first one's conversation](#an-agent-and-a-restart).
