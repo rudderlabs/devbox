@@ -3692,8 +3692,7 @@ class TestReviewLoop(unittest.TestCase):
                 [],
                 lens_outputs={
                     (1, "config-backend", lens): {
-                        "findings": [_crit_finding(severity=s) for s in found],
-                        "summary": "s",
+                        "findings": [_crit_finding(severity=s) for s in found]
                     }
                     for lens, found in severities.items()
                 },
