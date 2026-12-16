@@ -109,9 +109,11 @@ def _files_tree(path: Path, tree: str) -> str | None:
         path,
         *("diff-index", "--cached", "--name-only", "--no-renames"),
         *("--diff-filter=D", "HEAD"),
-    ).split("\n")
+    )
+    if not deleted:
+        return None  # Most changes: listing all ignored files can be slow.
     untracked = set(_git(path, "ls-files", "--others").split("\n"))
-    files = [file for file in deleted if file and file in untracked]
+    files = [file for file in deleted.split("\n") if file in untracked]
     if not files:
         return None
     # In an index of its own. In the repository's index a crash would leave them
