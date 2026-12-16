@@ -1947,14 +1947,18 @@ class TestSecurityModePublishesNothing(_PocPluginMixin, unittest.TestCase):
     def test_the_plugin_gets_the_tested_commit_when_the_checkout_has_moved(
         self,
     ) -> None:
-        with self._after_the_tests(
-            lambda: self._git("update-ref", "HEAD", self._agents_commit_elsewhere())
-        ):
+        def move_the_second_repo() -> None:
+            self._git("update-ref", "HEAD", self._agents_commit_elsewhere())
+            self._change_the_second_repo()
+            self._git("add", "app.py")
+
+        with self._after_the_tests(move_the_second_repo):
             self._process({"HARNESS_EXP_SECURITY": "true"}, ("body", "body"))
+        record = json.loads(self.redgreen_json.read_text(encoding="utf-8"))
         self._check_poc_repos(
             # The first commit, where both started.
             self._git_in_both_repos("rev-list", "--max-parents=0", "HEAD"),
-            self._git_in_both_repos("write-tree"),
+            [record["repos"][name]["tree"] for name in ("repo-a", "repo-b")],
         )
         self._check_ended_by_gate(redgreen_module.UNTESTED_CHANGE)
 
