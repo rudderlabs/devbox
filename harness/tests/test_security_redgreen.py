@@ -629,7 +629,7 @@ class TestRedGreen(SecurityRepoTestCase):
             "Keep the tests in files that hold no part of the fix",
             "Set `regression_test_command` to one shell command",
             f"at most {redgreen.RUN_TIMEOUT_SECONDS // 60} minutes",
-            "a commit made by an agent fails the task",
+            "Do not commit, pull or check out another commit: that fails the task",
         ):
             self.assertIn(text, rules)
 

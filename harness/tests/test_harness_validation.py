@@ -979,8 +979,9 @@ class TestReviewPromptGuidance(unittest.TestCase):
             "report nothing about those four: how the commit message and the pull "
             "request are worded, that the test was written before the fix, what the "
             "implementation output says about the regression tests, and that no agent "
-            "commits. Every repository that the change touches needs a regression "
-            "test, so a diff without one is a finding.",
+            "commits, pulls or checks out another commit. Every repository that the "
+            "change touches needs a regression test, so a diff without one is a "
+            "finding.",
             standards_spec,
         )
 
