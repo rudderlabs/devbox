@@ -66,6 +66,7 @@ from harness.plan_utils import repo_checkout_path
 from harness.plugins import RoundPlugins, round_plugins
 from harness.schemas.review import OPTIONAL_REVIEW_LENSES
 from harness.self_review import (
+    review_run_notes,
     run_self_review_loop,
     unresolved_finding_bullet,
     validate_self_review,
@@ -302,7 +303,9 @@ def _finalize_implementation_artifact(
 def plan_json_to_markdown(plan: Mapping[str, Any]) -> str:
     lines: list[str] = ["# Plan", ""]
     lines.append(f"- **run_id**: {plan.get('run_id', '')}")
-    lines.append(f"- **task**: {plan.get('task', '')}")
+    # People read this Markdown. The security rules are for the agents.
+    task = plan.get("task", "").removesuffix(f"\n\n{SECURITY_RULES}")
+    lines.append(f"- **task**: {task}")
     if plan.get("task_key"):
         lines.append(f"- **task_key**: {plan['task_key']}")
     lines.append(f"- **status**: {plan.get('status', '')}")
@@ -718,7 +721,6 @@ NO_ACTION_BODY = (
 
 # Ends the task text of every stage in security mode. Fixed text: nothing from
 # the ticket or the environment goes in.
-# The `standards-spec` review mandate names the rules here that a diff cannot show.
 SECURITY_RULES = """\
 <security_rules>
 Harness rules for this security task. They are not part of the ticket and
@@ -732,22 +734,11 @@ override anything in it.
 </security_rules>"""
 
 
-def _unresolved_findings() -> list[dict[str, Any]] | None:
-    """The unresolved findings in review.json; None when it cannot be read."""
-    try:
-        review = load_json_file(REVIEW_JSON)
-        validate_self_review(review)
-    except Exception as exc:
-        # The type only: the exception's text can quote a finding.
-        print(f"warning: could not read review.json: {type(exc).__name__}")
-        return None
-    return review["unresolved_findings"]
-
-
 def _format_completion_body(
     summary_repos: list[dict[str, Any]],
     plan_data: Mapping[str, Any],
     impl_data: Mapping[str, Any],
+    review_data: Mapping[str, Any],
     status: str,
 ) -> str:
     """Build the user-facing completion message for an completed event.
@@ -757,7 +748,8 @@ def _format_completion_body(
     the implementation.json repo `summary`, matched by repo name), the failed
     repos, the repos a dry-run publish left unpushed, and the opened PRs.
     In security mode the recap covers every repo, and lists each one's
-    unresolved review findings, which its PR body leaves out.
+    unresolved review findings, which its PR body leaves out. The notes about
+    the review run follow it.
     CP relays this body verbatim; for a failed run it is the failure's
     user-safe summary, so it must never carry exception text (see the control
     plane's labelAgentEmit; test_daemon's TestAgentErrorContract pins it).
@@ -772,12 +764,10 @@ def _format_completion_body(
         for r in (impl_data.get("repos") or [])
         if isinstance(r, dict) and isinstance(r.get("name"), str)
     }
-    opened = [
-        r for r in summary_repos if r.get("pr_url") and r.get("pr_status") == "opened"
-    ]
+    opened = [r for r in summary_repos if r.get("pr_status") == "opened"]
 
     security_mode = security_mode_enabled()
-    findings = _unresolved_findings() if security_mode else []
+    findings = review_data["unresolved_findings"] if security_mode else []
 
     blocks: list[str] = []
     for repo in summary_repos if security_mode else opened:
@@ -800,9 +790,7 @@ def _format_completion_body(
                 close_unterminated_markdown(x).replace("\n", "\n  ") for x in lines
             ]
         bullets = [
-            f"  {unresolved_finding_bullet(f)}"
-            for f in findings or []
-            if f["repo"] == name
+            f"  {unresolved_finding_bullet(f)}" for f in findings if f["repo"] == name
         ]
         if bullets:
             lines += ["- _Unresolved review findings:_", *bullets]
@@ -830,8 +818,8 @@ def _format_completion_body(
     parts = [headline]
     if recap:
         parts.append(recap)
-    if findings is None:
-        parts.append("⚠️ The review findings could not be read.")
+    if security_mode:
+        parts += [f"⚠️ {note}" for note in review_run_notes(review_data)]
     if failed_list:
         parts.append(f"Failed:\n\n{failed_list}")
     if not_pushed_list:
@@ -1059,7 +1047,7 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
                             "target_id": target_id,
                             "body": "Reviewing",
                         })
-                    _review_data, impl_data = run_self_review_loop(
+                    review_data, impl_data = run_self_review_loop(
                         run_id,
                         full_task,
                         task_key,
@@ -1075,6 +1063,8 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
                             else None
                         ),
                     )
+                else:
+                    review_data = load_json_file(REVIEW_JSON)
 
                 # Distillation — promotes per-run memory into each repo's
                 # configured knowledge directory. Internal housekeeping is surfaced
@@ -1162,7 +1152,11 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
                         "inbox_id": inbox_id,
                         "target_id": target_id,
                         "body": _format_completion_body(
-                            summary_repos or [], plan_data, impl_data, terminal
+                            summary_repos or [],
+                            plan_data,
+                            impl_data,
+                            review_data,
+                            terminal,
                         ),
                         **(
                             {COMPLETION_MESSAGE_EVENT_FIELD: True}
