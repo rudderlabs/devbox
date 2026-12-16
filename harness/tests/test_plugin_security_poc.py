@@ -226,18 +226,32 @@ class BudgetTests(SecurityPocTestCase):
             self.errors.append(exc)
         self.done.set()
 
-    def assert_overruns(self, act: Callable[..., Any], budget: float) -> None:
+    def assert_overruns(self, act: Callable[..., Any]) -> None:
         """Check that the call is given up at its budget, and that the plugin
         can start no agent from then on."""
-        spec = dataclasses.replace(HOOKS["security_poc"], budget_seconds=budget)
+        spec = dataclasses.replace(HOOKS["security_poc"], budget_seconds=0.05)
         with patch.dict(HOOKS, {"security_poc": spec}):
             line = self.fails(lambda: self.call(_plugin(act), agents=self.answer))
-        self.assertIn(f"took longer than {budget:g}s; abandoned", line)
+        self.assertIn("took longer than 0.05s; abandoned", line)
         self.assertFalse(self.done.is_set())
         self.release.set()
         self.assertTrue(self.done.wait(5))
         self.assertNotIn("late", self.agents)
         self.assertIn("the hook call is over", str(self.errors[0]))
+
+    def assert_agent_overruns(self, act: Callable[..., Any]) -> None:
+        """The same for a hook whose agent runs at the deadline."""
+        start = threading.Thread.start
+
+        def start_with_agent(thread: threading.Thread) -> None:
+            start(thread)
+            if thread.name.endswith("-security_poc"):
+                # The agent runs by the deadline on a slow machine too.
+                self.agent_started.wait(5)
+
+        with patch.object(threading.Thread, "start", start_with_agent):
+            self.assert_overruns(act)
+        self.assertEqual(self.agents, ["poc"])
 
     def test_a_hook_over_its_budget_is_abandoned(self) -> None:
         def act(ctx: PluginContext, *_: Any) -> str:
@@ -245,7 +259,7 @@ class BudgetTests(SecurityPocTestCase):
             self.start_late_agent(ctx)
             return "refused"
 
-        self.assert_overruns(act, 0.05)
+        self.assert_overruns(act)
 
     def test_a_verdict_after_the_deadline_is_a_failure(self) -> None:
         with patch("time.monotonic", return_value=0.0) as now:
@@ -263,9 +277,7 @@ class BudgetTests(SecurityPocTestCase):
             self.start_late_agent(ctx)
             return "refused"
 
-        # Long enough for the agent to have started by the deadline.
-        self.assert_overruns(act, 0.5)
-        self.assertEqual(self.agents, ["poc"])
+        self.assert_agent_overruns(act)
 
     def test_a_verdict_is_not_taken_while_an_agent_still_runs(self) -> None:
         def act(ctx: PluginContext, *_: Any) -> str:
@@ -277,8 +289,7 @@ class BudgetTests(SecurityPocTestCase):
             self.agent_started.wait(5)
             return "refused"
 
-        self.assert_overruns(act, 0.5)
-        self.assertEqual(self.agents, ["poc"])
+        self.assert_agent_overruns(act)
 
     def test_an_agent_that_ends_within_the_budget_is_waited_for(self) -> None:
         ended: list[str] = []
