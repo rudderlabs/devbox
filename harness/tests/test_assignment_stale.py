@@ -42,16 +42,20 @@ class TestStalePathConstants(unittest.TestCase):
             post_impl, (REVIEW_JSON, REVIEW_STATE_JSON, DISTILLATION_JSON, GATES_JSON)
         )
 
-    def test_post_impl_covers_review_iteration_artifacts(self) -> None:
-        """Per-iteration review and fix-decision files must be discarded on
-        reassignment too — they are globbed at call time, not constants."""
+    def test_post_impl_covers_globbed_artifacts(self) -> None:
+        """Per-iteration review and fix-decision files, and those of the
+        regression test runs, must be discarded on reassignment too — they are
+        globbed at call time, not constants."""
         with tempfile.TemporaryDirectory() as tmp:
             td = Path(tmp)
             iter_files = [
                 td / "review-iter-1.json",
                 td / "review-iter-2.json",
                 td / "review-fix-iter-1.json",
+                td / "redgreen" / "record.json",
+                td / "redgreen" / "repo-a-red.log",
             ]
+            (td / "redgreen").mkdir()
             for p in iter_files:
                 p.write_text("{}")
             with patch.object(a, "HARNESS_DIR", td):

@@ -72,6 +72,11 @@ from harness.security.gates import (
     gate_failure_posted,
     stopped_by_gate,
 )
+from harness.security.redgreen import (
+    REDGREEN_CHECK_ERROR,
+    check_redgreen,
+    restore_after_crash,
+)
 from harness.self_review import (
     run_self_review_loop,
     unresolved_finding_bullet,
@@ -444,7 +449,9 @@ def run_commit_stage(
     return "completed", repos_out
 
 
-def setup_workspace(task_key: str, run_id: str, task: str) -> None:
+def setup_workspace(
+    task_key: str, run_id: str, task: str, *, sync_repos: bool = True
+) -> None:
     print(f"setting up workspace for task: {task_key} with run: {run_id}")
     print(f"WORKSPACE: {WORKSPACE}")
 
@@ -462,7 +469,9 @@ def setup_workspace(task_key: str, run_id: str, task: str) -> None:
     # checkout to origin before planning reads any code. Best-effort per repo (see
     # sync_all_repos_from_origin); a transient sync failure must not fail the task.
     # Gated by HARNESS_SYNC_REPOS_BEFORE_PLANNING (default on) as a kill-switch.
-    if SYNC_REPOS_BEFORE_PLANNING:
+    if not sync_repos:
+        print("no repo sync: the change has passed its gates")
+    elif SYNC_REPOS_BEFORE_PLANNING:
         synced = sync_all_repos_from_origin(WORKSPACE)
         print(f"synced {len(synced)} repo(s) from origin before planning")
     else:
@@ -486,6 +495,7 @@ def _post_impl_stale() -> tuple[Path, ...]:
         *sorted(HARNESS_DIR.glob("review-fix-iter-*.json")),
         DISTILLATION_JSON,
         GATES_JSON,
+        *sorted((HARNESS_DIR / "redgreen").glob("*")),
     )
 
 
@@ -966,7 +976,27 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
             agent="deepagents",
         ) as root:
             try:
-                setup_workspace(task_key, run_id, full_task)
+                # True on a restart after this round's gates have passed. They do not
+                # run again: the commit stage may have run by then, and a gate that
+                # fails would say that nothing was committed. The repositories are
+                # not synced again either: the commit would have a tree that no
+                # test ran on.
+                gates_passed = security_mode_enabled() and (
+                    _assignment_artifact_reusable(
+                        GATES_JSON, inbox_id, _validate_mapping_artifact
+                    )
+                )
+                if not gates_passed and stopped_by_gate(
+                    state,
+                    inbox_id,
+                    target_id,
+                    lambda: restore_after_crash(inbox_id),
+                    error_message=REDGREEN_CHECK_ERROR,
+                ):
+                    return
+                setup_workspace(
+                    task_key, run_id, full_task, sync_repos=not gates_passed
+                )
 
                 # Planning self-skips only for same-inbox artifacts; a missing or
                 # mismatched stamp is stale reassignment state.
@@ -1156,13 +1186,15 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
                         inbox_id, plan_data, impl_data, plugins
                     )
 
-                # The gates before the commit. Not again after a restart: the
-                # commit stage may have run by then, and a gate that fails would
-                # say that nothing was committed.
-                if security_mode_enabled() and not _assignment_artifact_reusable(
-                    GATES_JSON, inbox_id, _validate_mapping_artifact
-                ):
+                # The gates before the commit, for all repositories at once.
+                if security_mode_enabled() and not gates_passed:
                     if stopped_by_gate(
+                        state,
+                        inbox_id,
+                        target_id,
+                        lambda: check_redgreen(plan_data, impl_data, inbox_id),
+                        error_message=REDGREEN_CHECK_ERROR,
+                    ) or stopped_by_gate(
                         state,
                         inbox_id,
                         target_id,
