@@ -4,12 +4,13 @@ and the check that only the change it tested is committed."""
 from __future__ import annotations
 
 import contextlib
+import itertools
 import os
 import posixpath
 import signal
 import subprocess
 import tempfile
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from pathlib import Path
 from time import sleep
 from typing import Any, NamedTuple
@@ -17,7 +18,6 @@ from typing import Any, NamedTuple
 from pydantic import BaseModel, Field
 
 from harness.cmd_runner import run_cmd
-from harness.env_flags import security_mode_enabled
 from harness.git import HOOKS_OFF
 from harness.paths import REDGREEN_JSON, START_COMMITS_JSON, WORKSPACE
 from harness.plan_utils import repo_checkout_path
@@ -58,8 +58,8 @@ class RepoRecord(BaseModel):
     """One repository: the commit and the staged tree that were tested, and the
     exit code of each run, None as long as there is no result.
 
-    `files_tree` is set when the change stops tracking files that stay on disk as
-    ignored ones. It is `tree` plus these files."""
+    `files_tree` is set when ignored files are in the place of files that the change
+    deletes. It is `tree` plus these files."""
 
     head: str
     tree: str
@@ -109,11 +109,19 @@ def _head_and_staged_tree(path: Path) -> tuple[str, str]:
     return _git(path, "rev-parse", "HEAD"), _git(path, "write-tree")
 
 
-def _files_tree(path: Path, tree: str) -> str | None:
-    """`tree`, which is staged, plus the files of HEAD that the change made ignored
-    ones; None when there are none.
+def _parents_and_path(file: str) -> list[str]:
+    """Of a file that git listed. It puts quotes around some names."""
+    parts = file.removeprefix('"').removesuffix('"').split("/")
+    return list(itertools.accumulate(parts, "{}/{}".format))
 
-    The run without the fix puts HEAD's copy over them, so git has to keep theirs.
+
+def _files_tree(path: Path, tree: str) -> str | None:
+    """`tree`, which is staged, plus the ignored files in the place of files that the
+    change deletes; None when there are none.
+
+    That is the same path, or one below it or above it: a file can become a
+    directory, and the reverse. The run without the fix puts HEAD's files there, so
+    git has to keep the ignored ones.
     """
     deleted = _git(
         path,
@@ -122,8 +130,15 @@ def _files_tree(path: Path, tree: str) -> str | None:
     )
     if not deleted:
         return None  # Most changes: listing all ignored files can be slow.
-    untracked = set(_git(path, "ls-files", "--others").split("\n"))
-    files = [file for file in deleted.split("\n") if file in untracked]
+    deleted_paths = [_parents_and_path(file) for file in deleted.split("\n")]
+    deleted_files = {paths[-1] for paths in deleted_paths}
+    files_and_parents = set(itertools.chain.from_iterable(deleted_paths))
+    files = [
+        file
+        for file in _git(path, "ls-files", "--others").split("\n")
+        if (paths := _parents_and_path(file))[-1] in files_and_parents
+        or not deleted_files.isdisjoint(paths)
+    ]
     if not files:
         return None
     # In an index of its own. In the repository's index a crash would leave them
@@ -146,20 +161,13 @@ def _checkout_tree(path: Path, repo: RepoRecord) -> None:
     _git(path, "clean", "-ffdq")
 
 
-def _restore(
-    repos: Mapping[str, RepoRecord], *, after_crash: bool = False
-) -> list[Exception]:
+def _restore(repos: Mapping[str, RepoRecord]) -> list[Exception]:
     """Put the repositories back at their recorded trees. Returns the errors, so
     that one repository's error does not keep the others from being restored."""
     errors: list[Exception] = []
     for name, repo in repos.items():
         try:
             path = _repo_path(name)
-            if after_crash:
-                lock = _git(path, "rev-parse", "--git-path", "index.lock")
-                (path / lock).unlink(missing_ok=True)
-                if _git(path, "rev-parse", "HEAD") != repo.head:
-                    continue
             _checkout_tree(path, repo)
             if _head_and_staged_tree(path) != (repo.head, repo.tree):
                 raise RuntimeError(f"{name} is not at its recorded commit and tree")
@@ -168,46 +176,51 @@ def _restore(
     return errors
 
 
+def remove_index_locks() -> None:
+    """Remove the index lock that a killed git command left, in every checkout of the
+    workspace.
+
+    Only for the start of an assignment, before its first stage: no git command of
+    the harness can be running then, so nothing owns a lock. A shutdown kills the
+    command it waits for, and a hard kill ends the whole container, as the daemon is
+    its main process.
+    """
+    for git_dir in WORKSPACE.glob("*/.git"):
+        path = git_dir.parent
+        # A lock that stays makes the next git command there fail.
+        with contextlib.suppress(subprocess.CalledProcessError, OSError):
+            lock = _git(path, "rev-parse", "--git-path", "index.lock")
+            (path / lock).unlink(missing_ok=True)
+
+
 def restore_after_crash(inbox_id: str) -> None:
     """Bring back the fix that a crash during a run without it left out.
 
-    Called before a restart syncs the repositories with origin: git then carries
-    the whole change over to the new commit, or refuses to move. A repository whose
-    HEAD is not the recorded one had that sync already. Its old tree would undo
-    origin's commits, so it is left alone.
-
-    A git command that was killed leaves the lock of the index behind. None of the
-    harness's can be running here, so the lock is removed.
+    Called at the start of a restart: everything after it takes the files as they are
+    for the whole change.
     """
-    if errors := _restore(load_record(inbox_id).repos, after_crash=True):
+    if errors := _restore(load_record(inbox_id).repos):
         raise errors[0]
 
 
 def _regression_tests(path: Path, entry: Mapping[str, Any]) -> list[str] | None:
     """The reported test files; None without a command, or when one of them is not
     a regular file that the staged change adds or edits."""
-    tests = entry.get("regression_tests")
-    command = entry.get("regression_test_command")
-    if not (isinstance(command, str) and command.strip()):
+    tests = [posixpath.normpath(test) for test in entry.get("regression_tests") or []]
+    command = entry.get("regression_test_command") or ""
+    if not tests or not command.strip():
         return None
-    if not (
-        tests and isinstance(tests, list) and all(isinstance(t, str) for t in tests)
-    ):
-        return None
-    # `:<old mode> <new mode> <old hash> <new hash> <status>`, then the path.
-    fields = _git(
+    changed = _git(
         path,
-        *("diff-index", "--cached", "--raw", "-z", "--no-renames"),
+        *("diff-index", "--cached", "--name-only", "-z", "--no-renames"),
         *("--diff-filter=d", "HEAD"),
     ).split("\0")
-    changed = {
-        name
-        for meta, name in zip(fields[::2], fields[1::2], strict=False)
+    for test in tests:
+        file = path / test
         # Not a symlink or a nested repository.
-        if meta.split()[1].startswith("100")
-    }
-    tests = [posixpath.normpath(test) for test in tests]
-    return tests if changed.issuperset(tests) else None
+        if test not in changed or file.is_symlink() or not file.is_file():
+            return None
+    return tests
 
 
 def _run(path: Path, command: str, log: str) -> int:
@@ -324,17 +337,7 @@ def check_redgreen(
     return message
 
 
-def _heads() -> dict[str, str]:
-    """The commit of every checkout in the workspace. One without a commit, or that
-    git cannot read, is left out."""
-    heads = {}
-    for git_dir in WORKSPACE.glob("*/.git"):
-        with contextlib.suppress(subprocess.CalledProcessError):
-            heads[git_dir.parent.name] = _git(git_dir.parent, "rev-parse", "HEAD")
-    return heads
-
-
-def _start_commits(inbox_id: str) -> dict[str, str] | None:
+def start_commits(inbox_id: str) -> dict[str, str] | None:
     """What `save_start_commits` saved for this round, None when it has not yet."""
     if not START_COMMITS_JSON.exists():
         return None
@@ -342,36 +345,19 @@ def _start_commits(inbox_id: str) -> dict[str, str] | None:
     return saved["commits"] if saved["inbox_id"] == inbox_id else None
 
 
-@contextlib.contextmanager
-def save_start_commits(inbox_id: str, *, gates_passed: bool = False) -> Iterator[None]:
-    """Save which commit each checkout is at before an agent runs: one that an agent
-    makes later is not tested. Goes around the sync with origin.
+def save_start_commits(inbox_id: str) -> None:
+    """Save which commit each checkout is at: one that an agent makes later is not
+    tested.
 
-    A restart syncs again, after agents have run. A checkout that is still at its
-    saved commit then gets the one that the sync moves it to. One that is not has
-    an agent's commit, and keeps the saved one. One that has none gets none.
-
-    Outside security mode it does nothing. The same on a restart after the gates
-    passed: there is no sync then, and when the file is missing, the commits of that
-    moment can be an agent's.
+    Call it once in a round, after the sync with origin and before an agent runs. A
+    checkout without a commit, or that git cannot read, is left out.
     """
-    if gates_passed or not security_mode_enabled():
-        yield
-        return
-    saved = _start_commits(inbox_id)
-    before = _heads()
-    try:
-        yield
-    finally:
-        # Also when the sync is interrupted: it may have moved some checkouts.
-        after = _heads()
-        commits = after
-        if saved is not None:
-            commits = {
-                name: after.get(name, commit) if before.get(name) == commit else commit
-                for name, commit in saved.items()
-            }
-        write_json(START_COMMITS_JSON, {"inbox_id": inbox_id, "commits": commits})
+    commits = {}
+    for git_dir in WORKSPACE.glob("*/.git"):
+        path = git_dir.parent
+        with contextlib.suppress(subprocess.CalledProcessError):
+            commits[path.name] = _git(path, "rev-parse", "HEAD")
+    write_json(START_COMMITS_JSON, {"inbox_id": inbox_id, "commits": commits})
 
 
 def _tree_and_parents(path: Path, commit: str) -> list[str]:
@@ -406,7 +392,7 @@ def tested_change(name: str, inbox_id: str) -> TestedChange | None:
     of an unchanged repository. None when there is no such record, or when the
     change is on a commit that the round did not start from."""
     repo = load_record(inbox_id).repos.get(name)
-    if repo is None or repo.head != (_start_commits(inbox_id) or {}).get(name):
+    if repo is None or repo.head != (start_commits(inbox_id) or {}).get(name):
         return None
     path = _repo_path(name)
     passed = repo.red_exit_code not in (None, 0) and repo.green_exit_code == 0
@@ -428,8 +414,7 @@ def check_tested_trees(
     ]
     # A restart during the commit stage: "nothing was committed" would be wrong, so
     # only the check at each commit counts. An agent's commit does not get here, as
-    # it is the recorded `head` and not a commit on top of it. This comes before
-    # anything is staged: a crash can have left the lock of an index.
+    # it is the recorded `head` and not a commit on top of it.
     if any(change and change.is_commit("HEAD") for change in changes):
         return None
     if all(change and change.is_checked_out() for change in changes):
