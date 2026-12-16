@@ -7,7 +7,8 @@ full 5-stage Setup -> Planning -> Implementation -> Distillation -> Commit
 pipeline), `comment` (a single PR-comment reply round), `review` (a batched
 reply to a submitted review's inline + summary comments), `ci_result` (a CI
 run's result on the task's PR) and `preview_wake` (bring the task's preview
-back; plugins do it and no agent runs).
+back; plugins do it and no agent runs). In security mode `comment`, `review` and
+`ci_result` get a fixed refusal instead of their handler.
 
 This module holds the daemon machinery — the poll loop, `DaemonState`, the
 single-instance flock, inbox-file archiving, and the `process_one_inbox_file`
@@ -75,6 +76,15 @@ def _poll_interval_seconds() -> float:
 
 
 POLL_INTERVAL_SECONDS = _poll_interval_seconds()
+
+# The reply to a follow-up round in security mode. It does not name the mode: on a
+# public pull request, that would tell every reader that the change is a security
+# fix.
+FOLLOW_UP_REFUSAL = (
+    "This task doesn't take follow-ups: I don't act on comments, reviews or failed "
+    "CI runs. To get a different result, change the task's description and start "
+    "the task again. It then runs from the beginning."
+)
 
 
 def _maybe_init_checkpointer() -> None:
@@ -312,6 +322,40 @@ def _emit_assignment_failure_error(
         })
 
 
+def _primary_target_id(entry: dict[str, Any]) -> str | None:
+    """The reply target for a message about a whole non-assignment round.
+
+    For a review that is its summary, not an inline comment. Read from `payload`:
+    the daemon's inbox file carries no reply_targets, a CP-only column.
+    """
+    payload = entry.get("payload") or {}
+    if entry["kind"] == "review":
+        return (payload.get("review_body") or {}).get("target_id")
+    return payload.get("target_id")  # comment / ci_result
+
+
+def _refuse_follow_up(entry: dict[str, Any], state: DaemonState) -> None:
+    """Answer a comment, review or ci_result round without its handler.
+
+    For security mode, where no follow-up agent may start: it has its own shell
+    and can push. A restart mid-round posts no second refusal.
+    """
+    inbox_id = entry["id"]
+    if state.has_event_for(inbox_id=inbox_id, type_="completed"):
+        return
+    target_id = _primary_target_id(entry)
+    if target_id and not state.has_event_for(inbox_id=inbox_id, type_="agent_response"):
+        state.append_event({
+            # Not agent_error: CP presents that as a failed round, on most
+            # sources with the advice to try again in place of this text.
+            "type": "agent_response",
+            "inbox_id": inbox_id,
+            "target_id": target_id,
+            "body": FOLLOW_UP_REFUSAL,
+        })
+    state.append_event({"type": "completed", "inbox_id": inbox_id})
+
+
 def _emit_round_failure(
     state: DaemonState, entry: dict[str, Any], exc: BaseException
 ) -> None:
@@ -323,11 +367,9 @@ def _emit_round_failure(
     exit non-zero so the control plane can restart from the preserved inbox.
     """
     inbox_id = entry["id"]
-    payload = entry.get("payload") or {}
 
     # comment / review — the round died before (or part-way through) the agent
-    # posting its replies. Derive the primary target_id from `payload` (the
-    # daemon's inbox file carries no reply_targets — that is a CP-only column).
+    # posting its replies.
     # Failures ride on agent_error (not agent_response), so "this round broke"
     # never masquerades as a normal reply. CP labels it a round failure with
     # this exception text as its raw detail, and the round's integration
@@ -335,10 +377,7 @@ def _emit_round_failure(
     # generic retry message instead (a PR is public); a CI round stays silent.
     # test_daemon pins this format (TestAgentErrorContract), and that in security
     # mode the body has only the exception's type.
-    if entry["kind"] == "review":
-        primary_target_id = (payload.get("review_body") or {}).get("target_id")
-    else:  # comment / ci_result
-        primary_target_id = payload.get("target_id")
+    primary_target_id = _primary_target_id(entry)
     if primary_target_id:
         state.append_event({
             "type": "agent_error",
@@ -395,14 +434,18 @@ def process_one_inbox_file(file: Path, state: DaemonState) -> None:
         if kind == "assignment":
             process_assignment(entry, state)
 
+        elif kind == "preview_wake":
+            process_preview_wake(entry, state)
+
+        # Every kind below starts a follow-up agent.
+        elif security_mode_enabled():
+            _refuse_follow_up(entry, state)
+
         elif kind == "comment":
             process_comment(entry, state)
 
         elif kind == "ci_result":
             process_ci_result(entry, state)
-
-        elif kind == "preview_wake":
-            process_preview_wake(entry, state)
 
         else:
             process_user_review(entry, state)

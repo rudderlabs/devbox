@@ -154,7 +154,8 @@ def deepagents_event_streaming_enabled() -> bool:
 
 
 def security_mode_enabled() -> bool:
-    """Experimental: limit where ticket text goes; an assignment publishes nothing."""
+    """Experimental: limit where ticket text goes, publish nothing and refuse
+    follow-up rounds."""
     return bool_env("HARNESS_EXP_SECURITY")
 
 
