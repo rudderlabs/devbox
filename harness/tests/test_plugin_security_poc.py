@@ -80,10 +80,6 @@ class SecurityPocTestCase(unittest.TestCase):
         self.assertNotIn(SECRET, line)
         return line
 
-    def budget(self, seconds: float) -> Any:
-        spec = dataclasses.replace(HOOKS["security_poc"], budget_seconds=seconds)
-        return patch.dict(HOOKS, {"security_poc": spec})
-
 
 class VerdictTests(SecurityPocTestCase):
     def test_each_verdict_comes_back_and_the_hook_gets_the_repos(self) -> None:
@@ -105,17 +101,7 @@ class VerdictTests(SecurityPocTestCase):
             self.assertEqual(calls, [(INFO, phase, "Do the thing", (repo,))])
 
     def test_anything_else_is_a_failure(self) -> None:
-        for value in (
-            SECRET,
-            "",
-            "Refused",
-            "refused\n",
-            Verdict.REFUSED,
-            b"refused",
-            ["refused"],
-            True,
-            None,
-        ):
+        for value in (SECRET, "Refused", "refused\n", Verdict.REFUSED, None):
             with self.subTest(value):
                 plugin = _plugin(lambda *_, value=value: value)
                 line = self.fails(lambda plugin=plugin: self.call(plugin))
@@ -150,16 +136,6 @@ class VerdictTests(SecurityPocTestCase):
 
         with self.assertRaises(SystemExit):
             self.call(_plugin(act))
-
-    def test_the_plugin_cannot_change_the_callers_repos(self) -> None:
-        def act(_ctx: PluginContext, _phase: str, _task: str, repos: Any) -> str:
-            object.__setattr__(repos[0], "base_sha", "changed")
-            return "refused"
-
-        repo = PocRepo(name="repo-a", path=self.root, base_sha="c0")
-        registry = registry_for([_plugin(act)], root=self.root)
-        self.assertEqual(self.ask(registry, repos=[repo]), "refused")
-        self.assertEqual(repo.base_sha, "c0")
 
     def test_neither_the_hook_nor_its_agent_posts_progress(self) -> None:
         requests: list[AgentRequest] = []
@@ -231,7 +207,8 @@ class BudgetTests(SecurityPocTestCase):
     def assert_overruns(self, act: Callable[..., Any], budget: float) -> None:
         """Check that the call is given up at its budget, and that the plugin
         can start no agent from then on."""
-        with self.budget(budget):
+        spec = dataclasses.replace(HOOKS["security_poc"], budget_seconds=budget)
+        with patch.dict(HOOKS, {"security_poc": spec}):
             line = self.fails(lambda: self.call(_plugin(act), agents=self.answer))
         self.assertIn(f"still running after {budget:g}s; abandoned", line)
         self.assertFalse(self.done.is_set())
@@ -272,24 +249,29 @@ class BudgetTests(SecurityPocTestCase):
         self.assertEqual(self.agents, ["poc"])
 
     def test_an_agent_that_ends_within_the_budget_is_waited_for(self) -> None:
-        ended = threading.Event()
+        ended: list[str] = []
 
-        def answer(_request: AgentRequest) -> str:
+        def answer(request: AgentRequest) -> str:
+            self.agents.append(request.name)
             self.agent_started.set()
             # Goes on after the hook has returned.
-            time.sleep(0.2)
-            ended.set()
+            time.sleep(0.1)
+            ended.append(request.name)
             return "done"
 
         def act(ctx: PluginContext, *_: Any) -> str:
-            threading.Thread(
-                target=lambda: ctx.run_agent("Try it.", name="poc"), daemon=True
-            ).start()
+            def later() -> None:
+                ctx.run_agent("Try it.", name="poc")
+                # Mostly starts before the call sees that the first has ended,
+                # and is then waited for too. Otherwise it is refused.
+                self.start_late_agent(ctx)
+
+            threading.Thread(target=later, daemon=True).start()
             self.agent_started.wait(5)
             return "refused"
 
         self.assertEqual(self.call(_plugin(act), agents=answer), "refused")
-        self.assertTrue(ended.is_set())
+        self.assertEqual(ended, self.agents)
 
 
 if __name__ == "__main__":

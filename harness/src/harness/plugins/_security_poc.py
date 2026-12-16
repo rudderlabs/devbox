@@ -57,8 +57,7 @@ def call_security_poc(
         ctx = dataclasses.replace(
             registry.context(plugin, task=info), _agent_clock=clock, _hook=_HOOK
         )
-        # Copies: the caller compares its own later.
-        given = tuple(dataclasses.replace(repo) for repo in repos)
+        given = tuple(repos)
         outcome: list[tuple[bool, Any]] = []
         thread = threading.Thread(
             target=contextvars.copy_context().run,

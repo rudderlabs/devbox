@@ -125,8 +125,7 @@ HOOKS: dict[str, HookSpec] = {
             "opened for, or None. No agent runs."
         ),
     ),
-    # Called only through ``call_security_poc``, which fails closed and whose
-    # budget goes on while the hook's agent runs.
+    # Called only through ``call_security_poc``.
     "security_poc": HookSpec(
         params=("ctx", "phase", "task", "repos"),
         # A session start, a build and up to three tries at the PoC.
