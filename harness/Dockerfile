@@ -41,14 +41,14 @@ RUN apt-get update \
 RUN python -m pip uninstall -y pip \
     && python -c "import ensurepip"
 
-# GitHub CLI v2.106.0 (pinned, checksum-verified).
+# GitHub CLI v2.107.0 (pinned, checksum-verified).
 RUN ARCH="$(dpkg --print-architecture)" \
     && case "${ARCH}" in \
-        amd64) GH_SHA="a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033" ;; \
-        arm64) GH_SHA="5e8a0c51e1a8345f36bd0b8bb88604b6a5388df16f3ab3e3b9b6d794fa223a67" ;; \
+        amd64) GH_SHA="3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270" ;; \
+        arm64) GH_SHA="2aa49071b5cc4665ae6f3af7d513f874fa9a648daf0aa4107f0630444ffbca1f" ;; \
         *) echo "Unsupported architecture: ${ARCH}" >&2; exit 1 ;; \
     esac \
-    && GH_VERSION="2.106.0" \
+    && GH_VERSION="2.107.0" \
     && GH_TGZ="gh_${GH_VERSION}_linux_${ARCH}.tar.gz" \
     && curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/${GH_TGZ}" \
         -o "/tmp/${GH_TGZ}" \
@@ -57,14 +57,14 @@ RUN ARCH="$(dpkg --print-architecture)" \
     && install -m 0755 "/tmp/gh_${GH_VERSION}_linux_${ARCH}/bin/gh" /usr/local/bin/gh \
     && rm -rf "/tmp/${GH_TGZ}" "/tmp/gh_${GH_VERSION}_linux_${ARCH}"
 
-# Go v1.27.3 (official tarball, pinned and checksum-verified).
+# Go v1.27.5 (official tarball, pinned and checksum-verified).
 RUN ARCH="$(dpkg --print-architecture)" \
     && case "${ARCH}" in \
-        amd64) GO_SHA="65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40" ;; \
-        arm64) GO_SHA="a06e99309dbcbdca1a8ccd2282c3ee146e55930886e26b4f1193269587165f49" ;; \
+        amd64) GO_SHA="174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91" ;; \
+        arm64) GO_SHA="6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb" ;; \
         *) echo "Unsupported architecture: ${ARCH}" >&2; exit 1 ;; \
     esac \
-    && GO_VERSION="1.27.3" \
+    && GO_VERSION="1.27.5" \
     && GO_TGZ="go${GO_VERSION}.linux-${ARCH}.tar.gz" \
     && curl -fsSL "https://go.dev/dl/${GO_TGZ}" -o "/tmp/${GO_TGZ}" \
     && echo "${GO_SHA}  /tmp/${GO_TGZ}" | sha256sum -c - \
