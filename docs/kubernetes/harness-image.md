@@ -2,7 +2,7 @@
 
 Each sandbox runs the harness image, `rudderlabs/devbox-harness`. It
 has Python with `uv` (no system `pip`; `python -m venv` still provides one),
-Node.js 24 with pnpm and yarn, Bun, native Go 1.27.3, a C/C++ toolchain
+Node.js 24 with pnpm and yarn, Bun, native Go 1.27.5, a C/C++ toolchain
 (`build-essential`), `git`, `gh`, `jq`, `make` and `ripgrep`. If your repos
 need more, such as a JDK, build an image on top of it.
 
