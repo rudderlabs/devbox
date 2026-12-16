@@ -1855,6 +1855,20 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         )
         self._check_committed_as_tested(seed)
 
+    def test_an_error_while_bringing_the_fix_back_ends_the_round(self) -> None:
+        with patch.object(
+            assignment_module, "restore_after_crash", side_effect=RuntimeError("boom")
+        ):
+            self._process({"HARNESS_EXP_SECURITY": "true"})
+        # All events, so no stage ran.
+        self.assertEqual(
+            [(e["type"], e.get("body"), e.get("status")) for e in self._events()],
+            [
+                ("agent_error", redgreen_module.REDGREEN_CHECK_ERROR, None),
+                ("completed", None, "failed"),
+            ],
+        )
+
     def test_without_the_flag_a_restart_syncs_and_no_test_runs(self) -> None:
         _, origin_head = self._stop_and_restart(
             {}, (common_module, "commit_one_repo"), file="other.py"
@@ -1943,14 +1957,10 @@ class TestWhereTheTaskTextGoes(unittest.TestCase):
         for repo in self.repos:
             subprocess.run(["git", "init", "-q", repo], check=True)
             (repo / "app.py").write_text("old\n", encoding="utf-8")
-            for args in (
-                ("add", "-A"),
-                (
-                    *("-c", "user.name=t", "-c", "user.email=t@example.com"),
-                    *("-c", "commit.gpgsign=false", "commit", "-q", "-m", "seed"),
-                ),
-            ):
-                subprocess.run(["git", "-C", repo, *args], check=True)
+            git = ["git", "-C", repo, "-c", "commit.gpgsign=false"]
+            git += ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+            for args in (["add", "-A"], ["commit", "-q", "-m", "seed"]):
+                subprocess.run([*git, *args], check=True)
             _change_with_regression_test(repo)
 
         env = {
@@ -2054,9 +2064,8 @@ class TestWhereTheTaskTextGoes(unittest.TestCase):
         self.answers["repo-a/review-fix"] = fix
         self._process()
         self.assertEqual(self._events()[-1]["status"], "completed")
-        repo = json.loads(self.implementation_json.read_text(encoding="utf-8"))[
-            "repos"
-        ][0]
+        impl_data = json.loads(self.implementation_json.read_text(encoding="utf-8"))
+        repo = impl_data["repos"][0]
         self.assertEqual(repo["summary"], "fixed")
         self.assertEqual(
             {key: repo[key] for key in _REGRESSION_TEST_FIELDS}, _REGRESSION_TEST_FIELDS

@@ -374,14 +374,14 @@ class TestRedGreen(unittest.TestCase):
                     self.assertEqual(self._check(*entries), REDGREEN_CHECK_ERROR)
                 self._assert_intact(a if restored == "a" else b)
 
-    def _crash(self, stop_at: str) -> None:
+    def _crash(self, stop_at: str, *entries: dict[str, Any]) -> None:
         """End the check at a call of this function, with nothing restored."""
         with (
             patch.object(redgreen, "_restore", side_effect=SystemExit),
             patch.object(redgreen, stop_at, side_effect=SystemExit),
             self.assertRaises(SystemExit),
         ):
-            self._check()
+            self._check(*entries)
 
     def test_a_restart_goes_on_after_the_last_result(self) -> None:
         path = self._repo()
@@ -403,6 +403,16 @@ class TestRedGreen(unittest.TestCase):
                 self.assertEqual(self._runs(), runs_left)
                 self.assertEqual(self._results(), (1, 0))
                 self._assert_intact()
+
+    def test_a_restore_error_after_a_crash(self) -> None:
+        path = self._repo()
+        left = self._repo("repo-b") / "left"
+        self._crash("_run", _entry(), _entry("repo-b"))
+        (path / ".git" / "index.lock").touch()
+        left.touch()
+        with self.assertRaises(subprocess.CalledProcessError):
+            restore_after_crash(INBOX)
+        self.assertFalse(left.exists())
 
     def test_a_record_of_another_round_or_a_broken_one_is_ignored(self) -> None:
         path = self._repo()
