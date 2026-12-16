@@ -645,8 +645,7 @@ assignment calls it in two phases:
 
 Any other outcome fails the task with one of three fixed messages: could not
 reproduce (`before`), still exploitable (`after` returned `exploited`) or
-inconclusive (`after` gave no verdict). No setting skips a phase. The hook is
-not called when the plan has no repository.
+inconclusive (`after` gave no verdict). No setting skips a phase.
 
 ```python
 from harness.plugins import Plugin, PluginContext, PocRepo, hook
@@ -685,10 +684,9 @@ class Poc(Plugin):
 - **The sandbox's lifetime is shorter than the budget** unless you raise it:
   `SANDBOX_TIMEOUT_SECONDS` is 30 minutes by default. Make it long enough for
   both calls and the work around them. Nothing is posted during a call. A call
-  ends with its sandbox, and the phase starts over in the next one. The control
-  plane starts a new sandbox up to `MAX_TASK_RETRIES` times (3 by default). So
-  when a phase never fits, the task fails with a message that the sandbox was
-  terminated, and not with one of the three above.
+  ends with its sandbox, and the next sandbox starts the phase over. A phase
+  that never fits fails the task after `MAX_TASK_RETRIES` new sandboxes (3 by
+  default), with a message that the sandbox was terminated.
 - **The result is not saved**, so a restart can call a phase again. `before` is
   called until the implementation is complete, on the commit that each
   repository is then at. The files can have part of the change by then: build
@@ -698,11 +696,10 @@ class Poc(Plugin):
   `before` and `after` are two calls of one hook, and the second would
   [continue the first one's conversation](#an-agent-and-a-restart).
 - **Leave the repositories as they were**, and commit nothing in them: build in
-  a copy. The harness does not look for an edit that `before` left: it becomes
-  part of the change and is committed with it. A commit made in `before` fails
-  the task, and so does anything that `after` leaves different from what was
-  tested. Stop what you start too: a server left from `before` would answer
-  the PoC of `after`.
+  a copy. An edit that `before` leaves is committed with the change, unnoticed.
+  A commit made in `before` fails the task, and so does anything that `after`
+  leaves different from what was tested. Stop what you start too: a server left
+  from `before` would answer the PoC of `after`.
 - **Keep the ticket's text out of the log.** The harness's log gets what the
   hook prints or writes to `ctx.log`. The output of `ctx.spawn` stays on the
   task's volume. `ctx.say` does nothing here, and an agent posts no progress.
