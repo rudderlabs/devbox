@@ -7,7 +7,6 @@ from typing import Literal
 from pydantic import Field
 
 from harness.schemas.common import (  # noqa: F401 — re-exported roster
-    BASE_REVIEW_LENSES,
     OPTIONAL_REVIEW_LENSES,
     OptionalReviewLens,
     ReviewLens,
