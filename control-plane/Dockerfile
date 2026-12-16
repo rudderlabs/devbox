@@ -16,9 +16,9 @@ ENV NODE_ENV=production
 # compromised dl.k8s.io mirror can't serve a matching binary+sha pair. When
 # bumping KUBECTL_VERSION, update both digests from the upstream
 # kubectl.sha256 files for each arch.
-ARG KUBECTL_VERSION=v1.37.3
-ARG KUBECTL_SHA256_AMD64=9a1b55af2795b25dd288dbef62387db9b5530087ab918d28c6ad067f2e3cb07c
-ARG KUBECTL_SHA256_ARM64=da160b41491cc5c5e575d78bb665810fb900f70fad666d834094b24ec56d304f
+ARG KUBECTL_VERSION=v1.37.4
+ARG KUBECTL_SHA256_AMD64=dbb78632a3ce9f64c5dbe98bf4200d3063ef67f806745cdf95caf0e1497f4ca8
+ARG KUBECTL_SHA256_ARM64=266da77a984d697e61062c7e37ddfee81b95804913ea7e564a9188a04784d871
 # git and openssl: the chart's snapshot builder and bootstrap Job run in this image.
 # The upgrade picks up Debian security fixes newer than the pinned base digest.
 RUN set -eux \
