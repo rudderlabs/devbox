@@ -20,6 +20,7 @@ sys.path.insert(0, str(REPO_ROOT))
 import harness.handlers.assignment as a
 from harness.paths import (
     DISTILLATION_JSON,
+    GATES_JSON,
     IMPLEMENTATION_JSON,
     REVIEW_JSON,
     REVIEW_STATE_JSON,
@@ -37,7 +38,9 @@ class TestStalePathConstants(unittest.TestCase):
             patch.object(a, "HARNESS_DIR", Path(tmp)),
         ):
             post_impl = a._post_impl_stale()
-        self.assertEqual(post_impl, (REVIEW_JSON, REVIEW_STATE_JSON, DISTILLATION_JSON))
+        self.assertEqual(
+            post_impl, (REVIEW_JSON, REVIEW_STATE_JSON, DISTILLATION_JSON, GATES_JSON)
+        )
 
     def test_post_impl_covers_review_iteration_artifacts(self) -> None:
         """Per-iteration review and fix-decision files must be discarded on
