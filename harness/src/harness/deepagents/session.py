@@ -300,7 +300,7 @@ class DeepAgentSession[T]:
             raise RuntimeError(f"Session {self._thread_id!r} is closed")
 
         config = self._config(round_tag)
-        config["callbacks"] = [self._usage_events]
+        config.setdefault("callbacks", []).append(self._usage_events)
         inputs = {"messages": [{"role": "user", "content": prompt}]}
         if deepagents_event_streaming_enabled():
             from harness.deepagents.stream_metrics import invoke_with_metrics

@@ -8,7 +8,7 @@ Stackdriver) gets them for free, and a `json` parse stage reads the fields as
 bare keys. The same lines are mirrored to `WORKSPACE/.harness/harness-events.log`.
 
 Every event carries `event` (its name, also the `msg`) and these identity
-fields, all strings and all present, empty when unknown:
+fields, all strings and all present:
 
 | Field | Meaning |
 | --- | --- |
@@ -16,6 +16,17 @@ fields, all strings and all present, empty when unknown:
 | `harness_run_id` | The harness run. One task has one run per assignment and per follow-up round. |
 | `harness_task_key` | The tracker's key for the task. |
 | `harness_sandbox_id` | `SANDBOX_ID`, else `HOSTNAME`. |
+
+The stage, run and task fields come from the enclosing `timed_stage` block, so
+they are empty for work that runs outside one: the commit stage, an agent a
+plugin hook starts from a hook that is not inside a timed stage, and
+`harness.model_usage` events of a standalone `DeepAgentSession` (for example
+from `scripts/` or a test). Inside a stage they are set on every thread the
+stage uses: the stages that run several agents at once (planning per
+repository, implementation, review, review-fix) submit their jobs through
+`harness.threads.ContextThreadPoolExecutor`, which runs each job in a copy of
+the submitting thread's context, and LangGraph copies the context into the
+threads it runs subagents on.
 
 ## `harness.stage_duration`
 
@@ -33,7 +44,9 @@ stage durations is less than the run's elapsed time.
 ## `harness.model_usage`
 
 Emitted once per model call that a `DeepAgentSession.run()` makes, for the
-main agent and for every subagent the `task` tool starts. The session puts a
+main agent and for every subagent the `task` tool starts, and once for the
+repository classification call of the planning stage, which does not go
+through a session (its `thread_id` is `classification:<task key>`). The session puts a
 LangChain callback handler (`harness/deepagents/usage_events.py`) in the run
 config; the config reaches every nested graph, so subagent calls are counted
 under their own `agent` name.

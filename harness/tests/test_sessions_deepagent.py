@@ -1340,6 +1340,69 @@ class TestUsageEventsThroughRealGraph(unittest.TestCase):
         self.assertEqual(task_events[0]["agent"], "main")
         self.assertEqual(task_events[0]["outcome"], "ok")
 
+    def test_run_from_a_pool_worker_keeps_the_stage(self) -> None:
+        """The stages that run agents in parallel call ``run()`` on a worker
+        thread; the events must still carry the stage set on the caller's."""
+        from langchain_core.language_models import BaseChatModel
+        from langchain_core.messages import AIMessage
+        from langchain_core.outputs import ChatGeneration, ChatResult
+
+        from harness import obs
+        from harness.deepagents.session import DeepAgentSession
+        from harness.stages import Stage
+        from harness.threads import ContextThreadPoolExecutor
+
+        class AnsweringModel(BaseChatModel):
+            @property
+            def _llm_type(self) -> str:
+                return "answering"
+
+            def bind_tools(self, tools, **kwargs):
+                return self
+
+            def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+                message = AIMessage(
+                    content="done",
+                    usage_metadata={
+                        "input_tokens": 1,
+                        "output_tokens": 1,
+                        "total_tokens": 2,
+                    },
+                )
+                return ChatResult(generations=[ChatGeneration(message=message)])
+
+        events: list[tuple[str, dict]] = []
+
+        def capture(event: str, **fields: Any) -> None:
+            events.append((event, fields))
+
+        def run_session() -> None:
+            session = DeepAgentSession(
+                events=None,
+                model=AnsweringModel(),
+                thread_id="t-pool",
+                workspace_dir=self.workspace,
+                durable=False,
+            )
+            try:
+                session.run("go")
+            finally:
+                session.close()
+
+        with (
+            patch.object(obs, "log_event", side_effect=capture),
+            obs.timed_stage(Stage.IMPLEMENTATION, run_id="r-7", task_key="T-7"),
+            ContextThreadPoolExecutor(max_workers=1) as executor,
+        ):
+            executor.submit(run_session).result()
+
+        model_events = [f for e, f in events if e == obs.MODEL_USAGE_EVENT]
+        self.assertEqual(len(model_events), 1)
+        self.assertEqual(model_events[0]["harness_stage"], "implementation")
+        self.assertEqual(model_events[0]["harness_run_id"], "r-7")
+        self.assertEqual(model_events[0]["harness_task_key"], "T-7")
+        self.assertEqual(model_events[0]["total_tokens"], 2)
+
 
 class TestRestartRepairOnRealCheckpoint(unittest.TestCase):
     """An in-flight tool call interrupted by a restart must reach the model as
