@@ -134,7 +134,7 @@ def _checkout_tree(path: Path, repo: RepoRecord) -> None:
 
 
 def _restore(
-    repos: Mapping[str, RepoRecord], *, skip_moved: bool = False
+    repos: Mapping[str, RepoRecord], *, after_crash: bool = False
 ) -> list[Exception]:
     """Put the repositories back at their recorded trees. Returns the errors, so
     that one repository's error does not keep the others from being restored."""
@@ -142,8 +142,11 @@ def _restore(
     for name, repo in repos.items():
         try:
             path = _repo_path(name)
-            if skip_moved and _git(path, "rev-parse", "HEAD") != repo.head:
-                continue
+            if after_crash:
+                lock = _git(path, "rev-parse", "--git-path", "index.lock")
+                (path / lock).unlink(missing_ok=True)
+                if _git(path, "rev-parse", "HEAD") != repo.head:
+                    continue
             _checkout_tree(path, repo)
             if _head_and_staged_tree(path) != (repo.head, repo.tree):
                 raise RuntimeError(f"{name} is not at its recorded commit and tree")
@@ -159,8 +162,11 @@ def restore_after_crash(inbox_id: str) -> None:
     the whole change over to the new commit, or refuses to move. A repository whose
     HEAD is not the recorded one had that sync already. Its old tree would undo
     origin's commits, so it is left alone.
+
+    A git command that was killed leaves the lock of the index behind. None of the
+    harness's can be running here, so the lock is removed.
     """
-    if errors := _restore(load_record(inbox_id).repos, skip_moved=True):
+    if errors := _restore(load_record(inbox_id).repos, after_crash=True):
         raise errors[0]
 
 

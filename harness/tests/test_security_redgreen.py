@@ -389,6 +389,8 @@ class TestRedGreen(unittest.TestCase):
                 self.assertEqual((path / "src.txt").read_text("utf-8"), source)
                 self.assertEqual(self._results(), results)
                 self._runs()
+                # What a git command that was killed leaves behind.
+                (path / ".git" / "index.lock").touch()
 
                 restore_after_crash(INBOX)
                 self._assert_intact()
@@ -486,7 +488,7 @@ class TestRedGreen(unittest.TestCase):
         path = self._repo()
         left = self._repo("repo-b") / "left"
         self._crash("_run", _entry(), _entry("repo-b"))
-        (path / ".git" / "index.lock").touch()
+        path.rename(self.workspace / "moved")
         left.touch()
         with self.assertRaises(subprocess.CalledProcessError):
             restore_after_crash(INBOX)
