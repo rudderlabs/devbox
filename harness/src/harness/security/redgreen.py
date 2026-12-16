@@ -207,28 +207,21 @@ def restore_after_crash(inbox_id: str) -> None:
 def _regression_tests(path: Path, entry: Mapping[str, Any]) -> list[str] | None:
     """The reported test files; None without a command, or when one of them is not
     a regular file that the staged change adds or edits."""
-    tests = entry.get("regression_tests")
-    command = entry.get("regression_test_command")
-    if not (isinstance(command, str) and command.strip()):
+    tests = [posixpath.normpath(test) for test in entry.get("regression_tests") or []]
+    command = entry.get("regression_test_command") or ""
+    if not tests or not command.strip():
         return None
-    if not (
-        tests and isinstance(tests, list) and all(isinstance(t, str) for t in tests)
-    ):
-        return None
-    # `:<old mode> <new mode> <old hash> <new hash> <status>`, then the path.
-    fields = _git(
+    changed = _git(
         path,
-        *("diff-index", "--cached", "--raw", "-z", "--no-renames"),
+        *("diff-index", "--cached", "--name-only", "-z", "--no-renames"),
         *("--diff-filter=d", "HEAD"),
     ).split("\0")
-    changed = {
-        name
-        for meta, name in zip(fields[::2], fields[1::2], strict=False)
+    for test in tests:
+        file = path / test
         # Not a symlink or a nested repository.
-        if meta.split()[1].startswith("100")
-    }
-    tests = [posixpath.normpath(test) for test in tests]
-    return tests if changed.issuperset(tests) else None
+        if test not in changed or file.is_symlink() or not file.is_file():
+            return None
+    return tests
 
 
 def _run(path: Path, command: str, log: str) -> int:

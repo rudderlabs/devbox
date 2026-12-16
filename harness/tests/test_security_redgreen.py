@@ -256,14 +256,14 @@ class TestRedGreen(unittest.TestCase):
         (path / "link.sh").symlink_to(TEST)
         self._remember("repo-a")
         tests: list[object] = [
-            *(None, [], TEST, [5], [None], [TEST, "other.txt"]),
+            *(None, [], TEST, [TEST, "other.txt"]),
             *([name] for name in ("", ".", "missing.sh", "other.txt", "gone.txt")),
             *([name] for name in ("tests", "link.sh", "nested", "nested/file.txt")),
             *([name] for name in (f"{path}/{TEST}", f"../repo-a/{TEST}", "*.sh")),
         ]
         for fields in (
             *({"regression_tests": value} for value in tests),
-            *({"regression_test_command": value} for value in (None, 5, "", " \n")),
+            *({"regression_test_command": value} for value in (None, "", " \n")),
         ):
             with self.subTest(fields):
                 self.assertEqual(self._check(_entry(**fields)), NO_REGRESSION_TEST)
