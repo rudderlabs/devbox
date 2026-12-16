@@ -396,6 +396,70 @@ class TestRedGreen(unittest.TestCase):
                 self.assertEqual(self._results(), (1, 0))
                 self._assert_intact()
 
+    def test_files_that_the_fix_untracks_and_ignores_stay(self) -> None:
+        path = self._repo()
+        names = [" config*.env", "conf/é", "link"]
+        config, key, link = (path / name for name in names)
+        key.parent.mkdir()
+        for file in (config, key):
+            file.write_text("committed\n", encoding="utf-8")
+        link.symlink_to("other.txt")
+        _git(path, "--literal-pathspecs", "add", *names)
+        _git(path, "commit", "-q", "-m", "files that should not be tracked")
+
+        (path / ".gitignore").write_text("ignored/\n*.env\nconf/\nlink\n", "utf-8")
+        for file in (config, key):
+            file.write_text("local\n", encoding="utf-8")
+        config.chmod(0o755)
+        link.unlink()
+        link.symlink_to("src.txt")
+        untrack = ("--literal-pathspecs", "rm", "-q", "--cached", *names)
+        _git(path, *untrack)
+        self._remember("repo-a")
+        _git(path, *untrack)
+
+        def assert_kept() -> None:
+            self._assert_intact()
+            for file in (config, key):
+                self.assertEqual(file.read_text(encoding="utf-8"), "local\n")
+            self.assertTrue(os.access(config, os.X_OK))
+            self.assertFalse(os.access(key, os.X_OK))
+            self.assertEqual(os.readlink(link), "src.txt")
+
+        # Each run also writes to one of the files.
+        show = "cat *.env conf/é; readlink link; echo junk > conf/é"
+        for command, message in (
+            (COMMAND, None),
+            ("true", TEST_PASSES_WITHOUT_FIX),
+            ("false", TEST_FAILS_WITH_FIX),
+        ):
+            with self.subTest(command):
+                self.record_json.unlink(missing_ok=True)
+                entry = _entry(regression_test_command=f"{show}; {command}")
+                self.assertEqual(self._check(entry), message)
+                assert_kept()
+        for name, text in (
+            ("red", "committed\ncommitted\nother.txt\n"),
+            ("green", "local\nlocal\nsrc.txt\n"),
+        ):
+            log = self.record_json.with_name(f"repo-a-{name}.log")
+            self.assertEqual(log.read_text(encoding="utf-8"), text)
+        for stop_at, runs_left in (
+            ("_save", 2),
+            ("_run", 2),
+            ("_checkout_tree", 1),
+            ("_restore", 0),
+        ):
+            with self.subTest(stop_at):
+                self.record_json.unlink(missing_ok=True)
+                self._crash(stop_at)
+                self._runs()
+                restore_after_crash(INBOX)
+                assert_kept()
+                self.assertIsNone(self._check())
+                self.assertEqual(self._runs(), runs_left)
+                assert_kept()
+
     def test_a_restore_error_after_a_crash(self) -> None:
         path = self._repo()
         left = self._repo("repo-b") / "left"

@@ -7,6 +7,7 @@ import os
 import posixpath
 import signal
 import subprocess
+import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -42,10 +43,14 @@ RUN_TIMEOUT_SECONDS = 10 * 60
 
 class RepoRecord(BaseModel):
     """One repository: the commit and the staged tree that were tested, and the
-    exit code of each run, None as long as there is no result."""
+    exit code of each run, None as long as there is no result.
+
+    `files_tree` is set when the change stops tracking files that stay on disk as
+    ignored ones. It is `tree` plus these files."""
 
     head: str
     tree: str
+    files_tree: str | None = None
     red_exit_code: int | None = None
     green_exit_code: int | None = None
 
@@ -73,10 +78,17 @@ def _repo_path(name: str) -> Path:
     return repo_checkout_path(name, workspace=WORKSPACE)
 
 
-def _git(path: Path, *args: str) -> str:
+def _git(
+    path: Path,
+    *args: str,
+    input_text: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> str:
     # Without the repository's hooks: a checkout and a write of the index run some.
     hooks_off = ("-c", "core.hooksPath=/dev/null")
-    return run_cmd(["git", "-C", str(path), *hooks_off, *args]).stdout.strip()
+    argv = ["git", "-C", str(path), *hooks_off, *args]
+    # Only the line end: a file name can start with a space.
+    return run_cmd(argv, input_text=input_text, env=env).stdout.rstrip("\n")
 
 
 def _head_and_staged_tree(path: Path) -> tuple[str, str]:
@@ -85,9 +97,37 @@ def _head_and_staged_tree(path: Path) -> tuple[str, str]:
     return _git(path, "rev-parse", "HEAD"), _git(path, "write-tree")
 
 
-def _checkout_tree(path: Path, tree: str) -> None:
-    """Put the index and the files at `tree`. Ignored files stay."""
-    _git(path, "read-tree", "--reset", "-u", tree)
+def _files_tree(path: Path, tree: str) -> str | None:
+    """`tree`, which is staged, plus the files of HEAD that the change made ignored
+    ones; None when there are none.
+
+    The run without the fix puts HEAD's copy over them, so git has to keep theirs.
+    """
+    deleted = _git(
+        path,
+        *("diff-index", "--cached", "--name-only", "--no-renames"),
+        *("--diff-filter=D", "HEAD"),
+    ).split("\n")
+    untracked = set(_git(path, "ls-files", "--others").split("\n"))
+    files = [file for file in deleted if file and file in untracked]
+    if not files:
+        return None
+    # In an index of its own. In the repository's index a crash would leave them
+    # staged, and the commit would track them again.
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {"GIT_INDEX_FILE": f"{tmp}/index"}
+        _git(path, "read-tree", tree, env=env)
+        lines = "".join(f"{file}\n" for file in files)
+        _git(path, "update-index", "--add", "--stdin", input_text=lines, env=env)
+        return _git(path, "write-tree", env=env)
+
+
+def _checkout_tree(path: Path, repo: RepoRecord) -> None:
+    """Put the index and the files at the recorded tree. Ignored files stay."""
+    _git(path, "read-tree", "--reset", "-u", repo.files_tree or repo.tree)
+    if repo.files_tree:
+        # Without -u: the files stay, and are ignored ones again.
+        _git(path, "read-tree", "--reset", repo.tree)
     # The second -f also removes a git repository that a run left behind.
     _git(path, "clean", "-ffdq")
 
@@ -103,7 +143,7 @@ def _restore(
             path = _repo_path(name)
             if skip_moved and _git(path, "rev-parse", "HEAD") != repo.head:
                 continue
-            _checkout_tree(path, repo.tree)
+            _checkout_tree(path, repo)
             if _head_and_staged_tree(path) != (repo.head, repo.tree):
                 raise RuntimeError(f"{name} is not at its recorded commit and tree")
         except Exception as exc:
@@ -198,7 +238,7 @@ def _check_repo(
         return TEST_PASSES_WITHOUT_FIX
 
     if repo.green_exit_code is None:
-        _checkout_tree(path, repo.tree)
+        _checkout_tree(path, repo)
         repo.green_exit_code = _run(path, command, f"{name}-green.log")
         _save(record)
     return None if repo.green_exit_code == 0 else TEST_FAILS_WITH_FIX
@@ -220,10 +260,12 @@ def check_redgreen(
     earlier = load_record(inbox_id).repos
     record = RedGreenRecord(inbox_id=inbox_id)
     for name in names:
-        head, tree = _head_and_staged_tree(_repo_path(name))
+        path = _repo_path(name)
+        head, tree = _head_and_staged_tree(path)
         repo = earlier.get(name)
         if repo is None or (repo.head, repo.tree) != (head, tree):
             repo = RepoRecord(head=head, tree=tree)
+        repo.files_tree = _files_tree(path, tree)
         record.repos[name] = repo
     # Before the first run, so that a restart can bring the fix back.
     _save(record)
