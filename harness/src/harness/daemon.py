@@ -368,8 +368,6 @@ def _emit_round_failure(
     """
     inbox_id = entry["id"]
 
-    # comment / review — the round died before (or part-way through) the agent
-    # posting its replies.
     # Failures ride on agent_error (not agent_response), so "this round broke"
     # never masquerades as a normal reply. CP labels it a round failure with
     # this exception text as its raw detail, and the round's integration
