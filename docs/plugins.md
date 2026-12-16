@@ -669,15 +669,13 @@ class Poc(Plugin):
   not be loaded does not count.
 - **The budget is 60 minutes of wall-clock time**, and the time of an agent
   counts. An agent that still runs when the hook returns is part of the call:
-  the harness waits for it for the rest of the budget.
-- **A hook over its budget is abandoned, not stopped.** It goes on in the
-  sandbox, and so does an agent it has running. It can start no other agent.
+  the harness waits for it for the rest of the budget. A hook over its budget
+  is abandoned, not stopped, and so is an agent it has running.
 - **The sandbox's lifetime is shorter than the budget** unless you raise it:
-  `SANDBOX_TIMEOUT_SECONDS` is 30 minutes by default, counted from when the
-  sandbox is made. A call ends with its sandbox. The control plane then makes
-  a new sandbox on the same volume, up to `MAX_TASK_RETRIES` times for a task
-  (3 by default) before it fails the task, and the hook starts again from
-  nothing. A hook that takes longer than the lifetime never finishes.
+  `SANDBOX_TIMEOUT_SECONDS` is 30 minutes by default. A call ends with its
+  sandbox, and the hook starts again from nothing in the next one. A hook that
+  takes longer than the lifetime never finishes, and the task fails when its
+  retries are used up.
 - **The result is not saved**, so a restart can call the hook again for the
   same phase. Try the PoC anew on every call, and do not run an agent with
   `resume=True`: `before` and `after` are two calls of one hook, and the second
