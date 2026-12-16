@@ -1520,6 +1520,12 @@ class TestWhereTheTaskTextGoes(unittest.TestCase):
         ),
         "repo-a/review-fix": RepoReviewFixOutput(),
     }
+    # The lenses that security mode adds.
+    SECURITY_REVIEW: ClassVar[dict[str, object]] = {
+        f"{repo}/{lens}": ReviewLensOutput()
+        for repo in ("repo-a", "repo-b")
+        for lens in ("security", "over-engineering", "standards-spec")
+    }
 
     def setUp(self) -> None:
         TestProcessOneInboxFile.setUp(self)
@@ -1579,6 +1585,10 @@ class TestWhereTheTaskTextGoes(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
+    def _turn_on_security_mode(self) -> None:
+        os.environ["HARNESS_EXP_SECURITY"] = "true"
+        self.answers |= self.SECURITY_REVIEW
+
     def _answer(self, _build_agent, brief: str, *, label: str, **_kwargs):
         self.briefs.append((label, brief))
         answer = self.answers[label]
@@ -1613,19 +1623,21 @@ class TestWhereTheTaskTextGoes(unittest.TestCase):
                 self.assertEqual(brief.count(assignment_module.SECURITY_RULES), rules)
 
     def test_once_in_each_brief(self) -> None:
-        os.environ["HARNESS_EXP_SECURITY"] = "true"
+        self._turn_on_security_mode()
         self._process()
         self._check_briefs(self.answers, rules=1)
 
     def test_once_in_each_brief_after_a_restart_that_reuses_the_plan(self) -> None:
-        os.environ["HARNESS_EXP_SECURITY"] = "true"
+        self._turn_on_security_mode()
         self.answers |= dict.fromkeys(self.IMPLEMENTATION, RuntimeError("pod died"))
         with self.assertRaises(SystemExit):
             self._process()
         self.briefs.clear()
         self.answers |= self.IMPLEMENTATION
         self._process()
-        self._check_briefs(self.IMPLEMENTATION | self.REVIEW, rules=1)
+        self._check_briefs(
+            self.IMPLEMENTATION | self.REVIEW | self.SECURITY_REVIEW, rules=1
+        )
 
     def test_absent_without_the_flag(self) -> None:
         self._process()
@@ -1663,7 +1675,7 @@ class TestWhereTheTaskTextGoes(unittest.TestCase):
         )
 
     def test_security_mode_keeps_the_task_text_out_of_the_traces(self) -> None:
-        os.environ["HARNESS_EXP_SECURITY"] = "true"
+        self._turn_on_security_mode()
         self._check_traces(with_text=[])
 
     def test_traces_carry_the_task_text_without_the_flag(self) -> None:
@@ -1674,7 +1686,7 @@ class TestWhereTheTaskTextGoes(unittest.TestCase):
     def test_security_mode_names_only_the_type_of_a_failed_assignments_error(
         self,
     ) -> None:
-        os.environ["HARNESS_EXP_SECURITY"] = "true"
+        self._turn_on_security_mode()
         sdk = self._trace()
         self.answers["DeepAgents orientation"] = RuntimeError("Do the thing")
         with (

@@ -3633,6 +3633,44 @@ class TestReviewLoop(unittest.TestCase):
         self.assertIn("finding 10", titles)
         self.assertNotIn("finding 1", titles)
 
+    def test_security_mode_lenses_share_the_cap(self) -> None:
+        """Ten findings over the four lenses that always run in security mode:
+        the cap drops two, and they are low `over-engineering` ones."""
+        severities = {
+            "over-engineering": ["low"] * 3,
+            "standards-spec": ["medium"] * 2,
+            "code-review": ["high"] * 3,
+            "security": ["critical"] * 2,
+        }
+        with patch.dict(os.environ, {"HARNESS_EXP_SECURITY": "true"}):
+            review_data, _impl = self._run(
+                [],
+                lens_outputs={
+                    (1, "config-backend", lens): {
+                        "findings": [
+                            _crit_finding(title=f"{lens} {k}", severity=severity)
+                            for k, severity in enumerate(found)
+                        ],
+                        "summary": "s",
+                    }
+                    for lens, found in severities.items()
+                },
+                fix_scripts=[{"config-backend": {"tree_change": False}}],
+            )
+        self.assertEqual(
+            sorted(lens for (_i, _r, lens, _t, _b) in self.lens_calls),
+            sorted(severities),
+        )
+        iteration = review_data["iterations"][0]
+        self.assertEqual(
+            [(f["severity"], f["lenses"]) for f in iteration["findings"]],
+            [("critical", ["security"])] * 2
+            + [("high", ["code-review"])] * 3
+            + [("medium", ["standards-spec"])] * 2
+            + [("low", ["over-engineering"])],
+        )
+        self.assertEqual(iteration["findings_truncated"], 2)
+
     def test_multi_repo_per_repo_tree_override(self) -> None:
         """Repo A's fix lands (tree changed); repo B claims 'fixed' with no
         tree change → B's decisions are overridden to declined, the loop
@@ -3756,6 +3794,35 @@ class TestLensSelectionUnit(unittest.TestCase):
             lenses,
             ["code-review", "bug-hunter", "bird-eye", "security", "code-quality"],
         )
+
+    def test_security_mode_adds_three_lenses_to_the_planned_ones(self) -> None:
+        mode = ["over-engineering", "standards-spec"]
+        base_only = ["code-review", "security", *mode]
+        with patch.dict(os.environ, {"HARNESS_EXP_SECURITY": "true"}):
+            self.assertEqual(self.review.lens_set_for_repo(None), base_only)
+            for planned, expected in (
+                ([], base_only),
+                (["security", *mode], base_only),
+                (
+                    ["code-quality", "bug-hunter"],
+                    ["code-review", "bug-hunter", "security", "code-quality", *mode],
+                ),
+            ):
+                with self.subTest(planned):
+                    lenses = self.review.lens_set_for_repo({
+                        "additional_review_lenses": planned
+                    })
+                    self.assertEqual(lenses, expected)
+
+    def test_security_mode_lenses_never_run_outside_it(self) -> None:
+        lenses = self.review.lens_set_for_repo({
+            "additional_review_lenses": [
+                "over-engineering",
+                "standards-spec",
+                "bird-eye",
+            ]
+        })
+        self.assertEqual(lenses, ["code-review", "bird-eye"])
 
     def test_rank_and_cap_orders_strongest_first_without_folding(self) -> None:
         """Ranking is severity then confidence; nothing is merged, even

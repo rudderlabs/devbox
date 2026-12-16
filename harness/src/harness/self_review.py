@@ -7,8 +7,10 @@ Each iteration the HARNESS — not a coordinator model — dispatches one
 set per repository is deterministic:
 
 - `code-review` always runs;
-- every other lens (`bug-hunter`, `bird-eye`, `security`, `code-quality`)
-  runs only when the planner flagged it in the plan repo's `additional_review_lenses`.
+- `bug-hunter`, `bird-eye`, `security` and `code-quality` run when the planner
+  flagged them in the plan repo's `additional_review_lenses`;
+- in security mode `security` always runs, and so do `over-engineering` and
+  `standards-spec`, which never run outside it.
 
 Every lens agent gets its own thread (`review:<inbox_id>:iter-<i>:<repo>:
 <lens>`), never the implementer's or another lens's, so the adversarial pass
@@ -92,6 +94,7 @@ from harness.schemas.common import (
     GROUNDING_SEVERITIES,
     OPTIONAL_REVIEW_LENSES,
     REVIEW_SEVERITIES,
+    SECURITY_MODE_REVIEW_LENSES,
 )
 from harness.stages import Stage
 from harness.tracing import trace_span, traced_stage
@@ -146,19 +149,25 @@ _FINDINGS_CAP_PER_REPO = 8
 def lens_set_for_repo(plan_repo: Mapping[str, Any] | None) -> list[str]:
     """The deterministic lens set for one repository.
 
-    `code-review` always runs; every other lens (`bug-hunter`, `bird-eye`,
-    `security`, `code-quality`) runs only when the planner flagged it in the
-    plan repo's `additional_review_lenses`. Dispatch order is canonical
-    (`OPTIONAL_REVIEW_LENSES`), independent of the planner's ordering.
+    `code-review` always runs; the optional lenses run when the planner flagged
+    them in the plan repo's `additional_review_lenses`. Security mode adds
+    `security` and `SECURITY_MODE_REVIEW_LENSES`, whatever the plan says.
+    Dispatch order is canonical (`REVIEW_LENSES`), independent of the planner's
+    ordering.
     """
-    planned = {
+    wanted = {
         lens
         for lens in ((plan_repo or {}).get("additional_review_lenses") or [])
         if isinstance(lens, str)
     }
+    mode_lenses: tuple[str, ...] = ()
+    if security_mode_enabled():
+        wanted.add("security")
+        mode_lenses = SECURITY_MODE_REVIEW_LENSES
     return [
         *BASE_REVIEW_LENSES,
-        *(lens for lens in OPTIONAL_REVIEW_LENSES if lens in planned),
+        *(lens for lens in OPTIONAL_REVIEW_LENSES if lens in wanted),
+        *mode_lenses,
     ]
 
 
