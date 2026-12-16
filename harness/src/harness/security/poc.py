@@ -12,9 +12,10 @@ from harness.plan_utils import repo_checkout_path
 from harness.plugins import PluginRegistry, PocRepo, TaskInfo, call_security_poc
 from harness.security.redgreen import UNTESTED_CHANGE, tested_change
 
+# Not "nothing was committed": after a restart an agent may have done so.
 COULD_NOT_REPRODUCE = (
     "❌ **Task failed.** Could not reproduce: the proof of concept did not show the "
-    "problem in the code without a fix, so nothing was committed."
+    "problem in the code without a fix."
 )
 STILL_EXPLOITABLE = (
     "❌ **Task failed.** Still exploitable: the proof of concept still works with "
