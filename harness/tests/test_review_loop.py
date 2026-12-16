@@ -1442,6 +1442,51 @@ class TestReviewLoop(unittest.TestCase):
                 plan_data=plan,
             )
 
+    def test_security_mode_fails_without_the_security_lens(self) -> None:
+        """In security mode a crashed `security` lens fails the review, whatever
+        the other lenses did. A retry runs only the lenses that crashed."""
+        for failed in (["security"], ["code-review", "security"]):
+            inbox_id = f"inbox-{len(failed)}"
+            with (
+                self.subTest(failed),
+                patch.dict(os.environ, {"HARNESS_EXP_SECURITY": "true"}),
+            ):
+                with self.assertRaises(RuntimeError) as raised:
+                    self._run(
+                        [],
+                        inbox_id=inbox_id,
+                        lens_outputs={
+                            (1, "config-backend", lens): RAISE_FIX for lens in failed
+                        },
+                    )
+                # The whole message: nothing from the lens's own exception.
+                self.assertEqual(
+                    str(raised.exception),
+                    "the `security` review lens failed for repo(s) "
+                    f"['config-backend'] on iteration 1 ({len(failed)}/4 dispatched "
+                    "lens worker(s) failed); not approving without it",
+                )
+                review_data, _impl = self._run([], inbox_id=inbox_id)
+                self.assertCountEqual([c[2] for c in self.lens_calls], failed)
+                self.assertEqual(review_data["final_verdict"], "approved")
+
+    def test_one_other_failed_lens_is_still_approved(self) -> None:
+        """Only security mode needs the `security` lens, and only that one."""
+        plan = _plan_data()
+        plan["repos"][0]["additional_review_lenses"] = ["security"]
+        for flag, failed in (("true", "code-review"), ("false", "security")):
+            with (
+                self.subTest(flag),
+                patch.dict(os.environ, {"HARNESS_EXP_SECURITY": flag}),
+            ):
+                review_data, _impl = self._run(
+                    [],
+                    inbox_id=f"inbox-{flag}",
+                    plan_data=plan,
+                    lens_outputs={(1, "config-backend", failed): RAISE_FIX},
+                )
+                self.assertEqual(review_data["final_verdict"], "approved")
+
     def test_merge_agent_dropping_one_repo_raises(self) -> None:
         """Per-repo reconciliation: a repo whose lenses reported findings must
         still have findings after the merge."""

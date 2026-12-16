@@ -49,7 +49,8 @@ iterations. Gated by `HARNESS_REVIEW_ENABLED` (default on).
 
 Failure policy: a lens worker failure degrades to an empty result for that
 lens — unless every dispatched pair failed, which raises (zero adversarial
-coverage must not read as approval — checked per repo); a fix worker failure
+coverage must not read as approval — checked per repo; in security mode a repo
+whose `security` lens failed has no coverage either); a fix worker failure
 degrades to synthesized declined decisions for that repo and the loop keeps
 going so the repo is re-dispatched (a crash is not a decline); a failed fold
 into implementation.json ends the loop with the findings marked `fix_failed`;
@@ -1858,7 +1859,7 @@ def _review_pass(
     """One review fan-out: every (repo, lens) pair without a cached output in
     parallel, merged with the cached ones into a validated, id-stamped
     iteration record. Returns `(iter_data, lens_failures)`; raises when any
-    repo lost its entire lens set.
+    repo lost its entire lens set or, in security mode, its `security` lens.
 
     `state` is the live "reviewing" checkpoint: `state["review"]["outputs"]`
     holds the outputs already landed (this pass appends to it as agents
@@ -1877,7 +1878,8 @@ def _review_pass(
         else:
             pending.append((entry, lens))
     lens_failures = 0
-    lens_failures_by_repo: dict[str, int] = {}
+    failed_lenses: dict[str, set[str]] = {}
+    security_mode = security_mode_enabled()
 
     with trace_span(
         "agent-review",
@@ -1933,13 +1935,12 @@ def _review_pass(
                         output = future.result()
                     except Exception as exc:  # degrade per lens
                         lens_failures += 1
-                        lens_failures_by_repo[name] = (
-                            lens_failures_by_repo.get(name, 0) + 1
-                        )
+                        failed_lenses.setdefault(name, set()).add(lens)
+                        needed = security_mode and lens == "security"
                         print(
                             f"warning: review lens {name}/{lens} failed on "
                             f"iteration {i}: {type(exc).__name__}: {exc}; "
-                            f"continuing without it"
+                            f"{'not approving' if needed else 'continuing'} without it"
                         )
                         results.append((
                             name,
@@ -1977,17 +1978,26 @@ def _review_pass(
     # Zero adversarial coverage must never read as an approval — checked
     # per repo, not just globally: a repo whose entire lens set died would
     # otherwise contribute no findings and read as "clean" while its
-    # siblings' results carried the iteration to approve.
+    # siblings' results carried the iteration to approve. Security mode
+    # promises the `security` lens, so there losing that one is enough.
     uncovered_repos = sorted(
         name
         for name, lenses in lens_dispatch.items()
-        if lenses and lens_failures_by_repo.get(name, 0) == len(lenses)
+        if lenses
+        and failed_lenses.get(name, set()).issuperset(
+            ["security"] if security_mode else lenses
+        )
     )
     if uncovered_repos:
+        lost, why = (
+            ("the `security` review lens", "without it")
+            if security_mode
+            else ("every review lens", "on zero coverage")
+        )
         raise RuntimeError(
-            f"every review lens failed for repo(s) {uncovered_repos} on "
+            f"{lost} failed for repo(s) {uncovered_repos} on "
             f"iteration {i} ({lens_failures}/{len(pending)} dispatched lens "
-            f"worker(s) failed); not approving on zero coverage"
+            f"worker(s) failed); not approving {why}"
         )
     # as_completed order is nondeterministic; sort so the composed
     # artifact (summary order, rank tie-breaks, finding ids) is stable.
