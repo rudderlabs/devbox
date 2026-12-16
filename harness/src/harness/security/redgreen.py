@@ -150,13 +150,13 @@ def _regression_tests(path: Path, entry: Mapping[str, Any]) -> list[str] | None:
     return tests if changed.issuperset(tests) else None
 
 
-def _run(path: Path, command: str, log: Path) -> int:
+def _run(path: Path, command: str, log: str) -> int:
     """The command's exit code. A timeout raises.
 
     The shell, directory and environment are those of the agent that reported the
     command. The output goes only to `log`, as it can quote the ticket.
     """
-    with log.open("wb") as output:
+    with REDGREEN_JSON.with_name(log).open("wb") as output:
         process = subprocess.Popen(
             command,
             shell=True,
@@ -192,16 +192,14 @@ def _check_repo(
     if repo.red_exit_code is None:
         _git(path, "read-tree", "--reset", "-u", "HEAD")
         _git(path, "--literal-pathspecs", "checkout", repo.tree, "--", *tests)
-        log = REDGREEN_JSON.with_name(f"{name}-red.log")
-        repo.red_exit_code = _run(path, command, log)
+        repo.red_exit_code = _run(path, command, f"{name}-red.log")
         _save(record)
     if repo.red_exit_code == 0:
         return TEST_PASSES_WITHOUT_FIX
 
     if repo.green_exit_code is None:
         _checkout_tree(path, repo.tree)
-        log = REDGREEN_JSON.with_name(f"{name}-green.log")
-        repo.green_exit_code = _run(path, command, log)
+        repo.green_exit_code = _run(path, command, f"{name}-green.log")
         _save(record)
     return None if repo.green_exit_code == 0 else TEST_FAILS_WITH_FIX
 
