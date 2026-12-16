@@ -498,8 +498,9 @@ describe("TaskProcessorService", () => {
       ]);
     });
 
-    it("threads experimental flags from task metadata into sandbox creation", async () => {
+    it("threads experimental flags from task metadata and key prefix into sandbox creation", async () => {
       const task = makeTask({
+        key: "OPS-1",
         sandboxId: null,
         metadata: { experimentalFlags: ["FAST_PATH", "lower", "TRACE2"] },
       });
@@ -510,22 +511,9 @@ describe("TaskProcessorService", () => {
       await service.stop();
 
       expect(createSandboxWithPvc).toHaveBeenCalledWith(
-        expect.objectContaining({ experimentalFlags: ["FAST_PATH", "TRACE2"] }),
+        expect.objectContaining({ experimentalFlags: ["FAST_PATH", "TRACE2", "FOO"] }),
       );
-    });
-
-    it("adds the task key prefix's flag at sandbox creation, leaving the metadata alone", async () => {
-      const task = makeTask({ key: "OPS-1", metadata: { experimentalFlags: ["FAST_PATH"] } });
-      claimNext.mockResolvedValueOnce(task).mockResolvedValue(null);
-
-      service.start();
-      await waitFor(() => createSandboxWithPvc.mock.calls.length > 0);
-      await service.stop();
-
-      expect(createSandboxWithPvc).toHaveBeenCalledWith(
-        expect.objectContaining({ experimentalFlags: ["FAST_PATH", "FOO"] }),
-      );
-      expect(task.metadata).toEqual({ experimentalFlags: ["FAST_PATH"] });
+      expect(task.metadata).toEqual({ experimentalFlags: ["FAST_PATH", "lower", "TRACE2"] });
     });
 
     it("calls closeSandboxAndDeletePvc when ownership was lost after create", async () => {
@@ -1164,8 +1152,9 @@ describe("TaskProcessorService", () => {
       expect(sweepUndelivered).not.toHaveBeenCalled();
     });
 
-    it("threads task metadata experimental flags when recreating from PVC", async () => {
+    it("threads task metadata and key prefix experimental flags when recreating from PVC", async () => {
       const task = makeTask({
+        key: "OPS-1",
         sandboxId: null,
         pvcName: "pvc-1",
         metadata: { experimentalFlags: ["FAST_PATH", "bad-name"] },
@@ -1177,26 +1166,9 @@ describe("TaskProcessorService", () => {
       await service.stop();
 
       expect(createSandboxFromExistingPvc).toHaveBeenCalledWith(
-        expect.objectContaining({ experimentalFlags: ["FAST_PATH"] }),
-      );
-    });
-
-    it("adds the task key prefix's flag when recreating from PVC, leaving the metadata alone", async () => {
-      const task = makeTask({
-        key: "OPS-1",
-        pvcName: "pvc-1",
-        metadata: { experimentalFlags: ["FAST_PATH"] },
-      });
-      claimNext.mockResolvedValueOnce(task).mockResolvedValue(null);
-
-      service.start();
-      await waitFor(() => createSandboxFromExistingPvc.mock.calls.length > 0);
-      await service.stop();
-
-      expect(createSandboxFromExistingPvc).toHaveBeenCalledWith(
         expect.objectContaining({ experimentalFlags: ["FAST_PATH", "FOO"] }),
       );
-      expect(task.metadata).toEqual({ experimentalFlags: ["FAST_PATH"] });
+      expect(task.metadata).toEqual({ experimentalFlags: ["FAST_PATH", "bad-name"] });
     });
 
     it("releases the lease and retries on the next tick when create defers transiently", async () => {

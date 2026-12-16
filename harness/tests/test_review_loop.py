@@ -1281,6 +1281,18 @@ class TestReviewLoop(unittest.TestCase):
             "or it asks for a human decision rather than a code change", brief
         )
 
+    def test_fix_brief_says_where_the_decline_reason_appears(self) -> None:
+        for flag, place in (
+            ({}, "the PR body"),
+            ({"HARNESS_EXP_SECURITY": "true"}, "the task's completion message"),
+        ):
+            with self.subTest(place), patch.dict(os.environ, flag):
+                self._run([[_crit_finding()], []], fix_scripts=[{"config-backend": {}}])
+                self.assertIn(
+                    f" Your reason appears verbatim in {place} for human adjudication.",
+                    self.fix_calls[0][2],
+                )
+
     def test_ungrounded_critical_demoted_not_fatal(self) -> None:
         """A critical/high finding without file+line is a legal strict-schema
         lens response; the harness demotes it to medium instead of letting the
@@ -1441,6 +1453,51 @@ class TestReviewLoop(unittest.TestCase):
                 impl_data=impl,
                 plan_data=plan,
             )
+
+    def test_security_mode_fails_without_the_security_lens(self) -> None:
+        """In security mode a crashed `security` lens fails the review, whatever
+        the other lenses did. A retry runs only the lenses that crashed."""
+        for failed in (["security"], ["code-review", "security"]):
+            inbox_id = f"inbox-{len(failed)}"
+            with (
+                self.subTest(failed),
+                patch.dict(os.environ, {"HARNESS_EXP_SECURITY": "true"}),
+            ):
+                with self.assertRaises(RuntimeError) as raised:
+                    self._run(
+                        [],
+                        inbox_id=inbox_id,
+                        lens_outputs={
+                            (1, "config-backend", lens): RAISE_FIX for lens in failed
+                        },
+                    )
+                # The whole message: nothing from the lens's own exception.
+                self.assertEqual(
+                    str(raised.exception),
+                    "the `security` review lens failed for repo(s) "
+                    f"['config-backend'] on iteration 1 ({len(failed)}/4 dispatched "
+                    "lens worker(s) failed); not approving without it",
+                )
+                review_data, _impl = self._run([], inbox_id=inbox_id)
+                self.assertCountEqual([c[2] for c in self.lens_calls], failed)
+                self.assertEqual(review_data["final_verdict"], "approved")
+
+    def test_one_other_failed_lens_is_still_approved(self) -> None:
+        """Only security mode needs the `security` lens, and only that one."""
+        plan = _plan_data()
+        plan["repos"][0]["additional_review_lenses"] = ["security"]
+        for flag, failed in (("true", "code-review"), ("false", "security")):
+            with (
+                self.subTest(flag),
+                patch.dict(os.environ, {"HARNESS_EXP_SECURITY": flag}),
+            ):
+                review_data, _impl = self._run(
+                    [],
+                    inbox_id=f"inbox-{flag}",
+                    plan_data=plan,
+                    lens_outputs={(1, "config-backend", failed): RAISE_FIX},
+                )
+                self.assertEqual(review_data["final_verdict"], "approved")
 
     def test_merge_agent_dropping_one_repo_raises(self) -> None:
         """Per-repo reconciliation: a repo whose lenses reported findings must
@@ -1949,6 +2006,7 @@ class TestReviewLoop(unittest.TestCase):
         self.assertEqual(review_data["termination_reason"], "scope_lost")
         self.assertEqual(review_data["final_verdict"], "loop_exhausted")
         self.assertIn("removed every change", impl["repos"][0]["pr_body"])
+        self.assertIn("verify this PR's diff is complete", impl["repos"][0]["pr_body"])
 
     def test_changed_files_git_failure_degrades(self) -> None:
         review_data, impl = self._run(
@@ -3642,23 +3700,16 @@ class TestReviewLoop(unittest.TestCase):
             "code-review": ["high"] * 3,
             "security": ["critical"] * 2,
         }
-        impl = _impl_data()
-        impl["repos"][0] |= {"name": "repo-a", "path": "/workspace/repo-a"}
         with patch.dict(os.environ, {"HARNESS_EXP_SECURITY": "true"}):
             review_data, _impl = self._run(
                 [],
-                impl_data=impl,
                 lens_outputs={
-                    (1, "repo-a", lens): {
-                        "findings": [
-                            _crit_finding(title=f"{lens} {k}", severity=severity)
-                            for k, severity in enumerate(found)
-                        ],
-                        "summary": "s",
+                    (1, "config-backend", lens): {
+                        "findings": [_crit_finding(severity=s) for s in found]
                     }
                     for lens, found in severities.items()
                 },
-                fix_scripts=[{"repo-a": {"tree_change": False}}],
+                fix_scripts=[{"config-backend": {"tree_change": False}}],
             )
         iteration = review_data["iterations"][0]
         self.assertEqual(

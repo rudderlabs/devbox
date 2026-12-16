@@ -49,7 +49,8 @@ iterations. Gated by `HARNESS_REVIEW_ENABLED` (default on).
 
 Failure policy: a lens worker failure degrades to an empty result for that
 lens — unless every dispatched pair failed, which raises (zero adversarial
-coverage must not read as approval — checked per repo); a fix worker failure
+coverage must not read as approval — checked per repo; in security mode a repo
+whose `security` lens failed has no coverage either); a fix worker failure
 degrades to synthesized declined decisions for that repo and the loop keeps
 going so the repo is re-dispatched (a crash is not a decline); a failed fold
 into implementation.json ends the loop with the findings marked `fix_failed`;
@@ -367,6 +368,9 @@ def assemble_fix_brief(
     account = _defang(
         json.dumps({"summary": current_summary, "design_notes": design_notes}, indent=2)
     )
+    reason_place = (
+        "the task's completion message" if security_mode_enabled() else "the PR body"
+    )
     return "\n".join([
         "<harness_context>",
         f"<task>{task}</task>",
@@ -418,7 +422,7 @@ def assemble_fix_brief(
             "is riskier than the issue, or it asks for a human decision "
             "rather than a code change). Do not decline on severity alone — a "
             "`medium` or `low` finding that is real and cheap to fix should be "
-            "fixed. Your reason appears verbatim in the PR body for human "
+            f"fixed. Your reason appears verbatim in {reason_place} for human "
             "adjudication."
         ),
         "",
@@ -1304,6 +1308,30 @@ def _disabled_review_data(
     )
 
 
+def review_run_notes(review_data: Mapping[str, Any]) -> list[str]:
+    """Warnings about the review run itself. Fixed text and iteration numbers:
+    nothing from a finding goes in."""
+    notes = []
+    mutated = [
+        str(n)
+        for n, iteration in enumerate(review_data["iterations"], start=1)
+        if iteration.get("working_tree_mutated")
+    ]
+    if mutated:
+        notes.append(
+            "Review lens agents modified the working tree in iteration(s) "
+            f"{', '.join(mutated)} — inspect the diff for reviewer-introduced changes."
+        )
+    if review_data["termination_reason"] == "scope_lost":
+        # Security mode opens no PR.
+        diff = "the diff" if security_mode_enabled() else "this PR's diff"
+        notes.append(
+            "A review or review-fix pass removed every change in at least one "
+            f"repository of this run; verify {diff} is complete."
+        )
+    return notes
+
+
 def _annotate_pr_bodies(
     impl_data: dict[str, Any],
     unresolved: list[dict[str, Any]],
@@ -1828,7 +1856,6 @@ def _load_review_resume(inbox_id: str, max_iters: int) -> dict[str, Any] | None:
             "declined_context": declined_context,
             "settled_repos": set(state.get("settled_repos") or []),
             "settled_declines": settled_declines,
-            "mutated_iterations": list(state.get("mutated_iterations") or []),
         }
     except Exception as exc:
         print(
@@ -1858,7 +1885,7 @@ def _review_pass(
     """One review fan-out: every (repo, lens) pair without a cached output in
     parallel, merged with the cached ones into a validated, id-stamped
     iteration record. Returns `(iter_data, lens_failures)`; raises when any
-    repo lost its entire lens set.
+    repo lost its entire lens set or, in security mode, its `security` lens.
 
     `state` is the live "reviewing" checkpoint: `state["review"]["outputs"]`
     holds the outputs already landed (this pass appends to it as agents
@@ -1877,7 +1904,8 @@ def _review_pass(
         else:
             pending.append((entry, lens))
     lens_failures = 0
-    lens_failures_by_repo: dict[str, int] = {}
+    failed_lenses: dict[str, set[str]] = {}
+    security_mode = security_mode_enabled()
 
     with trace_span(
         "agent-review",
@@ -1933,13 +1961,12 @@ def _review_pass(
                         output = future.result()
                     except Exception as exc:  # degrade per lens
                         lens_failures += 1
-                        lens_failures_by_repo[name] = (
-                            lens_failures_by_repo.get(name, 0) + 1
-                        )
+                        failed_lenses.setdefault(name, set()).add(lens)
+                        needed = security_mode and lens == "security"
                         print(
                             f"warning: review lens {name}/{lens} failed on "
                             f"iteration {i}: {type(exc).__name__}: {exc}; "
-                            f"continuing without it"
+                            f"{'not approving' if needed else 'continuing'} without it"
                         )
                         results.append((
                             name,
@@ -1977,17 +2004,26 @@ def _review_pass(
     # Zero adversarial coverage must never read as an approval — checked
     # per repo, not just globally: a repo whose entire lens set died would
     # otherwise contribute no findings and read as "clean" while its
-    # siblings' results carried the iteration to approve.
+    # siblings' results carried the iteration to approve. Security mode
+    # promises the `security` lens, so there losing that one is enough.
     uncovered_repos = sorted(
         name
         for name, lenses in lens_dispatch.items()
-        if lenses and lens_failures_by_repo.get(name, 0) == len(lenses)
+        if lenses
+        and failed_lenses.get(name, set()).issuperset(
+            ["security"] if security_mode else lenses
+        )
     )
     if uncovered_repos:
+        lost, why = (
+            ("the `security` review lens", "without it")
+            if security_mode
+            else ("every review lens", "on zero coverage")
+        )
         raise RuntimeError(
-            f"every review lens failed for repo(s) {uncovered_repos} on "
+            f"{lost} failed for repo(s) {uncovered_repos} on "
             f"iteration {i} ({lens_failures}/{len(pending)} dispatched lens "
-            f"worker(s) failed); not approving on zero coverage"
+            f"worker(s) failed); not approving {why}"
         )
     # as_completed order is nondeterministic; sort so the composed
     # artifact (summary order, rank tie-breaks, finding ids) is stable.
@@ -2124,7 +2160,6 @@ def _run_review_iterations(
     # so a later re-raise carries the implementer's rationale forward instead
     # of harness boilerplate.
     settled_declines: dict[str, list[dict[str, Any]]] = {}
-    mutated_iterations: list[int] = []
     start_iter = 1
     if resume is not None:
         iterations = list(resume["iterations"])
@@ -2132,7 +2167,6 @@ def _run_review_iterations(
         declined_context = list(resume["declined_context"])
         settled_repos = set(resume["settled_repos"])
         settled_declines = dict(resume["settled_declines"])
-        mutated_iterations = list(resume["mutated_iterations"])
         start_iter = resume["iteration"] + (1 if resume["phase"] == "done" else 0)
 
     def _checkpoint(
@@ -2150,7 +2184,6 @@ def _run_review_iterations(
             "declined_context": declined_context,
             "settled_repos": sorted(settled_repos),
             "settled_declines": settled_declines,
-            "mutated_iterations": mutated_iterations,
             "fix_iterations": fix_iterations,
             "fix": fix,
             "review": review,
@@ -2350,7 +2383,6 @@ def _run_review_iterations(
                     f"untouched; flagging the iteration record"
                 )
                 iter_data["working_tree_mutated"] = True
-                mutated_iterations.append(i)
                 # The commit stage stages whatever is in the tree; keep the
                 # record honest about what that now is.
                 impl_data = refresh_changed_files(impl_data)
@@ -2788,19 +2820,9 @@ def _run_review_iterations(
     )
     validate_self_review(review_data)
 
-    notes = []
-    if mutated_iterations:
-        notes.append(
-            "Review lens agents modified the working tree in iteration(s) "
-            f"{', '.join(str(n) for n in mutated_iterations)} — inspect the diff "
-            "for reviewer-introduced changes."
-        )
-    if termination == "scope_lost":
-        notes.append(
-            "A review or review-fix pass removed every change in at least one "
-            "repository of this run; verify this PR's diff is complete."
-        )
-    impl_data = _annotate_pr_bodies(impl_data, unresolved, notes)
+    impl_data = _annotate_pr_bodies(
+        impl_data, unresolved, review_run_notes(review_data)
+    )
     write_json(IMPLEMENTATION_JSON, impl_data)
 
     write_json(REVIEW_JSON, review_data)
