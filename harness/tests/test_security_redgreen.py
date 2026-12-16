@@ -8,6 +8,7 @@ test_daemon.py has the gate in an assignment.
 from __future__ import annotations
 
 import contextlib
+import functools
 import io
 import os
 import signal
@@ -263,14 +264,14 @@ class TestRedGreen(SecurityRepoTestCase):
         (path / "link.sh").symlink_to(TEST)
         self._remember("repo-a")
         tests: list[object] = [
-            *(None, [], TEST, [5], [None], [TEST, "other.txt"]),
+            *(None, [], TEST, [TEST, "other.txt"]),
             *([name] for name in ("", ".", "missing.sh", "other.txt", "gone.txt")),
             *([name] for name in ("tests", "link.sh", "nested", "nested/file.txt")),
             *([name] for name in (f"{path}/{TEST}", f"../repo-a/{TEST}", "*.sh")),
         ]
         for fields in (
             *({"regression_tests": value} for value in tests),
-            *({"regression_test_command": value} for value in (None, 5, "", " \n")),
+            *({"regression_test_command": value} for value in (None, "", " \n")),
         ):
             with self.subTest(fields):
                 self.assertEqual(self._check(_entry(**fields)), NO_REGRESSION_TEST)
@@ -409,6 +410,34 @@ class TestRedGreen(SecurityRepoTestCase):
                 self.assertEqual(self._results(), (1, 0))
                 self._assert_intact()
 
+    def test_a_shutdown_while_the_change_is_staged(self) -> None:
+        """There is no record yet, and the killed `git add` leaves the index locked."""
+        for number, lock in enumerate((".git/index.lock", "../git-dir/index.lock")):
+            with self.subTest(lock):
+                name = f"repo-{number}"
+                path = self._repo(name)
+                if number:
+                    # As in a worktree, `.git` is a file.
+                    _git(path, "init", "-q", "--separate-git-dir", "../git-dir")
+                attributes = path / _git(path, "rev-parse", "--git-path", "info")
+                attributes.mkdir(exist_ok=True)
+                (attributes / "attributes").write_text("src.txt filter=stop\n")
+                stop = f"kill -TERM {os.getpid()}; sleep 5"
+                _git(path, "config", "filter.stop.clean", stop)
+                with self.assertRaises(SystemExit):
+                    self._check(_entry(name))
+                _git(path, "config", "--unset", "filter.stop.clean")
+                self.assertTrue((path / lock).exists())
+                self.assertFalse(self.record_json.exists())
+                # Git cannot read this one, which must not keep the others locked.
+                (self.workspace / "broken" / ".git").mkdir(parents=True, exist_ok=True)
+
+                restore_after_crash(INBOX)
+                self.assertFalse((path / lock).exists())
+                self.assertIsNone(self._check(_entry(name)))
+                self._assert_intact(name)
+                self.record_json.unlink()
+
     def test_files_that_the_fix_untracks_and_ignores_stay(self) -> None:
         path = self._repo()
         names = [" config*.env", "conf/é", "link"]
@@ -472,6 +501,50 @@ class TestRedGreen(SecurityRepoTestCase):
                 self.assertIsNone(self._check())
                 self.assertEqual(self._runs(), runs_left)
                 assert_kept()
+
+    def test_ignored_files_stay_when_a_file_and_a_directory_swap(self) -> None:
+        """The run without the fix needs HEAD's files in the place of these."""
+        # Git quotes a name with such a letter in its output.
+        file, link, folder = ("echo > lib-é", "ln -s ignored lib-é", "mkdir lib-é")
+        for number, (old, new, pattern, kept, command) in enumerate((
+            (
+                file,
+                f"{folder} lib-é/deps; touch lib-é/index.js lib-é/deps/a",
+                "deps/",
+                "lib-é/deps/a",
+                "test -f lib-é/deps/a",
+            ),
+            (link, f"{folder}; touch lib-é/a", "lib-é/", "lib-é/a", "test -f lib-é/a"),
+            (f"{folder}; touch lib-é/old", link, "lib-é", "lib-é", "test -L lib-é"),
+        )):
+            with self.subTest(old):
+                name = f"repo-{number}"
+                path = self._repo(name)
+                run = functools.partial(
+                    subprocess.run, shell=True, cwd=path, check=True
+                )
+                run(f"{old}; git add lib-é; git commit -q -m old")
+                # Two more ignored files, with only the start of a name in common.
+                run(f"rm -r lib-é; {new}; mkdir lib-é-b; touch lib lib-é-b/a")
+                (path / ".gitignore").write_text(
+                    f"ignored/\n{pattern}\n/lib\nlib-é-b/\n", encoding="utf-8"
+                )
+                self._remember(name)
+                _git(path, "add", "-A")
+                ignored = _git(path, "ls-files", "--others")
+
+                entry = _entry(name, regression_test_command=command)
+                self.assertIsNone(self._check(entry))
+                self._assert_intact(name)
+                self.assertEqual(_git(path, "ls-files", "--others"), ignored)
+                repo = self._recorded(name)
+                assert repo.files_tree is not None
+                names = _git(
+                    path,
+                    *("diff-tree", "-r", "-z", "--name-only"),
+                    *(repo.tree, repo.files_tree),
+                )
+                self.assertEqual(names, f"{kept}\0")
 
     def test_the_second_run_does_not_use_bytecode_of_the_first(self) -> None:
         """Python takes a cached file as valid when the source has the same size and

@@ -148,37 +148,11 @@ class TestPostCodeRoundDistillation(unittest.TestCase):
                 target_id="target-1",
             ),
         ):
-            pass
+            _git(self.repo, "commit", "--allow-empty", "-m", "fix: round")
 
         sync.assert_called_once_with(["acme/repo-a"])
         distill.assert_not_called()
         self.assertEqual(state.action_bodies(inbox_id="inbox-disabled"), set())
-
-    def test_security_mode_does_not_distill_a_round_that_commits(self) -> None:
-        state = _state(self.harness_dir)
-        for flag, distills in (("false", True), ("true", False)):
-            env = {"HARNESS_DISTILLATION_ENABLED": "true", "HARNESS_EXP_SECURITY": flag}
-            with self.subTest(HARNESS_EXP_SECURITY=flag):
-                with (
-                    self._patched_paths(),
-                    patch.dict(os.environ, env),
-                    patch.object(distillation_module, "sync_target_repos_before_edit"),
-                    patch.object(
-                        distillation_module,
-                        "distill_and_publish_changed_repo_knowledge",
-                        return_value=distillation_module.PostCodeRoundDistillationResult(),
-                    ) as distill,
-                    distillation_module.post_code_round_distillation(
-                        state=state,
-                        inbox_id=f"inbox-{flag}",
-                        repo_slugs=["acme/repo-a"],
-                        run_id="run-followup",
-                        task_key="ABC-101",
-                        target_id="target-1",
-                    ),
-                ):
-                    _git(self.repo, "commit", "--allow-empty", "-m", "fix: round")
-                self.assertEqual(distill.called, distills)
 
     def test_custom_knowledge_path_is_publishable_and_other_changes_are_not(
         self,

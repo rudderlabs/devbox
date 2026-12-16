@@ -4,6 +4,7 @@ and the check that only the change it tested is committed."""
 from __future__ import annotations
 
 import contextlib
+import itertools
 import os
 import posixpath
 import signal
@@ -58,8 +59,8 @@ class RepoRecord(BaseModel):
     """One repository: the commit and the staged tree that were tested, and the
     exit code of each run, None as long as there is no result.
 
-    `files_tree` is set when the change stops tracking files that stay on disk as
-    ignored ones. It is `tree` plus these files."""
+    `files_tree` is set when ignored files are in the place of files that the change
+    deletes. It is `tree` plus these files."""
 
     head: str
     tree: str
@@ -109,11 +110,19 @@ def _head_and_staged_tree(path: Path) -> tuple[str, str]:
     return _git(path, "rev-parse", "HEAD"), _git(path, "write-tree")
 
 
-def _files_tree(path: Path, tree: str) -> str | None:
-    """`tree`, which is staged, plus the files of HEAD that the change made ignored
-    ones; None when there are none.
+def _parents_and_path(file: str) -> list[str]:
+    """Of a file that git listed. It puts quotes around some names."""
+    parts = file.removeprefix('"').removesuffix('"').split("/")
+    return list(itertools.accumulate(parts, "{}/{}".format))
 
-    The run without the fix puts HEAD's copy over them, so git has to keep theirs.
+
+def _files_tree(path: Path, tree: str) -> str | None:
+    """`tree`, which is staged, plus the ignored files in the place of files that the
+    change deletes; None when there are none.
+
+    That is the same path, or one below it or above it: a file can become a
+    directory, and the reverse. The run without the fix puts HEAD's files there, so
+    git has to keep the ignored ones.
     """
     deleted = _git(
         path,
@@ -122,8 +131,15 @@ def _files_tree(path: Path, tree: str) -> str | None:
     )
     if not deleted:
         return None  # Most changes: listing all ignored files can be slow.
-    untracked = set(_git(path, "ls-files", "--others").split("\n"))
-    files = [file for file in deleted.split("\n") if file in untracked]
+    deleted_paths = [_parents_and_path(file) for file in deleted.split("\n")]
+    deleted_files = {paths[-1] for paths in deleted_paths}
+    files_and_parents = set(itertools.chain.from_iterable(deleted_paths))
+    files = [
+        file
+        for file in _git(path, "ls-files", "--others").split("\n")
+        if (paths := _parents_and_path(file))[-1] in files_and_parents
+        or not deleted_files.isdisjoint(paths)
+    ]
     if not files:
         return None
     # In an index of its own. In the repository's index a crash would leave them
@@ -155,17 +171,31 @@ def _restore(
     for name, repo in repos.items():
         try:
             path = _repo_path(name)
-            if after_crash:
-                lock = _git(path, "rev-parse", "--git-path", "index.lock")
-                (path / lock).unlink(missing_ok=True)
-                if _git(path, "rev-parse", "HEAD") != repo.head:
-                    continue
+            if after_crash and _git(path, "rev-parse", "HEAD") != repo.head:
+                continue
             _checkout_tree(path, repo)
             if _head_and_staged_tree(path) != (repo.head, repo.tree):
                 raise RuntimeError(f"{name} is not at its recorded commit and tree")
         except Exception as exc:
             errors.append(exc)
     return errors
+
+
+def remove_index_locks() -> None:
+    """Remove the index lock that a killed git command left, in every checkout of the
+    workspace.
+
+    Only for the start of an assignment, before its first stage: no git command of
+    the harness can be running then, so nothing owns a lock. A shutdown kills the
+    command it waits for, and a hard kill ends the whole container, as the daemon is
+    its main process.
+    """
+    for git_dir in WORKSPACE.glob("*/.git"):
+        path = git_dir.parent
+        # A lock that stays makes the next git command there fail.
+        with contextlib.suppress(subprocess.CalledProcessError, OSError):
+            lock = _git(path, "rev-parse", "--git-path", "index.lock")
+            (path / lock).unlink(missing_ok=True)
 
 
 def restore_after_crash(inbox_id: str) -> None:
@@ -176,9 +206,10 @@ def restore_after_crash(inbox_id: str) -> None:
     HEAD is not the recorded one had that sync already. Its old tree would undo
     origin's commits, so it is left alone.
 
-    A git command that was killed leaves the lock of the index behind. None of the
-    harness's can be running here, so the lock is removed.
+    The locks go first, also where nothing is recorded: the record is written only
+    after the change is staged in every repository.
     """
+    remove_index_locks()
     if errors := _restore(load_record(inbox_id).repos, after_crash=True):
         raise errors[0]
 
@@ -186,28 +217,21 @@ def restore_after_crash(inbox_id: str) -> None:
 def _regression_tests(path: Path, entry: Mapping[str, Any]) -> list[str] | None:
     """The reported test files; None without a command, or when one of them is not
     a regular file that the staged change adds or edits."""
-    tests = entry.get("regression_tests")
-    command = entry.get("regression_test_command")
-    if not (isinstance(command, str) and command.strip()):
+    tests = [posixpath.normpath(test) for test in entry.get("regression_tests") or []]
+    command = entry.get("regression_test_command") or ""
+    if not tests or not command.strip():
         return None
-    if not (
-        tests and isinstance(tests, list) and all(isinstance(t, str) for t in tests)
-    ):
-        return None
-    # `:<old mode> <new mode> <old hash> <new hash> <status>`, then the path.
-    fields = _git(
+    changed = _git(
         path,
-        *("diff-index", "--cached", "--raw", "-z", "--no-renames"),
+        *("diff-index", "--cached", "--name-only", "-z", "--no-renames"),
         *("--diff-filter=d", "HEAD"),
     ).split("\0")
-    changed = {
-        name
-        for meta, name in zip(fields[::2], fields[1::2], strict=False)
+    for test in tests:
+        file = path / test
         # Not a symlink or a nested repository.
-        if meta.split()[1].startswith("100")
-    }
-    tests = [posixpath.normpath(test) for test in tests]
-    return tests if changed.issuperset(tests) else None
+        if test not in changed or file.is_symlink() or not file.is_file():
+            return None
+    return tests
 
 
 def _run(path: Path, command: str, log: str) -> int:
