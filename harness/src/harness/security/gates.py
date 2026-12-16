@@ -110,9 +110,7 @@ def check_disclosure(
         # Not in the middle of a word. `\b` would miss the Markdown `_title_`.
         quotes.append(r"(?<![^\W_])" + re.escape(title[0]))
 
-    for repo in impl_data.get("repos") or []:
-        if not isinstance(repo, dict):
-            continue
+    for repo in impl_data["repos"]:
         for text in (
             pr_branch(task_key, str(repo.get("pr_title")), inbox_id),
             repo.get("commit_message"),
