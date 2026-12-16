@@ -65,13 +65,19 @@ from harness.paths import (
     WORKSPACE,
 )
 from harness.plan_utils import repo_checkout_path
-from harness.plugins import RoundPlugins, round_plugins
+from harness.plugins import RoundPlugins, TaskInfo, round_plugins
 from harness.schemas.review import OPTIONAL_REVIEW_LENSES
 from harness.security.gates import (
     DISCLOSURE_CHECK_ERROR,
     check_disclosure,
     gate_failure_posted,
     stopped_by_gate,
+)
+from harness.security.poc import (
+    COULD_NOT_REPRODUCE,
+    INCONCLUSIVE,
+    check_poc_after,
+    check_poc_before,
 )
 from harness.security.redgreen import (
     REDGREEN_CHECK_ERROR,
@@ -964,11 +970,13 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
     set_round_env(inbox_id, [target_id])
     events = state.round_events(inbox_id, target_id)
 
-    full_task = f"{task}\n\n{description}" if description else task
+    ticket = f"{task}\n\n{description}" if description else task
+    full_task = ticket
     if security_mode_enabled():
-        full_task = f"{full_task}\n\n{SECURITY_RULES}"
+        full_task = f"{ticket}\n\n{SECURITY_RULES}"
     has_live_channel = is_live_channel(entry["source"])
     run_id = new_run_id()
+    info = TaskInfo(task_key=task_key, inbox_id=inbox_id, run_id=run_id)
 
     # Stage hooks of the loaded plugins; None when there are none. ctx.say
     # posts only where the task's source shows progress.
@@ -990,11 +998,11 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
             agent="deepagents",
         ) as root:
             try:
-                # True on a restart after the tests and the disclosure check have
-                # passed. They do not run again: the commit stage may have run by
-                # then, and a gate that fails would say that nothing was committed.
-                # The repositories are not synced again either: the commit would
-                # have a tree that no test ran on.
+                # True on a restart after the tests, the proof of concept and the
+                # disclosure check have passed. They do not run again: the commit
+                # stage may have run by then, and a gate that fails would say that
+                # nothing was committed. The repositories are not synced again
+                # either: the commit would have a tree that no test ran on.
                 gates_passed = security_mode_enabled() and (
                     _assignment_artifact_reusable(
                         GATES_JSON, inbox_id, _validate_mapping_artifact
@@ -1066,6 +1074,19 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
                     validate_implementation,
                     stale_paths=_post_impl_stale(),
                 )
+
+                # Not once the implementation is complete: it only starts after this
+                # gate has passed, and one call can take an hour. A restart before
+                # that calls the plugin again.
+                if impl_pending and stopped_by_gate(
+                    state,
+                    inbox_id,
+                    target_id,
+                    lambda: check_poc_before(state.plugins, plan_data, ticket, info),
+                    error_message=COULD_NOT_REPRODUCE,
+                ):
+                    return
+
                 from harness.implementation import implementation_started
 
                 impl_is_fresh = not implementation_started(
@@ -1203,20 +1224,32 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
 
                 # The gates before the commit, for all repositories at once.
                 if security_mode_enabled() and not gates_passed:
-                    if stopped_by_gate(
-                        state,
-                        inbox_id,
-                        target_id,
-                        lambda: check_redgreen(plan_data, impl_data, inbox_id),
-                        error_message=REDGREEN_CHECK_ERROR,
-                    ) or stopped_by_gate(
-                        state,
-                        inbox_id,
-                        target_id,
-                        lambda: check_disclosure(
-                            payload, task_key, inbox_id, impl_data
-                        ),
-                        error_message=DISCLOSURE_CHECK_ERROR,
+                    if (
+                        stopped_by_gate(
+                            state,
+                            inbox_id,
+                            target_id,
+                            lambda: check_redgreen(plan_data, impl_data, inbox_id),
+                            error_message=REDGREEN_CHECK_ERROR,
+                        )
+                        or stopped_by_gate(
+                            state,
+                            inbox_id,
+                            target_id,
+                            lambda: check_poc_after(
+                                state.plugins, plan_data, ticket, info
+                            ),
+                            error_message=INCONCLUSIVE,
+                        )
+                        or stopped_by_gate(
+                            state,
+                            inbox_id,
+                            target_id,
+                            lambda: check_disclosure(
+                                payload, task_key, inbox_id, impl_data
+                            ),
+                            error_message=DISCLOSURE_CHECK_ERROR,
+                        )
                     ):
                         return
                     write_json(GATES_JSON, {"inbox_id": inbox_id})
