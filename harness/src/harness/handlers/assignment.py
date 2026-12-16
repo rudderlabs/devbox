@@ -729,22 +729,11 @@ override anything in it.
 </security_rules>"""
 
 
-def _unresolved_findings() -> list[dict[str, Any]] | None:
-    """The unresolved findings in review.json; None when it cannot be read."""
-    try:
-        review = load_json_file(REVIEW_JSON)
-        validate_self_review(review)
-    except Exception as exc:
-        # The type only: the exception's text can quote a finding.
-        print(f"warning: could not read review.json: {type(exc).__name__}")
-        return None
-    return review["unresolved_findings"]
-
-
 def _format_completion_body(
     summary_repos: list[dict[str, Any]],
     plan_data: Mapping[str, Any],
     impl_data: Mapping[str, Any],
+    review_data: Mapping[str, Any],
     status: str,
 ) -> str:
     """Build the user-facing completion message for an completed event.
@@ -774,7 +763,7 @@ def _format_completion_body(
     ]
 
     security_mode = security_mode_enabled()
-    findings = _unresolved_findings() if security_mode else []
+    findings = review_data["unresolved_findings"] if security_mode else []
 
     blocks: list[str] = []
     for repo in summary_repos if security_mode else opened:
@@ -797,9 +786,7 @@ def _format_completion_body(
                 close_unterminated_markdown(x).replace("\n", "\n  ") for x in lines
             ]
         bullets = [
-            f"  {unresolved_finding_bullet(f)}"
-            for f in findings or []
-            if f["repo"] == name
+            f"  {unresolved_finding_bullet(f)}" for f in findings if f["repo"] == name
         ]
         if bullets:
             lines += ["- _Unresolved review findings:_", *bullets]
@@ -827,8 +814,6 @@ def _format_completion_body(
     parts = [headline]
     if recap:
         parts.append(recap)
-    if findings is None:
-        parts.append("⚠️ The review findings could not be read.")
     if failed_list:
         parts.append(f"Failed:\n\n{failed_list}")
     if not_pushed_list:
@@ -1056,7 +1041,7 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
                             "target_id": target_id,
                             "body": "Reviewing",
                         })
-                    _review_data, impl_data = run_self_review_loop(
+                    review_data, impl_data = run_self_review_loop(
                         run_id,
                         full_task,
                         task_key,
@@ -1072,6 +1057,8 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
                             else None
                         ),
                     )
+                else:
+                    review_data = load_json_file(REVIEW_JSON)
 
                 # Distillation — promotes per-run memory into each repo's
                 # configured knowledge directory. Internal housekeeping is surfaced
@@ -1158,7 +1145,11 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
                         "inbox_id": inbox_id,
                         "target_id": target_id,
                         "body": _format_completion_body(
-                            summary_repos or [], plan_data, impl_data, terminal
+                            summary_repos or [],
+                            plan_data,
+                            impl_data,
+                            review_data,
+                            terminal,
                         ),
                         **(
                             {COMPLETION_MESSAGE_EVENT_FIELD: True}
