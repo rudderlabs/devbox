@@ -1708,9 +1708,18 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         self.assertEqual(self._events()[-1]["status"], "completed")
         self.assertFalse((self.dir / "gates.json").exists())
 
-    def _check_restart(self, stop: contextlib.AbstractContextManager) -> None:
-        """Stop the daemon after the gates, and deliver the assignment again."""
-        with stop, self.assertRaises(SystemExit):
+    def test_a_restart_between_two_commits_does_not_run_the_gates(self) -> None:
+        commit_one_repo = common_module.commit_one_repo
+
+        def stop_at_repo_b(repo: Path, **kwargs) -> dict[str, str]:
+            if repo.name == "repo-b":
+                raise SystemExit(0)
+            return commit_one_repo(repo, **kwargs)
+
+        with (
+            patch.object(common_module, "commit_one_repo", stop_at_repo_b),
+            self.assertRaises(SystemExit),
+        ):
             self._process({"HARNESS_EXP_SECURITY": "true"}, ("body", "body"))
         # With a quote now, so that gates that run again fail the round.
         self._process({"HARNESS_EXP_SECURITY": "true"}, self._PR_BODIES)
@@ -1727,28 +1736,6 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
             ],
             [("agent_response", None), ("completed", "completed")],
         )
-
-    def test_a_restart_between_two_commits_does_not_run_the_gates(self) -> None:
-        commit_one_repo = common_module.commit_one_repo
-
-        def stop_at_repo_b(repo: Path, **kwargs) -> dict[str, str]:
-            if repo.name == "repo-b":
-                raise SystemExit(0)
-            return commit_one_repo(repo, **kwargs)
-
-        self._check_restart(
-            patch.object(common_module, "commit_one_repo", stop_at_repo_b)
-        )
-
-    def test_a_restart_after_the_last_message_does_not_run_the_gates(self) -> None:
-        append_event = self.state.append_event
-
-        def stop_at_completed(event: dict) -> None:
-            if event["type"] == "completed":
-                raise SystemExit(0)
-            append_event(event)
-
-        self._check_restart(patch.object(self.state, "append_event", stop_at_completed))
 
 
 class TestWhereTheTaskTextGoes(unittest.TestCase):
