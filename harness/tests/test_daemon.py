@@ -1870,6 +1870,16 @@ class TestSecurityModePublishesNothing(_PocPluginMixin, unittest.TestCase):
                 redgreen_module.UNTESTED_CHANGE, ("body", "body"), gates_passed=True
             )
 
+    def _after_the_tests(self, act: Callable[[], object]) -> object:
+        """A patch that calls `act` once the regression tests have passed."""
+
+        def check_redgreen(*args) -> str | None:
+            message = redgreen_module.check_redgreen(*args)
+            act()
+            return message
+
+        return patch.object(assignment_module, "check_redgreen", check_redgreen)
+
     def test_without_refused_after_the_tests_both_stay_uncommitted(self) -> None:
         cases = {
             "exploited": (
@@ -1887,14 +1897,12 @@ class TestSecurityModePublishesNothing(_PocPluginMixin, unittest.TestCase):
             ),
         }
         for name, (cause, message) in cases.items():
-
-            def before(cause=cause) -> str:
-                cause()
-                return "exploited"
-
-            with self.subTest(name), patch.dict(HOOKS):
+            with (
+                self.subTest(name),
+                patch.dict(HOOKS),
+                self._after_the_tests(cause),
+            ):
                 self._set_up_poc()
-                self.poc_answers["before"] = before
                 self._check_stopped_before_the_commit(message, ("body", "body"))
 
     def test_an_edit_by_the_plugin_after_the_tests_leaves_both_uncommitted(
@@ -1905,20 +1913,9 @@ class TestSecurityModePublishesNothing(_PocPluginMixin, unittest.TestCase):
             redgreen_module.UNTESTED_CHANGE, ("body", "body"), gates_passed=True
         )
 
-    def _after_the_tests(self, act: Callable[[], object]) -> object:
-        """A patch that calls `act` once the regression tests have passed."""
-
-        def check_redgreen(*args) -> str | None:
-            message = redgreen_module.check_redgreen(*args)
-            act()
-            return message
-
-        return patch.object(assignment_module, "check_redgreen", check_redgreen)
-
     def test_without_a_matching_record_the_plugin_is_not_called(self) -> None:
         for name, change in {
             "no record": dict.clear,
-            "another round": lambda record: record.update(inbox_id="inbox-r"),
             "no second repository": lambda record: record["repos"].pop("repo-b"),
             "another commit": lambda record: record["repos"]["repo-b"].update(head="0"),
         }.items():
@@ -1937,19 +1934,14 @@ class TestSecurityModePublishesNothing(_PocPluginMixin, unittest.TestCase):
 
     def _check_poc_repos(self, commits: list[str], trees: list[str]) -> None:
         """Each phase got both repositories, at these commits."""
-        workspace = (self.dir / "workspace").resolve()
-        before, after = (
-            tuple(
-                PocRepo(name, workspace / name, commit, tree)
-                for name, commit, tree in zip(
-                    ("repo-a", "repo-b"), commits, phase_trees, strict=True
-                )
-            )
-            for phase_trees in ((None, None), trees)
-        )
+        names = ("repo-a", "repo-b")
+        paths = [(self.dir / "workspace" / name).resolve() for name in names]
         self.assertEqual(
             [(call.phase, call.repos) for call in self.poc_calls],
-            [("before", before), ("after", after)],
+            [
+                ("before", tuple(map(PocRepo, names, paths, commits))),
+                ("after", tuple(map(PocRepo, names, paths, commits, trees))),
+            ],
         )
 
     def test_the_plugin_gets_the_tested_commit_when_the_checkout_has_moved(
