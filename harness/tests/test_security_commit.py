@@ -216,16 +216,21 @@ class TestOnlyTheTestedChangeIsCommitted(SecurityRepoTestCase):
 
     def test_a_change_that_is_staged_after_the_comparison_is_refused(self) -> None:
         run_cmd = git.run_cmd
-        for dry_run in (False, True):
-            with self.subTest(dry_run=dry_run):
-                name = f"repo-{dry_run}"
+        for dry_run, locked in ((False, False), (True, False), (False, True)):
+            with self.subTest(dry_run=dry_run, locked=locked):
+                name = f"repo-{dry_run}-{locked}"
                 path = self._tested_repo(name)
                 before = self._state(name)
+                lock = path / ".git" / "HEAD.lock"
 
-                def stage_before_commit(argv, *, path=path, **kwargs):
+                def stage_before_commit(
+                    argv, *, path=path, locked=locked, lock=lock, **kwargs
+                ):
                     if "commit" in argv:
                         (path / "new.txt").touch()
                         _git(path, "add", "new.txt")
+                    if locked and "reset" in argv:
+                        lock.touch()
                     return run_cmd(argv, **kwargs)
 
                 with (
@@ -234,8 +239,11 @@ class TestOnlyTheTestedChangeIsCommitted(SecurityRepoTestCase):
                     self.assertRaises(UntestedChangeError),
                 ):
                     self._commit(name)
-                # The commit is taken back, and nothing is on origin.
-                self.assertEqual(self._state(name), before)
+                # The commit is taken back when git can, and nothing is on origin.
+                after = self._state(name)
+                self.assertEqual(after[0] == before[0], not locked)
+                self.assertEqual(after[1], before[1])
+                lock.unlink(missing_ok=True)
                 # Not after a restart either.
                 self._assert_refused(name)
 

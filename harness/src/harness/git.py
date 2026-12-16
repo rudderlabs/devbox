@@ -598,7 +598,8 @@ def commit_one_repo(
     commit_sha = _git_head_sha(repo)
     if tested is not None and not tested.is_commit(commit_sha):
         # Something staged a file after the comparison above. Take the commit back.
-        run_cmd([*git, "reset", "--soft", tested.head], check=True)
+        # If git cannot, the commit stays here, and a restart refuses it as well.
+        run_cmd([*git, "reset", "--soft", tested.head], check=False)
         raise UntestedChangeError(branch_name)
 
     # Dry-run publish: commit locally but skip the push (no remote write). The
