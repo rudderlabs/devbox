@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
+from time import sleep
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -238,6 +239,9 @@ def _check_repo(
         return TEST_PASSES_WITHOUT_FIX
 
     if repo.green_exit_code is None:
+        # Python takes cached bytecode as valid when the source has the same size
+        # and the same time in whole seconds. The fix must not get the same time.
+        sleep(1)
         _checkout_tree(path, repo)
         repo.green_exit_code = _run(path, command, f"{name}-green.log")
         _save(record)

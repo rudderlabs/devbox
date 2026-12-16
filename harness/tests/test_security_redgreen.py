@@ -1,7 +1,7 @@
 """Tests for the gate that runs the regression tests without and with the fix.
 
-On real git repositories. The regression tests are shell scripts: Python would
-cache the bytecode of a file that changes twice within one second.
+On real git repositories. The regression tests are shell scripts, and the wait
+before the second run is patched: only Python's cached bytecode needs it.
 test_daemon.py has the gate in an assignment.
 """
 
@@ -81,6 +81,7 @@ class TestRedGreen(unittest.TestCase):
         self.trees: dict[str, str] = {}
         self.enterContext(patch.object(redgreen, "WORKSPACE", self.workspace))
         self.enterContext(patch.object(redgreen, "REDGREEN_JSON", self.record_json))
+        self.enterContext(patch.object(redgreen, "sleep"))
         self.enterContext(
             patch.dict(
                 os.environ,
@@ -459,6 +460,27 @@ class TestRedGreen(unittest.TestCase):
                 self.assertIsNone(self._check())
                 self.assertEqual(self._runs(), runs_left)
                 assert_kept()
+
+    def test_the_second_run_does_not_use_bytecode_of_the_first(self) -> None:
+        """Python takes a cached file as valid when the source has the same size and
+        the same time in whole seconds."""
+        path = self._repo(changed=False)
+        app = path / "app.py"
+        (path / ".gitignore").write_text("ignored/\n__pycache__/\n", "utf-8")
+        app.write_text("FIXED = 0\n", encoding="utf-8")
+        _git(path, "add", "-A")
+        _git(path, "commit", "-q", "-m", "app")
+        app.write_text("FIXED = 1\n", encoding="utf-8")
+        (path / "test_app.py").write_text("import app\nassert app.FIXED\n", "utf-8")
+        entry = _entry(
+            regression_tests=["test_app.py"],
+            regression_test_command=(
+                f"PYTHONDONTWRITEBYTECODE= '{sys.executable}' test_app.py"
+            ),
+        )
+        with patch.object(redgreen, "sleep", time.sleep):
+            self.assertIsNone(self._check(entry))
+        self.assertTrue((path / "__pycache__").exists())
 
     def test_a_restore_error_after_a_crash(self) -> None:
         path = self._repo()

@@ -1604,6 +1604,7 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
             patch.object(common_module, "WORKSPACE", self.repo.parent),
             patch.object(redgreen_module, "WORKSPACE", self.repo.parent),
             patch.object(redgreen_module, "REDGREEN_JSON", self.redgreen_json),
+            patch.object(redgreen_module, "sleep"),
             patch.object(common_module, "ARTIFACTS_DIR", self.dir / "artifacts"),
             patch.object(common_module, "client_for_repo", return_value=client),
         ):
@@ -1973,6 +1974,7 @@ class TestWhereTheTaskTextGoes(unittest.TestCase):
             patch.object(assignment_module, "setup_workspace"),
             patch.object(assignment_module, "run_distillation_stage"),
             patch.object(self_review_module, "_forget_thread"),
+            patch.object(redgreen_module, "sleep"),
             patch(
                 "harness.deepagents.retry.run_agent_with_retries",
                 side_effect=self._answer,
