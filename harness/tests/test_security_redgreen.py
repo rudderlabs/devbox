@@ -25,7 +25,6 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
 from harness.daemon import _on_sigterm
-from harness.git import sync_all_repos_from_origin
 from harness.handlers.assignment import SECURITY_RULES
 from harness.security import redgreen
 from harness.security.gates import stopped_by_gate
@@ -621,29 +620,6 @@ class TestRedGreen(SecurityRepoTestCase):
             self.assertIsNone(self._check())
             self.assertEqual(self._runs(), 2)
             self._assert_intact()
-
-    def test_a_restart_that_syncs_to_a_new_commit_tests_again(self) -> None:
-        path = self._repo()
-        self._crash("_checkout_tree")
-        self._runs()
-        self._origin_commits("other.txt")
-        restore_after_crash(INBOX)
-        sync_all_repos_from_origin(self.workspace)
-
-        new_head = _git(self.origins / "repo-a", "rev-parse", "HEAD")
-        self._remember("repo-a")
-        self.assertEqual(self.heads["repo-a"], new_head)
-        # One more restart. The old tree would undo origin's commit.
-        restore_after_crash(INBOX)
-        self._assert_intact()
-
-        self.assertIsNone(self._check())
-        self.assertEqual(self._runs(), 2)
-        self._assert_intact()
-        self.assertEqual(self._recorded().head, new_head)
-        self.assertEqual(self._recorded().tree, self.trees["repo-a"])
-        for file, text in (("src.txt", "fixed\n"), ("other.txt", "from origin\n")):
-            self.assertEqual((path / file).read_text(encoding="utf-8"), text)
 
     def test_the_second_of_two_repos_fails(self) -> None:
         self._repo()

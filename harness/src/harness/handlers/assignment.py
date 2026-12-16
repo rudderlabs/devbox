@@ -81,6 +81,7 @@ from harness.security.redgreen import (
     remove_index_locks,
     restore_after_crash,
     save_start_commits,
+    start_commits,
 )
 from harness.self_review import (
     review_run_notes,
@@ -482,9 +483,10 @@ def setup_workspace(
     # checkout to origin before planning reads any code. Best-effort per repo (see
     # sync_all_repos_from_origin); a transient sync failure must not fail the task.
     # Gated by HARNESS_SYNC_REPOS_BEFORE_PLANNING (default on) as a kill-switch, and
-    # by `sync_repos`: a change that has passed its gates stays on the tested commit.
+    # by `sync_repos`: in security mode a restart stays on the commits that the
+    # agents started from.
     if not sync_repos:
-        print("no repo sync: the change has passed its gates")
+        print("no repo sync: an agent may have run in this assignment")
     elif SYNC_REPOS_BEFORE_PLANNING:
         synced = sync_all_repos_from_origin(WORKSPACE)
         print(f"synced {len(synced)} repo(s) from origin before planning")
@@ -1000,10 +1002,14 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
                     error_message=REDGREEN_CHECK_ERROR,
                 ):
                     return
-                with save_start_commits(inbox_id, gates_passed=gates_passed):
-                    setup_workspace(
-                        task_key, run_id, full_task, sync_repos=not gates_passed
-                    )
+                # In security mode agents run only once the start commits are saved.
+                # From then on HEAD must not move, so a restart does not sync.
+                agents_ran = security_mode_enabled() and (
+                    gates_passed or start_commits(inbox_id) is not None
+                )
+                setup_workspace(task_key, run_id, full_task, sync_repos=not agents_ran)
+                if security_mode_enabled() and not agents_ran:
+                    save_start_commits(inbox_id)
 
                 # Planning self-skips only for same-inbox artifacts; a missing or
                 # mismatched stamp is stale reassignment state.

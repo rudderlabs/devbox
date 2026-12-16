@@ -9,23 +9,18 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from harness import git
-from harness.git import (
-    CommitPublishError,
-    UntestedChangeError,
-    commit_one_repo,
-    sync_all_repos_from_origin,
-)
+from harness.git import CommitPublishError, UntestedChangeError, commit_one_repo
 from harness.security import redgreen
 from harness.security.redgreen import (
     UNTESTED_CHANGE,
     check_tested_trees,
     load_record,
     save_start_commits,
+    start_commits,
     tested_change,
 )
 from tests.test_security_redgreen import (
@@ -62,14 +57,6 @@ class TestOnlyTheTestedChangeIsCommitted(SecurityRepoTestCase):
         _git(path, "config", "remote.origin.url", f"{host}{name}")
         _git(path, "config", f"url.{self.origins}/.insteadOf", host)
 
-    def _start(self, sync: Callable[[], object] = lambda: None) -> None:
-        """The setup of a round, also after a restart."""
-        with save_start_commits(INBOX):
-            sync()
-
-    def _sync(self) -> None:
-        self._start(lambda: sync_all_repos_from_origin(self.workspace))
-
     def _test(self, *names: str) -> None:
         self.assertIsNone(self._check(*(_entry(name) for name in names)))
         self._runs()
@@ -78,7 +65,7 @@ class TestOnlyTheTestedChangeIsCommitted(SecurityRepoTestCase):
         path = self._repo(name, changed=changed)
         self._use_origin(name)
         self.start_commits.unlink(missing_ok=True)
-        self._start()
+        save_start_commits(INBOX)
         self._test(*self.trees)
         return path
 
@@ -156,7 +143,7 @@ class TestOnlyTheTestedChangeIsCommitted(SecurityRepoTestCase):
                 path = self._repo(name)
                 self._use_origin(name)
                 self.start_commits.unlink(missing_ok=True)
-                self._start()
+                save_start_commits(INBOX)
                 self._test(name)
                 subprocess.run(change, shell=True, cwd=path, check=True)
                 self.assertEqual(self._compare(name), UNTESTED_CHANGE)
@@ -313,7 +300,7 @@ class TestOnlyTheTestedChangeIsCommitted(SecurityRepoTestCase):
                 _git(self.workspace, "clone", "-q", *clone, origin, name)
                 _git(path, *prepare)
                 self.start_commits.unlink(missing_ok=True)
-                self._start()
+                save_start_commits(INBOX)
                 (path / "src.txt").write_text("fixed\n", encoding="utf-8")
                 (path / "new-test.sh").write_text("grep -q fixed src.txt\n", "utf-8")
                 entry = _entry(
@@ -328,56 +315,15 @@ class TestOnlyTheTestedChangeIsCommitted(SecurityRepoTestCase):
                 self._agent_commits(name)
                 self.assertIsNone(self._check(entry))
                 self.assertEqual(self._compare(name), UNTESTED_CHANGE)
-                # The sync of a restart does not make it a tested one.
-                self._sync()
-                self.assertEqual(self._compare(name), UNTESTED_CHANGE)
-
-    def test_a_restart_that_syncs_to_a_new_commit(self) -> None:
-        self._repo()
-        self._use_origin("repo-a")
-        self._start()
-        for interrupted in (False, True):
-            with self.subTest(interrupted=interrupted):
-                self._origin_commits(f"origin-{interrupted}.txt")
-                if interrupted:
-
-                    def sync_and_stop() -> None:
-                        sync_all_repos_from_origin(self.workspace)
-                        raise SystemExit
-
-                    with self.assertRaises(SystemExit):
-                        self._start(sync_and_stop)
-                self._sync()
-                self._remember("repo-a")
-                self.assertEqual(
-                    self.heads["repo-a"],
-                    _git(self.origins / "repo-a", "rev-parse", "HEAD"),
-                )
-                self._test("repo-a")
-                self.assertIsNone(self._compare())
-        self._assert_committed()
-
-    def test_an_agents_commit_that_is_on_origin_is_found_after_a_restart(self) -> None:
-        path = self._repo()
-        self._use_origin("repo-a")
-        self._start()
-        self._agent_commits()
-        _git(self.origins / "repo-a", "config", "receive.denyCurrentBranch", "ignore")
-        _git(path, "push", "-q", "origin", "main")
-        self._sync()
-        self._test("repo-a")
-        self.assertEqual(self._compare(), UNTESTED_CHANGE)
-        self._assert_refused()
 
     def test_a_checkout_without_a_start_commit(self) -> None:
         (self.workspace / "broken" / ".git").mkdir(parents=True)
         (self.workspace / "no-repo").mkdir()
         _git(self.workspace, "init", "-q", "empty")
         self._repo()
-        self._start()
-        # An agent's clone gets none, also not after a restart.
+        save_start_commits(INBOX)
+        # An agent's clone gets none.
         self._repo("repo-b")
-        self._start()
         self.assertEqual(
             json.loads(self.start_commits.read_bytes()),
             {"inbox_id": INBOX, "commits": {"repo-a": self.heads["repo-a"]}},
@@ -388,24 +334,13 @@ class TestOnlyTheTestedChangeIsCommitted(SecurityRepoTestCase):
 
     def test_the_next_assignment_saves_its_own_start_commits(self) -> None:
         self._repo()
-        with save_start_commits("inbox-0"):
-            pass
+        save_start_commits("inbox-0")
+        self.assertIsNone(start_commits(INBOX))
         self._agent_commits()
         self._remember("repo-a")
-        self.assertIsNone(redgreen._start_commits(INBOX))
-        self._start()
-        self.assertEqual(redgreen._start_commits(INBOX), self.heads)
-        self.assertIsNone(redgreen._start_commits("inbox-0"))
-
-    def test_no_start_commits_without_the_flag(self) -> None:
-        self._repo()
-        with (
-            patch.dict(os.environ, HARNESS_EXP_SECURITY="false"),
-            patch.object(redgreen, "run_cmd") as run_cmd,
-        ):
-            self._start()
-        run_cmd.assert_not_called()
-        self.assertFalse(self.start_commits.exists())
+        save_start_commits(INBOX)
+        self.assertEqual(start_commits(INBOX), self.heads)
+        self.assertIsNone(start_commits("inbox-0"))
 
     def test_no_hook_of_the_repo_runs_in_the_mode_only(self) -> None:
         for flag, expected in (("true", set()), ("false", set(HOOKS))):

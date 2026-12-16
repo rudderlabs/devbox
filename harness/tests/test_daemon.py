@@ -1556,7 +1556,7 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith("HARNESS_")}
         with (
             patch.dict(os.environ, env | settings, clear=True),
-            # The real setup, so that a restart syncs the repositories with origin.
+            # The real setup, with its sync of the repositories with origin.
             patch.object(assignment_module, "SYNC_REPOS_BEFORE_PLANNING", True),
             patch.object(assignment_module, "HARNESS_DIR", self.dir),
             patch.object(assignment_module, "MEMORY_DIR", self.dir / "memory"),
@@ -2049,17 +2049,61 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         )
         self._check_committed_as_tested(seed)
 
-    def test_a_restart_before_the_gates_have_passed_tests_the_new_commit(self) -> None:
-        _, origin_head = self._stop_and_restart(
+    def test_a_restart_before_the_gates_have_passed_does_not_sync(self) -> None:
+        seed, _ = self._stop_and_restart(
             {"HARNESS_EXP_SECURITY": "true"},
             (assignment_module, "check_disclosure"),
             file="other.py",
         )
+        self._check_committed_as_tested(seed)
+
+    def test_a_restart_between_the_sync_and_the_start_commits_syncs(self) -> None:
+        # What an earlier assignment of this task saved does not count.
+        earlier = {"inbox_id": "inbox-r", "commits": {"repo-a": "0"}}
+        self.start_commits.write_text(json.dumps(earlier), encoding="utf-8")
+        _, origin_head = self._stop_and_restart(
+            {"HARNESS_EXP_SECURITY": "true"},
+            (assignment_module, "save_start_commits"),
+            file="other.py",
+        )
         self._check_committed_as_tested(origin_head)
 
-    def test_a_restart_brings_the_fix_back_before_the_sync(self) -> None:
-        # Stopped with the fix not in the files. The sync would then take a commit
-        # that the fix conflicts with.
+    def _check_refused_after_a_restart_before_the_gates(
+        self, agent: Callable[[], object]
+    ) -> None:
+        def act_and_stop() -> None:
+            agent()
+            raise SystemExit
+
+        with self.assertRaises(SystemExit):
+            self._process({"HARNESS_EXP_SECURITY": "true"}, during_review=act_and_stop)
+        head = self._git("rev-parse", "HEAD")
+        self._process({"HARNESS_EXP_SECURITY": "true"})
+        self.assertEqual(self._git("rev-parse", "HEAD"), head)
+        self._check_ended_by_gate(redgreen_module.UNTESTED_CHANGE)
+
+    def test_an_agents_commit_that_is_on_origin_is_refused_after_a_restart(
+        self,
+    ) -> None:
+        def commit_and_push() -> None:
+            self._agent_commits_everything()
+            self._git("push", "-q", "origin", "HEAD:main")
+
+        self._check_refused_after_a_restart_before_the_gates(commit_and_push)
+
+    def test_an_agents_pull_is_refused_after_a_restart(self) -> None:
+        def pull() -> None:
+            self._origin_commits("other.py")
+            self._git("pull", "-q", "--ff-only", "origin", "main")
+
+        self._check_refused_after_a_restart_before_the_gates(pull)
+
+    def test_an_agents_checkout_is_refused_after_a_restart(self) -> None:
+        self._check_refused_after_a_restart_before_the_gates(
+            lambda: self._git("checkout", "-q", self._agents_commit_elsewhere())
+        )
+
+    def test_a_restart_brings_the_fix_back(self) -> None:
         seed, _ = self._stop_and_restart(
             {"HARNESS_EXP_SECURITY": "true"},
             (redgreen_module, "_run"),
@@ -2083,6 +2127,9 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         )
 
     def test_without_the_flag_a_restart_syncs_and_no_test_runs(self) -> None:
+        # As when the task had the flag and lost it.
+        saved = json.dumps({"inbox_id": "inbox-s", "commits": {}})
+        self.start_commits.write_text(saved, encoding="utf-8")
         with patch.object(common_module, "tested_change") as tested_change:
             _, origin_head = self._stop_and_restart(
                 {}, (common_module, "commit_one_repo"), file="other.py"
@@ -2090,7 +2137,7 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         tested_change.assert_not_called()
         self.assertEqual(self._git("rev-parse", "HEAD^"), origin_head)
         self.assertFalse(self.redgreen_json.parent.exists())
-        self.assertFalse(self.start_commits.exists())
+        self.assertEqual(self.start_commits.read_text(encoding="utf-8"), saved)
 
 
 class TestWhereTheTaskTextGoes(unittest.TestCase):

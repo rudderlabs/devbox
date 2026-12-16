@@ -10,7 +10,7 @@ import posixpath
 import signal
 import subprocess
 import tempfile
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from pathlib import Path
 from time import sleep
 from typing import Any, NamedTuple
@@ -18,7 +18,6 @@ from typing import Any, NamedTuple
 from pydantic import BaseModel, Field
 
 from harness.cmd_runner import run_cmd
-from harness.env_flags import security_mode_enabled
 from harness.git import HOOKS_OFF
 from harness.paths import REDGREEN_JSON, START_COMMITS_JSON, WORKSPACE
 from harness.plan_utils import repo_checkout_path
@@ -162,17 +161,13 @@ def _checkout_tree(path: Path, repo: RepoRecord) -> None:
     _git(path, "clean", "-ffdq")
 
 
-def _restore(
-    repos: Mapping[str, RepoRecord], *, after_crash: bool = False
-) -> list[Exception]:
+def _restore(repos: Mapping[str, RepoRecord]) -> list[Exception]:
     """Put the repositories back at their recorded trees. Returns the errors, so
     that one repository's error does not keep the others from being restored."""
     errors: list[Exception] = []
     for name, repo in repos.items():
         try:
             path = _repo_path(name)
-            if after_crash and _git(path, "rev-parse", "HEAD") != repo.head:
-                continue
             _checkout_tree(path, repo)
             if _head_and_staged_tree(path) != (repo.head, repo.tree):
                 raise RuntimeError(f"{name} is not at its recorded commit and tree")
@@ -201,12 +196,10 @@ def remove_index_locks() -> None:
 def restore_after_crash(inbox_id: str) -> None:
     """Bring back the fix that a crash during a run without it left out.
 
-    Called before a restart syncs the repositories with origin: git then carries
-    the whole change over to the new commit, or refuses to move. A repository whose
-    HEAD is not the recorded one had that sync already. Its old tree would undo
-    origin's commits, so it is left alone.
+    Called at the start of a restart: everything after it takes the files as they are
+    for the whole change.
     """
-    if errors := _restore(load_record(inbox_id).repos, after_crash=True):
+    if errors := _restore(load_record(inbox_id).repos):
         raise errors[0]
 
 
@@ -344,17 +337,7 @@ def check_redgreen(
     return message
 
 
-def _heads() -> dict[str, str]:
-    """The commit of every checkout in the workspace. One without a commit, or that
-    git cannot read, is left out."""
-    heads = {}
-    for git_dir in WORKSPACE.glob("*/.git"):
-        with contextlib.suppress(subprocess.CalledProcessError):
-            heads[git_dir.parent.name] = _git(git_dir.parent, "rev-parse", "HEAD")
-    return heads
-
-
-def _start_commits(inbox_id: str) -> dict[str, str] | None:
+def start_commits(inbox_id: str) -> dict[str, str] | None:
     """What `save_start_commits` saved for this round, None when it has not yet."""
     if not START_COMMITS_JSON.exists():
         return None
@@ -362,36 +345,19 @@ def _start_commits(inbox_id: str) -> dict[str, str] | None:
     return saved["commits"] if saved["inbox_id"] == inbox_id else None
 
 
-@contextlib.contextmanager
-def save_start_commits(inbox_id: str, *, gates_passed: bool = False) -> Iterator[None]:
-    """Save which commit each checkout is at before an agent runs: one that an agent
-    makes later is not tested. Goes around the sync with origin.
+def save_start_commits(inbox_id: str) -> None:
+    """Save which commit each checkout is at: one that an agent makes later is not
+    tested.
 
-    A restart syncs again, after agents have run. A checkout that is still at its
-    saved commit then gets the one that the sync moves it to. One that is not has
-    an agent's commit, and keeps the saved one. One that has none gets none.
-
-    Outside security mode it does nothing. The same on a restart after the gates
-    passed: there is no sync then, and when the file is missing, the commits of that
-    moment can be an agent's.
+    Call it once in a round, after the sync with origin and before an agent runs. A
+    checkout without a commit, or that git cannot read, is left out.
     """
-    if gates_passed or not security_mode_enabled():
-        yield
-        return
-    saved = _start_commits(inbox_id)
-    before = _heads()
-    try:
-        yield
-    finally:
-        # Also when the sync is interrupted: it may have moved some checkouts.
-        after = _heads()
-        commits = after
-        if saved is not None:
-            commits = {
-                name: after.get(name, commit) if before.get(name) == commit else commit
-                for name, commit in saved.items()
-            }
-        write_json(START_COMMITS_JSON, {"inbox_id": inbox_id, "commits": commits})
+    commits = {}
+    for git_dir in WORKSPACE.glob("*/.git"):
+        path = git_dir.parent
+        with contextlib.suppress(subprocess.CalledProcessError):
+            commits[path.name] = _git(path, "rev-parse", "HEAD")
+    write_json(START_COMMITS_JSON, {"inbox_id": inbox_id, "commits": commits})
 
 
 def _tree_and_parents(path: Path, commit: str) -> list[str]:
@@ -426,7 +392,7 @@ def tested_change(name: str, inbox_id: str) -> TestedChange | None:
     of an unchanged repository. None when there is no such record, or when the
     change is on a commit that the round did not start from."""
     repo = load_record(inbox_id).repos.get(name)
-    if repo is None or repo.head != (_start_commits(inbox_id) or {}).get(name):
+    if repo is None or repo.head != (start_commits(inbox_id) or {}).get(name):
         return None
     path = _repo_path(name)
     passed = repo.red_exit_code not in (None, 0) and repo.green_exit_code == 0
