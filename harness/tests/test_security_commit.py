@@ -214,12 +214,13 @@ class TestOnlyTheTestedChangeIsCommitted(SecurityRepoTestCase):
                 self.assertIsNone(self._compare(name))
                 self._assert_committed(name)
 
-    def test_a_change_that_is_staged_after_the_comparison_is_not_pushed(self) -> None:
+    def test_a_change_that_is_staged_after_the_comparison_is_refused(self) -> None:
         run_cmd = git.run_cmd
         for dry_run in (False, True):
             with self.subTest(dry_run=dry_run):
                 name = f"repo-{dry_run}"
                 path = self._tested_repo(name)
+                before = self._state(name)
 
                 def stage_before_commit(argv, *, path=path, **kwargs):
                     if "commit" in argv:
@@ -233,10 +234,23 @@ class TestOnlyTheTestedChangeIsCommitted(SecurityRepoTestCase):
                     self.assertRaises(UntestedChangeError),
                 ):
                     self._commit(name)
-                self.assertEqual(_git(path, "log", "-1", "--format=%s"), "fix: thing")
-                self.assertIsNone(self._origin_ref("", name, f"heads/{BRANCH}"))
+                # The commit is taken back, and nothing is on origin.
+                self.assertEqual(self._state(name), before)
                 # Not after a restart either.
                 self._assert_refused(name)
+
+    def test_a_commit_that_is_added_before_the_push_is_not_pushed(self) -> None:
+        path = self._tested_repo()
+        run_cmd = git.run_cmd
+
+        def commit_before_push(argv, **kwargs):
+            if "push" in argv:
+                _git(path, "commit", "-q", "--allow-empty", "-m", "other")
+            return run_cmd(argv, **kwargs)
+
+        with patch.object(git, "run_cmd", commit_before_push):
+            self._assert_committed()
+        self.assertEqual(_git(path, "log", "-1", "--format=%s"), "other")
 
     def test_an_unchanged_repo_is_not_published_after_a_restart_either(self) -> None:
         self._tested_repo()

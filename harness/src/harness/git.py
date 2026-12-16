@@ -71,8 +71,8 @@ class CommitPublishError(RuntimeError):
 
 
 class UntestedChangeError(CommitPublishError):
-    """Security mode: this is not the change that was tested, so it is not
-    published."""
+    """Security mode: this is not the change that was tested, so it is neither
+    committed nor pushed."""
 
     def __init__(self, branch: str) -> None:
         super().__init__("The change is not the tested one", branch=branch)
@@ -596,8 +596,9 @@ def commit_one_repo(
         )
 
     commit_sha = _git_head_sha(repo)
-    # Something can have staged a file after the comparison above.
     if tested is not None and not tested.is_commit(commit_sha):
+        # Something staged a file after the comparison above. Take the commit back.
+        run_cmd([*git, "reset", "--soft", tested.head], check=True)
         raise UntestedChangeError(branch_name)
 
     # Dry-run publish: commit locally but skip the push (no remote write). The
@@ -606,8 +607,12 @@ def commit_one_repo(
         print(f"DRY-RUN: skipping git push of {branch_name} for {repo}")
         return {"commit_sha": commit_sha, "branch": branch_name, "base": pr_base}
 
+    refspec = branch_name
+    if tested is not None:
+        # The compared commit by its hash: the branch can have moved since.
+        refspec = f"{commit_sha}:refs/heads/{branch_name}"
     push = run_cmd(
-        [*git, "push", "-u", "origin", branch_name],
+        [*git, "push", "-u", "origin", refspec],
         check=False,
     )
     if push.returncode != 0:
