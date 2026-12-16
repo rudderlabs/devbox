@@ -1381,19 +1381,6 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
     def test_the_dry_run_setting_cannot_turn_publishing_back_on(self) -> None:
         self._check_nothing_published({"HARNESS_DRY_RUN_PUBLISH": "false"})
 
-    def test_without_the_flag_the_findings_are_in_the_pr_body_only(self) -> None:
-        client = self._process({})
-        pr = client.create_pr.call_args.kwargs
-        self.assertEqual(pr["head"], "devbox/ABC-9-fix-thing-0efdad8a")
-        for line in _UNRESOLVED_LINES.splitlines()[1:]:
-            self.assertIn(f"\n{line.strip()}\n", pr["body"])
-        [response] = [e for e in self._events() if e["type"] == "agent_response"]
-        self.assertEqual(
-            response["body"],
-            "✅ **Task completed.**\n\n**repo-a**\n- _Done:_ did it\n\n"
-            "**Pull requests:**\n\n- [repo-a](https://github.com/acme/repo-a/pull/1)",
-        )
-
     def test_a_review_json_damaged_after_the_review_loses_no_finding(self) -> None:
         commit = assignment_module.run_commit_stage
 
@@ -1433,6 +1420,19 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
             "repository of this run; verify the diff is complete.\n\n"
             "Not pushed:",
             response["body"],
+        )
+
+    def test_without_the_flag_the_findings_are_in_the_pr_body_only(self) -> None:
+        client = self._process({})
+        pr = client.create_pr.call_args.kwargs
+        self.assertEqual(pr["head"], "devbox/ABC-9-fix-thing-0efdad8a")
+        for line in _UNRESOLVED_LINES.splitlines()[1:]:
+            self.assertIn(f"\n{line.strip()}\n", pr["body"])
+        [response] = [e for e in self._events() if e["type"] == "agent_response"]
+        self.assertEqual(
+            response["body"],
+            "✅ **Task completed.**\n\n**repo-a**\n- _Done:_ did it\n\n"
+            "**Pull requests:**\n\n- [repo-a](https://github.com/acme/repo-a/pull/1)",
         )
 
     def _failed_run_error(self, settings: dict[str, str]) -> dict:
