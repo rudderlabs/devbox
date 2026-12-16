@@ -645,7 +645,8 @@ assignment calls it in two phases:
 
 Any other outcome fails the task with one of three fixed messages: could not
 reproduce (`before`), still exploitable (`after` returned `exploited`) or
-inconclusive (`after` gave no verdict). No setting skips a phase.
+inconclusive (`after` gave no verdict). No setting skips a phase. A plan with
+no repository ends the task without a call.
 
 ```python
 from harness.plugins import Plugin, PluginContext, PocRepo, hook
