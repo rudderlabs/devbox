@@ -333,7 +333,8 @@ def _emit_round_failure(
     # this exception text as its raw detail, and the round's integration
     # decides what to show: Linear shows it on the agent session; GitHub posts a
     # generic retry message instead (a PR is public); a CI round stays silent.
-    # test_daemon pins this format (TestAgentErrorContract).
+    # test_daemon pins this format (TestAgentErrorContract), and that in security
+    # mode the body has only the exception's type.
     if entry["kind"] == "review":
         primary_target_id = (payload.get("review_body") or {}).get("target_id")
     else:  # comment / ci_result

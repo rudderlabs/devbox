@@ -1216,6 +1216,40 @@ class TestAgentErrorContract(unittest.TestCase):
             "⚠ Something went wrong — RuntimeError: tool call blew up",
         )
 
+    def test_round_crash_drops_the_exception_text_only_in_security_mode(self) -> None:
+        for flag, body, logged in (
+            ("false", "RuntimeError: Do the thing", "Do the thing"),
+            ("true", "RuntimeError", "RuntimeError"),
+        ):
+            f = self._write_inbox({
+                "id": f"inbox-{flag}",
+                "kind": "comment",
+                "source": "linear",
+                "payload": {"target_id": "sess-1", "body": "b", "task_key": "ABC-1"},
+            })
+            with (
+                self.subTest(flag),
+                patch.dict(os.environ, {"HARNESS_EXP_SECURITY": flag}),
+                patch.object(
+                    daemon_module,
+                    "process_comment",
+                    side_effect=RuntimeError("Do the thing"),
+                ),
+                contextlib.redirect_stderr(io.StringIO()) as stderr,
+            ):
+                process_one_inbox_file(f, self.state)
+                self.assertEqual(
+                    stderr.getvalue(),
+                    f"daemon: process {f.stem} (comment) failed: {logged}\n",
+                )
+                error, completed = self._events()[-2:]
+                self.assertEqual(
+                    (error["type"], error["body"]),
+                    ("agent_error", f"⚠ Something went wrong — {body}"),
+                )
+                self.assertEqual(completed["type"], "completed")
+                self.assertTrue((self.error / f.name).exists())
+
 
 _FINDING = {
     "severity": "medium",
@@ -1664,40 +1698,6 @@ class TestWhereTheTaskTextGoes(unittest.TestCase):
         self.assertIs(last[RETRYABLE_ASSIGNMENT_ERROR_EVENT_FIELD], True)
         self.assertEqual(exited.exception.code, 1)
         self.assertTrue((self.inbox / "inbox-1.json").exists())
-
-    def test_security_mode_names_only_the_type_of_a_failed_rounds_error(self) -> None:
-        for flag, body, logged in (
-            ("false", "RuntimeError: Do the thing", "Do the thing"),
-            ("true", "RuntimeError", "RuntimeError"),
-        ):
-            f = self._write_inbox({
-                "id": f"inbox-{flag}",
-                "kind": "comment",
-                "source": "linear",
-                "payload": {"target_id": "sess-1", "body": "b", "task_key": "ABC-1"},
-            })
-            with (
-                self.subTest(flag),
-                patch.dict(os.environ, {"HARNESS_EXP_SECURITY": flag}),
-                patch.object(
-                    daemon_module,
-                    "process_comment",
-                    side_effect=RuntimeError("Do the thing"),
-                ),
-                contextlib.redirect_stderr(io.StringIO()) as stderr,
-            ):
-                process_one_inbox_file(f, self.state)
-                self.assertEqual(
-                    stderr.getvalue(),
-                    f"daemon: process {f.stem} (comment) failed: {logged}\n",
-                )
-                error, completed = self._events()[-2:]
-                self.assertEqual(
-                    (error["type"], error["body"]),
-                    ("agent_error", f"⚠ Something went wrong — {body}"),
-                )
-                self.assertEqual(completed["type"], "completed")
-                self.assertTrue((self.error / f.name).exists())
 
 
 class TestArchiveMoveFailureDoesNotCrashLoop(unittest.TestCase):
