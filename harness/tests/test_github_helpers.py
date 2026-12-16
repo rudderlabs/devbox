@@ -1388,8 +1388,19 @@ class TestCommitOneRepoReconcile(unittest.TestCase):
                 commit_message="msg",
             )
         self.assertEqual(out["commit_sha"], "deadbeef")
-        commit_calls = [c for c in run_cmd.call_args_list if "commit" in c.args[0]]
-        self.assertEqual(len(commit_calls), 1)
+        branch = "devbox/ABC-1-slug-abcd1234"
+        self.assertEqual(
+            [c.args[0] for c in run_cmd.call_args_list],
+            [
+                ["git", "-C", "/tmp/r", *args]
+                for args in (
+                    ("checkout", branch),
+                    ("add", "-A"),
+                    ("commit", "-m", "msg"),
+                    ("push", "-u", "origin", branch),
+                )
+            ],
+        )
 
     def test_resume_local_branch_already_committed_skips_commit(self) -> None:
         # Branch exists locally, not on remote, but the prior attempt already
@@ -1419,34 +1430,48 @@ class TestCommitOneRepoReconcile(unittest.TestCase):
         commit_calls = [c for c in run_cmd.call_args_list if "commit" in c.args[0]]
         self.assertEqual(commit_calls, [])
 
-    def test_resume_local_branch_staging_failure_reports_staging(self) -> None:
+    def test_a_failed_command_is_named_in_the_error(self) -> None:
         # On the resume path, a failed `add -A` must surface as a staging error,
         # not a misleading "git checkout failed".
         client = self._client(remote_sha=None)
-
-        def fake_run_cmd(argv, **kwargs):
-            if "add" in argv:
-                raise subprocess.CalledProcessError(1, argv, stderr="fatal: pathspec")
-            return mock.Mock(returncode=0)
-
-        with (
-            mock.patch.object(
-                git,
-                "parse_owner_repo_from_git_remote",
-                return_value=("o", "r"),
-            ),
-            mock.patch.object(git, "_git_current_branch", return_value="main"),
-            mock.patch.object(git, "_git_local_branch_exists", return_value=True),
-            mock.patch.object(git, "run_cmd", side_effect=fake_run_cmd),
-            self.assertRaises(git.CommitPublishError) as ctx,
+        for resuming, fails, named in (
+            (True, "checkout", "checkout"),
+            (True, "add", "staging"),
+            (True, "commit", "commit"),
+            (False, "checkout", "staging"),
+            (False, "add", "staging"),
+            (False, "commit", "commit"),
         ):
-            git.commit_one_repo(
-                Path("/tmp/r"),
-                client=client,
-                branch_name="devbox/ABC-1-slug-abcd1234",
-                commit_message="msg",
-            )
-        self.assertIn("git staging failed", str(ctx.exception))
+
+            def fake_run_cmd(argv, *, fails=fails, **kwargs):
+                if fails in argv:
+                    raise subprocess.CalledProcessError(1, argv, stderr="fatal: x")
+                return mock.Mock(returncode=0)
+
+            with (
+                self.subTest(resuming=resuming, fails=fails),
+                mock.patch.object(
+                    git,
+                    "parse_owner_repo_from_git_remote",
+                    return_value=("o", "r"),
+                ),
+                mock.patch.object(git, "_git_current_branch", return_value="main"),
+                mock.patch.object(
+                    git, "_git_local_branch_exists", return_value=resuming
+                ),
+                mock.patch.object(git, "_git_has_staged_changes", return_value=True),
+                mock.patch.object(git, "run_cmd", side_effect=fake_run_cmd),
+            ):
+                with self.assertRaises(git.CommitPublishError) as ctx:
+                    git.commit_one_repo(
+                        Path("/tmp/r"),
+                        client=client,
+                        branch_name="devbox/ABC-1-slug-abcd1234",
+                        commit_message="msg",
+                    )
+                self.assertEqual(
+                    str(ctx.exception), f"git {named} failed for /tmp/r: fatal: x"
+                )
 
 
 if __name__ == "__main__":

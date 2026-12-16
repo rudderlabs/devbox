@@ -524,64 +524,41 @@ def commit_one_repo(
         # Already published by a prior attempt — reuse, skip all git work.
         return {"commit_sha": existing_remote, "branch": branch_name, "base": pr_base}
 
-    if _git_local_branch_exists(repo, branch_name):
-        # Resuming onto a branch a prior attempt created. It may have crashed
-        # after `checkout -b` but before committing, leaving the real changes
-        # uncommitted — stage and commit them so we never push an empty branch.
-        try:
-            run_cmd(["git", "-C", str(repo), "checkout", branch_name], check=True)
-        except subprocess.CalledProcessError as e:
-            detail = e.stderr.strip() or e.stdout.strip() or str(e)
-            raise CommitPublishError(
-                f"git checkout failed for {repo}: {detail}", branch=branch_name
-            ) from e
-        try:
-            run_cmd(["git", "-C", str(repo), "add", "-A"], check=True)
-        except subprocess.CalledProcessError as e:
-            detail = e.stderr.strip() or e.stdout.strip() or str(e)
-            raise CommitPublishError(
-                f"git staging failed for {repo}: {detail}", branch=branch_name
-            ) from e
-        if _git_has_staged_changes(repo):
-            try:
-                run_cmd(
-                    ["git", "-C", str(repo), "commit", "-m", commit_message],
-                    check=True,
-                    env=commit_identity_env(repo),
-                )
-            except subprocess.CalledProcessError as e:
-                detail = e.stderr.strip() or e.stdout.strip() or str(e)
-                raise CommitPublishError(
-                    f"git commit failed for {repo}: {detail}", branch=branch_name
-                ) from e
-    else:
-        try:
-            run_cmd(["git", "-C", str(repo), "checkout", "-b", branch_name], check=True)
-            run_cmd(["git", "-C", str(repo), "add", "-A"], check=True)
-        except subprocess.CalledProcessError as e:
-            detail = e.stderr.strip() or e.stdout.strip() or str(e)
-            raise CommitPublishError(
-                f"git staging failed for {repo}: {detail}",
-                branch=branch_name,
-            ) from e
+    git = ["git", "-C", str(repo)]
+    # Resuming onto a branch a prior attempt created. It may have crashed after
+    # `checkout -b` but before committing, leaving the real changes uncommitted —
+    # stage and commit them so we never push an empty branch.
+    resuming = _git_local_branch_exists(repo, branch_name)
+    step = "checkout" if resuming else "staging"
+    try:
+        run_cmd(
+            [*git, "checkout", *([] if resuming else ["-b"]), branch_name], check=True
+        )
+        step = "staging"
+        run_cmd([*git, "add", "-A"], check=True)
+    except subprocess.CalledProcessError as e:
+        detail = e.stderr.strip() or e.stdout.strip() or str(e)
+        raise CommitPublishError(
+            f"git {step} failed for {repo}: {detail}", branch=branch_name
+        ) from e
 
-        if not _git_has_staged_changes(repo):
-            raise CommitPublishError(
-                f"No working tree changes in {repo}", branch=branch_name
-            )
-
+    if _git_has_staged_changes(repo):
         try:
             run_cmd(
-                ["git", "-C", str(repo), "commit", "-m", commit_message],
+                [*git, "commit", "-m", commit_message],
                 check=True,
                 env=commit_identity_env(repo),
             )
         except subprocess.CalledProcessError as e:
             detail = e.stderr.strip() or e.stdout.strip() or str(e)
             raise CommitPublishError(
-                f"git commit failed for {repo}: {detail}",
-                branch=branch_name,
+                f"git commit failed for {repo}: {detail}", branch=branch_name
             ) from e
+    elif not resuming:
+        # Otherwise the branch has the prior attempt's commit, which is pushed below.
+        raise CommitPublishError(
+            f"No working tree changes in {repo}", branch=branch_name
+        )
 
     commit_sha = _git_head_sha(repo)
 
@@ -592,7 +569,7 @@ def commit_one_repo(
         return {"commit_sha": commit_sha, "branch": branch_name, "base": pr_base}
 
     push = run_cmd(
-        ["git", "-C", str(repo), "push", "-u", "origin", branch_name],
+        [*git, "push", "-u", "origin", branch_name],
         check=False,
     )
     if push.returncode != 0:
