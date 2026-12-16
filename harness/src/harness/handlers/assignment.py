@@ -751,9 +751,7 @@ def _format_completion_body(
         for r in (impl_data.get("repos") or [])
         if isinstance(r, dict) and isinstance(r.get("name"), str)
     }
-    opened = [
-        r for r in summary_repos if r.get("pr_url") and r.get("pr_status") == "opened"
-    ]
+    opened = [r for r in summary_repos if r.get("pr_status") == "opened"]
 
     blocks: list[str] = []
     for repo in opened:
