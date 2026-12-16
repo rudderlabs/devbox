@@ -432,7 +432,8 @@ stages. The time a hook spends inside `ctx.run_agent` does not count against
 the hook's budget, and the next stage does not start until the agent has
 answered or failed. The budget is for your own code: what the hook does
 before, between and after its agents. In
-[`security_poc`](#try-a-proof-of-concept) an agent's time does count.
+[`security_poc`](#try-a-proof-of-concept) an agent's time does count, and the
+harness waits for no agent past the budget.
 
 - An agent has no time limit of its own. What bounds it is the sandbox's
   lifetime (`SANDBOX_TIMEOUT_SECONDS`, 30 minutes by default), as for the
@@ -635,7 +636,7 @@ calls `preview_wake`, and the plugin starts its services again:
 `security_poc` runs the ticket's proof of concept (PoC) against the
 repositories and says whether it still works. It runs in
 [security mode](configuration.md#settings-for-the-agent) and nowhere else. No
-stage of an assignment calls it yet.
+stage of an assignment calls it.
 
 ```python
 from harness.plugins import Plugin, PluginContext, PocRepo, hook
@@ -673,18 +674,15 @@ class Poc(Plugin):
   is abandoned, not stopped, and so is an agent it has running.
 - **The sandbox's lifetime is shorter than the budget** unless you raise it:
   `SANDBOX_TIMEOUT_SECONDS` is 30 minutes by default. A call ends with its
-  sandbox, and the hook starts again from nothing in the next one. A hook that
-  takes longer than the lifetime never finishes, and the task fails when its
-  retries are used up.
-- **The result is not saved**, so a restart can call the hook again for the
-  same phase. Try the PoC anew on every call, and do not run an agent with
-  `resume=True`: `before` and `after` are two calls of one hook, and the second
-  would [continue the first one's conversation](#an-agent-and-a-restart).
+  sandbox. A hook that takes longer than the lifetime never finishes.
+- **The result is not saved.** Try the PoC anew on every call, and do not run
+  an agent with `resume=True`: `before` and `after` are two calls of one hook,
+  and the second would
+  [continue the first one's conversation](#an-agent-and-a-restart).
 - **Leave the repositories as they were**, and commit nothing in them: build in
-  a copy. An edit that `before` leaves becomes part of the change, and one that
-  `after` leaves fails the task, because only a tested change is committed.
-  Stop what you start too: a server left from `before` would answer the PoC of
-  `after`.
+  a copy. What a call leaves there would become part of the change, or make it
+  differ from the one that was tested. Stop what you start too: a server left
+  from `before` would answer the PoC of `after`.
 - **Keep the ticket's text out of the log.** The harness's log gets what the
   hook prints or writes to `ctx.log`. The output of `ctx.spawn` stays on the
   task's volume. `ctx.say` does nothing here, and an agent posts no progress.
