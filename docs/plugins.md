@@ -690,16 +690,16 @@ class Poc(Plugin):
 - **The result is not saved**, so a restart can call a phase again. `before` is
   called until the implementation is complete, on the commit that each
   repository is then at. The files can have part of the change by then: build
-  from `base_sha`, not from the files. `after` is called until all checks
-  before the commit have passed.
+  from `base_sha`, not from the files. `after` is called until it has passed,
+  and the check of the commit and pull request texts after it has passed too.
 - **Try the PoC anew on every call.** Do not run an agent with `resume=True`:
   `before` and `after` are two calls of one hook, and the second would
   [continue the first one's conversation](#an-agent-and-a-restart).
 - **Leave the repositories as they were**, and commit nothing in them: build in
-  a copy. An edit that `before` leaves is committed with the change, unnoticed.
-  A commit made in `before` fails the task, and so does anything that `after`
-  leaves different from what was tested. Stop what you start too: a server left
-  from `before` would answer the PoC of `after`.
+  a copy. An edit that `before` leaves becomes part of the change; the harness
+  does not look for it. A commit made in `before` fails the task, and so does
+  anything that `after` leaves different from what was tested. Stop what you
+  start too: a server left from `before` would answer the PoC of `after`.
 - **Keep the ticket's text out of the log.** The harness's log gets what the
   hook prints or writes to `ctx.log`. The output of `ctx.spawn` stays on the
   task's volume. `ctx.say` does nothing here, and an agent posts no progress.
