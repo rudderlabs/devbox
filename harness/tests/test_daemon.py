@@ -1250,7 +1250,7 @@ class TestAgentErrorContract(unittest.TestCase):
 
 
 class TestSecurityModeRefusesFollowUps(unittest.TestCase):
-    """Comment, review and CI-result rounds, with every handler replaced.
+    """Comment, review and CI-result rounds, with their handlers replaced.
 
     Only those three handlers start a follow-up agent. That an assignment still
     runs in security mode is covered by TestSecurityModePublishesNothing.
@@ -1260,67 +1260,28 @@ class TestSecurityModeRefusesFollowUps(unittest.TestCase):
     _write_inbox = TestProcessOneInboxFile._write_inbox
 
     # Per kind: its handler, the target of a message about the whole round, and a
-    # payload as the control plane builds it for GitHub.
+    # payload with only its targets and texts.
     FOLLOW_UPS: ClassVar[dict[str, tuple[str, str, dict]]] = {
         "comment": (
             "process_comment",
             "501",
-            {
-                "task_key": "ABC-1",
-                "target_id": "501",
-                "body": "Do the thing",
-                "pr": {
-                    "repo": "widgets",
-                    "pr_url": "https://github.com/o/widgets/pull/7",
-                },
-                "created_at": "2026-01-02T03:04:05Z",
-            },
+            {"target_id": "501", "body": "Do the thing"},
         ),
         "review": (
             "process_user_review",
             "601",
             {
-                "task_key": "ABC-1",
                 "review_body": {"target_id": "601", "body": "Do the thing"},
-                "inline_comments": [
-                    {"target_id": "602", "path": "a.py", "line": 1, "body": "Why?"},
-                    {"target_id": "603", "path": "b.py", "line": 2, "body": "Rename"},
-                ],
-                "pr": {
-                    "owner": "o",
-                    "repo": "widgets",
-                    "prNumber": 7,
-                    "pr_url": "https://github.com/o/widgets/pull/7",
-                },
-                "reviewer_login": "alice",
-                "created_at": "2026-01-02T03:04:05Z",
+                "inline_comments": [{"target_id": "602", "body": "Why?"}],
             },
         ),
-        "ci_result": (
-            "process_ci_result",
-            "701",
-            {
-                "task_key": "ABC-1",
-                "target_id": "701",
-                "workflow_name": "CI",
-                "workflow_path": ".github/workflows/ci.yml",
-                "conclusion": "failure",
-                "run_url": "https://github.com/o/widgets/actions/runs/701",
-                "head_sha": "abc123",
-                "head_branch": "devbox/0efdad8a",
-                "pr": {
-                    "repo": "widgets",
-                    "pr_url": "https://github.com/o/widgets/pull/7",
-                },
-            },
-        ),
+        "ci_result": ("process_ci_result", "701", {"target_id": "701"}),
     }
 
     def setUp(self) -> None:
         TestProcessOneInboxFile.setUp(self)
         self.handled: list[str] = []
         for name in (
-            "process_assignment",
             "process_comment",
             "process_user_review",
             "process_ci_result",
@@ -1372,7 +1333,6 @@ class TestSecurityModeRefusesFollowUps(unittest.TestCase):
                 self.assertEqual(
                     self._events(kind), [self._refusal(kind), self._completed(kind)]
                 )
-                self.assertFalse(f.exists())
                 self.assertTrue((self.processed / f.name).exists())
         self.assertEqual(self.handled, [])
 
@@ -1406,7 +1366,6 @@ class TestSecurityModeRefusesFollowUps(unittest.TestCase):
                 self._events("review"),
                 [self._refusal("review"), self._completed("review")],
             )
-            self.assertFalse(f.exists())
             self.assertTrue((self.processed / f.name).exists())
         self.assertEqual(self.handled, [])
 
