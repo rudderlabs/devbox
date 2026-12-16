@@ -25,8 +25,8 @@ DISCLOSURE_CHECK_ERROR = (
 )
 
 _ZERO_WIDTH_RE = re.compile(
-    r"[\u00ad\u034f\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069"
-    r"\ufe00-\ufe0f\ufeff\U000e0000-\U000e0fff]"
+    r"[\u00ad\u034f\u061c\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f"
+    r"\ufe00-\ufe0f\ufeff\ufff9-\ufffb\U000e0000-\U000e0fff]"
 )
 
 
