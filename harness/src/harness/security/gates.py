@@ -97,10 +97,7 @@ def check_disclosure(
     impl_data: Mapping[str, Any],
 ) -> str | None:
     """A gate's check: no text that the commit stage publishes, in any repository,
-    has the ticket's full URL or its whole title.
-
-    It catches a careless quote, not a paraphrase or a part of the title.
-    """
+    has the ticket's full URL or its whole title."""
     quotes = []
     if url := _normalize(payload.get("external_url") or ""):
         # `/issues/12` is not in `/issues/123`.
