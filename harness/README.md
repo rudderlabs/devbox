@@ -21,7 +21,7 @@ make lint    # ruff check and ruff format --check
 make build   # the sandbox image, devbox-dev:latest
 ```
 
-The sandbox image includes native Go 1.27.3 (`go` and `gofmt` in
+The sandbox image includes native Go 1.27.5 (`go` and `gofmt` in
 `/usr/local/go/bin`) for both amd64 and arm64.
 
 `bun run up` builds the image for the local stack with
