@@ -773,6 +773,8 @@ override anything in it.
   10 minutes.
 - An agent that fixes review findings cannot update the two fields. It must not
   rename or delete the regression tests, and the command must keep working.
+- Do not commit. Leave the change in the working tree: the harness commits it
+  after its checks, and a commit made by an agent fails the task.
 </security_rules>"""
 
 

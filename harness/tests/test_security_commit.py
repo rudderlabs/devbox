@@ -20,6 +20,7 @@ from harness.git import (
     commit_one_repo,
     sync_all_repos_from_origin,
 )
+from harness.handlers.assignment import SECURITY_RULES
 from harness.security import redgreen
 from harness.security.redgreen import (
     UNTESTED_CHANGE,
@@ -397,3 +398,8 @@ class TestOnlyTheTestedChangeIsCommitted(SecurityRepoTestCase):
                     )
                 self.assertEqual(set(ran.read_text("utf-8").split()), expected)
                 self.assertIsNotNone(self._origin_ref("", name, f"heads/{BRANCH}"))
+
+    def test_the_agents_are_told_not_to_commit(self) -> None:
+        self.assertIn(
+            "a commit made by an agent fails the task", " ".join(SECURITY_RULES.split())
+        )

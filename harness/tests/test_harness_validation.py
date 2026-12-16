@@ -976,11 +976,11 @@ class TestReviewPromptGuidance(unittest.TestCase):
         self.assertIn("structural problems with a concrete blast radius", code_quality)
         standards_spec = " ".join(LENS_MANDATES["standards-spec"].split())
         self.assertIn(
-            "report nothing about those three: how the commit message and the pull "
-            "request are worded, that the test was written before the fix, and what "
-            "the implementation output says about the regression tests. Every "
-            "repository that the change touches needs a regression test, so a diff "
-            "without one is a finding.",
+            "report nothing about those four: how the commit message and the pull "
+            "request are worded, that the test was written before the fix, what the "
+            "implementation output says about the regression tests, and that no agent "
+            "commits. Every repository that the change touches needs a regression "
+            "test, so a diff without one is a finding.",
             standards_spec,
         )
 
