@@ -17,7 +17,7 @@ import urllib.request
 from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from harness.cmd_runner import run_cmd, run_cmd_with_display_argv
 from harness.codehost import (
@@ -30,6 +30,7 @@ from harness.env_flags import (
     dry_run_publish_enabled,
     harness_branch_prefixes,
     knowledge_dir_relative_path,
+    security_mode_enabled,
 )
 from harness.paths import WORKSPACE
 from harness.plan_utils import (
@@ -38,6 +39,9 @@ from harness.plan_utils import (
     repo_checkout_path,
 )
 from harness.schemas import PlanRepo
+
+if TYPE_CHECKING:
+    from harness.security.redgreen import TestedChange
 
 # ── GitHub REST client ───────────────────────────────────────────────────────
 # Used for repo metadata lookups, branch collision checks, and PR creation.
@@ -61,6 +65,14 @@ class CommitPublishError(RuntimeError):
         super().__init__(message)
         self.branch = branch
         self.commit_sha = commit_sha
+
+
+class UntestedChangeError(CommitPublishError):
+    """Security mode: this is not the change that was tested, so it is neither
+    committed nor pushed."""
+
+    def __init__(self, branch: str) -> None:
+        super().__init__("The change is not the tested one", branch=branch)
 
 
 class GitHubClient:
@@ -480,6 +492,7 @@ def commit_one_repo(
     client: CodeHost,
     branch_name: str,
     commit_message: str,
+    tested: TestedChange | None = None,
 ) -> dict[str, str]:
     """Publish worktree changes as a native git commit on `branch_name`.
 
@@ -488,7 +501,12 @@ def commit_one_repo(
     all-or-nothing), so its SHA is reused and the local git work is skipped. If
     the branch exists only locally (crash after commit, before push), the
     existing branch is checked out and pushed.
+
+    In security mode only `tested` is committed, pushed or accepted as already
+    published, and everything is refused without it.
     """
+    if tested is None and security_mode_enabled():
+        raise UntestedChangeError(branch_name)
     owner, name = parse_owner_repo_from_git_remote(repo)
     try:
         current_branch = _git_current_branch(repo)
@@ -521,10 +539,17 @@ def commit_one_repo(
 
         existing_remote = client.get_ref_sha(owner, name, f"heads/{branch_name}")
     if existing_remote is not None:
+        if tested is not None and not tested.is_commit(existing_remote):
+            raise UntestedChangeError(branch_name)
         # Already published by a prior attempt — reuse, skip all git work.
         return {"commit_sha": existing_remote, "branch": branch_name, "base": pr_base}
 
     git = ["git", "-C", str(repo)]
+    if tested is not None:
+        # Without the repository's hooks: they are code that could change the files
+        # or stop the push.
+        git += ["-c", "core.hooksPath=/dev/null"]
+
     # Resuming onto a branch a prior attempt created. It may have crashed after
     # `checkout -b` but before committing, leaving the real changes uncommitted —
     # stage and commit them so we never push an empty branch.
@@ -542,6 +567,9 @@ def commit_one_repo(
             f"git {step} failed for {repo}: {detail}", branch=branch_name
         ) from e
 
+    if tested is not None and not tested.is_checked_out():
+        raise UntestedChangeError(branch_name)
+
     if _git_has_staged_changes(repo):
         try:
             run_cmd(
@@ -554,7 +582,7 @@ def commit_one_repo(
             raise CommitPublishError(
                 f"git commit failed for {repo}: {detail}", branch=branch_name
             ) from e
-    elif not resuming:
+    elif not resuming or (tested is not None and _git_head_sha(repo) == tested.head):
         # Otherwise the branch has the prior attempt's commit, which is pushed below.
         raise CommitPublishError(
             f"No working tree changes in {repo}", branch=branch_name

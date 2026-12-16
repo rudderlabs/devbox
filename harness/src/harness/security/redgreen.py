@@ -1,4 +1,5 @@
-"""The gate that runs each repository's regression test without and with the fix."""
+"""The gate that runs each repository's regression test without and with the fix,
+and the check that only the change it tested is committed."""
 
 from __future__ import annotations
 
@@ -8,17 +9,18 @@ import posixpath
 import signal
 import subprocess
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from time import sleep
-from typing import Any
+from typing import Any, NamedTuple
 
 from pydantic import BaseModel, Field
 
 from harness.cmd_runner import run_cmd
-from harness.paths import REDGREEN_JSON, WORKSPACE
+from harness.env_flags import security_mode_enabled
+from harness.paths import REDGREEN_JSON, START_COMMITS_JSON, WORKSPACE
 from harness.plan_utils import repo_checkout_path
-from harness.util import write_json
+from harness.util import load_json_file, write_json
 
 TEST_PASSES_WITHOUT_FIX = (
     "❌ **Task failed.** The regression test passes without the fix, so nothing "
@@ -35,6 +37,14 @@ NO_REGRESSION_TEST = (
 REDGREEN_CHECK_ERROR = (
     "❌ **Task failed.** The regression tests could not be checked, so nothing was "
     "committed."
+)
+UNTESTED_CHANGE = (
+    "❌ **Task failed.** A repository has a commit or a change that was not "
+    "tested, so nothing was committed."
+)
+TREE_CHECK_ERROR = (
+    "❌ **Task failed.** The change could not be compared with the tested one, so "
+    "nothing was committed."
 )
 
 # For one run. Both runs of one repository fit in the default lifetime of a fresh
@@ -266,6 +276,14 @@ def _check_repo(
     return None if repo.green_exit_code == 0 else TEST_FAILS_WITH_FIX
 
 
+def _repo_names(
+    plan_data: Mapping[str, Any], impl_data: Mapping[str, Any]
+) -> list[str]:
+    # The commit stage commits the implementation's repositories, planned or not.
+    repos = [*plan_data["repos"], *(impl_data.get("repos") or [])]
+    return list(dict.fromkeys(repo["name"] for repo in repos))
+
+
 def check_redgreen(
     plan_data: Mapping[str, Any], impl_data: Mapping[str, Any], inbox_id: str
 ) -> str | None:
@@ -277,8 +295,7 @@ def check_redgreen(
     repository is recorded and not tested.
     """
     entries = {entry["name"]: entry for entry in impl_data.get("repos") or []}
-    # The commit stage commits the implementation's repositories, planned or not.
-    names = dict.fromkeys([*(repo["name"] for repo in plan_data["repos"]), *entries])
+    names = _repo_names(plan_data, impl_data)
     earlier = load_record(inbox_id).repos
     record = RedGreenRecord(inbox_id=inbox_id)
     for name in names:
@@ -305,3 +322,113 @@ def check_redgreen(
     if errors:
         raise errors[0]
     return message
+
+
+def _heads() -> dict[str, str]:
+    """The commit of every checkout in the workspace. One without a commit, or that
+    git cannot read, is left out."""
+    heads = {}
+    for git_dir in WORKSPACE.glob("*/.git"):
+        with contextlib.suppress(subprocess.CalledProcessError):
+            heads[git_dir.parent.name] = _git(git_dir.parent, "rev-parse", "HEAD")
+    return heads
+
+
+def _start_commits(inbox_id: str) -> dict[str, str] | None:
+    """What `save_start_commits` saved for this round, None when it has not yet."""
+    if not START_COMMITS_JSON.exists():
+        return None
+    saved = load_json_file(START_COMMITS_JSON)
+    return saved["commits"] if saved["inbox_id"] == inbox_id else None
+
+
+@contextlib.contextmanager
+def save_start_commits(inbox_id: str) -> Iterator[None]:
+    """Save which commit each checkout is at before an agent runs: one that an agent
+    makes later is not tested. Goes around the sync with origin.
+
+    A restart syncs again, after agents have run. A checkout that is still at its
+    saved commit then gets the one that the sync moves it to. One that is not has
+    an agent's commit, and keeps the saved one. One that has none gets none.
+
+    Outside security mode it does nothing.
+    """
+    if not security_mode_enabled():
+        yield
+        return
+    saved = _start_commits(inbox_id)
+    before = _heads()
+    try:
+        yield
+    finally:
+        # Also when the sync is interrupted: it may have moved some checkouts.
+        after = _heads()
+        commits = after
+        if saved is not None:
+            commits = {
+                name: after.get(name, commit) if before.get(name) == commit else commit
+                for name, commit in saved.items()
+            }
+        write_json(START_COMMITS_JSON, {"inbox_id": inbox_id, "commits": commits})
+
+
+def _tree_and_parents(path: Path, commit: str) -> list[str]:
+    """Empty when the checkout does not have this commit."""
+    try:
+        return _git(path, "rev-parse", f"{commit}^{{tree}}", f"{commit}^@").split()
+    except subprocess.CalledProcessError:
+        return []
+
+
+class TestedChange(NamedTuple):
+    """What may be committed in one repository: `tree`, on top of `head`."""
+
+    path: Path
+    head: str
+    tree: str
+
+    def is_commit(self, commit: str) -> bool:
+        """Whether this commit is the change, as the commit stage commits it. The
+        parent counts too: a push also publishes every commit in between."""
+        return _tree_and_parents(self.path, commit) == [self.tree, self.head]
+
+    def is_checked_out(self) -> bool:
+        """Whether the checkout has exactly the change, committed or not."""
+        head, tree = _head_and_staged_tree(self.path)
+        return tree == self.tree and (head == self.head or self.is_commit(head))
+
+
+def tested_change(name: str, inbox_id: str) -> TestedChange | None:
+    """The change that passed `check_redgreen` in this round, or the recorded tree
+    of an unchanged repository. None when there is no such record, or when the
+    change is on a commit that the round did not start from."""
+    repo = load_record(inbox_id).repos.get(name)
+    if repo is None or repo.head != (_start_commits(inbox_id) or {}).get(name):
+        return None
+    path = _repo_path(name)
+    passed = repo.red_exit_code not in (None, 0) and repo.green_exit_code == 0
+    if passed or _tree_and_parents(path, repo.head)[:1] == [repo.tree]:
+        return TestedChange(path, repo.head, repo.tree)
+    return None
+
+
+def check_tested_trees(
+    plan_data: Mapping[str, Any], impl_data: Mapping[str, Any], inbox_id: str
+) -> str | None:
+    """A gate's check: every repository still has exactly its tested change.
+
+    `commit_one_repo` asks the same again for each repository. This one keeps all of
+    them uncommitted when one has something else.
+    """
+    changes = [
+        tested_change(name, inbox_id) for name in _repo_names(plan_data, impl_data)
+    ]
+    # A restart during the commit stage: "nothing was committed" would be wrong, so
+    # only the check at each commit counts. An agent's commit does not get here, as
+    # it is the recorded `head` and not a commit on top of it. This comes before
+    # anything is staged: a crash can have left the lock of an index.
+    if any(change and change.is_commit("HEAD") for change in changes):
+        return None
+    if all(change and change.is_checked_out() for change in changes):
+        return None
+    return UNTESTED_CHANGE

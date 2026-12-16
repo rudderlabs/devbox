@@ -70,17 +70,23 @@ def _entry(name: str = "repo-a", **fields: object) -> dict[str, Any]:
     }
 
 
-class TestRedGreen(unittest.TestCase):
+class SecurityRepoTestCase(unittest.TestCase):
+    """Repositories with a fix, and the gate that tests it."""
+
     def setUp(self) -> None:
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.origins = tmp / "origins"
         self.workspace = tmp / "workspace"
         self.workspace.mkdir()
         self.record_json = tmp / "redgreen" / "record.json"
+        self.start_commits = tmp / "start-commits.json"
         self.heads: dict[str, str] = {}
         self.trees: dict[str, str] = {}
         self.enterContext(patch.object(redgreen, "WORKSPACE", self.workspace))
         self.enterContext(patch.object(redgreen, "REDGREEN_JSON", self.record_json))
+        self.enterContext(
+            patch.object(redgreen, "START_COMMITS_JSON", self.start_commits)
+        )
         self.enterContext(patch.object(redgreen, "sleep"))
         self.enterContext(
             patch.dict(
@@ -181,6 +187,8 @@ class TestRedGreen(unittest.TestCase):
             self.assertEqual(_git(path, "write-tree"), self.trees[name])
             self.assertTrue((path / "ignored" / "dep").exists())
 
+
+class TestRedGreen(SecurityRepoTestCase):
     def _assert_no_background_process(self) -> None:
         beat = self.workspace / "beat"
         self.assertTrue(beat.exists())

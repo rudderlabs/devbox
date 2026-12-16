@@ -20,6 +20,7 @@ under `TYPE_CHECKING` and no import cycle forms.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import sys
 from collections.abc import Mapping
@@ -37,6 +38,7 @@ from harness.events import (
 )
 from harness.git import (
     CommitPublishError,
+    UntestedChangeError,
     git_dirty_paths,
     is_knowledge_path,
     refresh_changed_files,
@@ -74,8 +76,11 @@ from harness.security.gates import (
 )
 from harness.security.redgreen import (
     REDGREEN_CHECK_ERROR,
+    TREE_CHECK_ERROR,
     check_redgreen,
+    check_tested_trees,
     restore_after_crash,
+    save_start_commits,
 )
 from harness.self_review import (
     run_self_review_loop,
@@ -419,13 +424,18 @@ def run_commit_stage(
             any_succeeded = True
         except CommitPublishError as e:
             print(f"error: {e}")
-            is_no_change = str(e).startswith("No working tree changes in ")
-            if not is_no_change:
+            if isinstance(e, UntestedChangeError):
+                pr_status = "untested_change"
+            elif str(e).startswith("No working tree changes in "):
+                pr_status = "no_changes"
+            else:
+                pr_status = "push_failed"
+            if pr_status != "no_changes":
                 any_failed = True
             repos_out.append({
                 "name": name,
                 "pr_url": None,
-                "pr_status": "no_changes" if is_no_change else "push_failed",
+                "pr_status": pr_status,
                 "branch": e.branch,
                 "commit_sha": e.commit_sha,
             })
@@ -849,7 +859,7 @@ def _format_completion_body(
     failed_list = "\n".join(
         f"- {r.get('name')} ({str(r.get('pr_status', '')).replace('_', ' ')})"
         for r in summary_repos
-        if r.get("pr_status") in ("push_failed", "pr_failed")
+        if r.get("pr_status") in ("push_failed", "pr_failed", "untested_change")
     )
 
     if status == "partial_failure":
@@ -979,11 +989,11 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
             agent="deepagents",
         ) as root:
             try:
-                # True on a restart after this round's gates have passed. They do not
-                # run again: the commit stage may have run by then, and a gate that
-                # fails would say that nothing was committed. The repositories are
-                # not synced again either: the commit would have a tree that no
-                # test ran on.
+                # True on a restart after the tests and the disclosure check have
+                # passed. They do not run again: the commit stage may have run by
+                # then, and a gate that fails would say that nothing was committed.
+                # The repositories are not synced again either: the commit would
+                # have a tree that no test ran on.
                 gates_passed = security_mode_enabled() and (
                     _assignment_artifact_reusable(
                         GATES_JSON, inbox_id, _validate_mapping_artifact
@@ -997,9 +1007,14 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
                     error_message=REDGREEN_CHECK_ERROR,
                 ):
                     return
-                setup_workspace(
-                    task_key, run_id, full_task, sync_repos=not gates_passed
-                )
+                with (
+                    contextlib.nullcontext()
+                    if gates_passed
+                    else save_start_commits(inbox_id)
+                ):
+                    setup_workspace(
+                        task_key, run_id, full_task, sync_repos=not gates_passed
+                    )
 
                 # Planning self-skips only for same-inbox artifacts; a missing or
                 # mismatched stamp is stale reassignment state.
@@ -1208,6 +1223,17 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
                     ):
                         return
                     write_json(GATES_JSON, {"inbox_id": inbox_id})
+
+                # The last gate. It runs on every restart too: it runs no test, and
+                # passes when a repository is already committed.
+                if stopped_by_gate(
+                    state,
+                    inbox_id,
+                    target_id,
+                    lambda: check_tested_trees(plan_data, impl_data, inbox_id),
+                    error_message=TREE_CHECK_ERROR,
+                ):
+                    return
 
                 # Commit + PR — reconciliation makes re-entry idempotent; pr_opened
                 # is emitted only for repos not already recorded.

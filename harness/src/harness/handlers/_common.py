@@ -41,6 +41,7 @@ from harness.paths import (
     WORKSPACE,
 )
 from harness.plan_utils import repo_checkout_path
+from harness.security.redgreen import tested_change
 from harness.util import load_json_file
 
 if TYPE_CHECKING:
@@ -201,6 +202,7 @@ def _commit_and_open_pr(
         client=client,
         branch_name=branch,
         commit_message=commit_message,
+        tested=tested_change(name, inbox_id) if security_mode_enabled() else None,
     )
     # Dry-run publish: exercise the full local flow (commit, PR-body assembly)
     # but skip the code host's create/update network write. The assembled
