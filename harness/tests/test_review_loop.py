@@ -3642,11 +3642,14 @@ class TestReviewLoop(unittest.TestCase):
             "code-review": ["high"] * 3,
             "security": ["critical"] * 2,
         }
+        impl = _impl_data()
+        impl["repos"][0] |= {"name": "repo-a", "path": "/workspace/repo-a"}
         with patch.dict(os.environ, {"HARNESS_EXP_SECURITY": "true"}):
             review_data, _impl = self._run(
                 [],
+                impl_data=impl,
                 lens_outputs={
-                    (1, "config-backend", lens): {
+                    (1, "repo-a", lens): {
                         "findings": [
                             _crit_finding(title=f"{lens} {k}", severity=severity)
                             for k, severity in enumerate(found)
@@ -3655,7 +3658,7 @@ class TestReviewLoop(unittest.TestCase):
                     }
                     for lens, found in severities.items()
                 },
-                fix_scripts=[{"config-backend": {"tree_change": False}}],
+                fix_scripts=[{"repo-a": {"tree_change": False}}],
             )
         iteration = review_data["iterations"][0]
         self.assertEqual(
@@ -3792,16 +3795,22 @@ class TestLensSelectionUnit(unittest.TestCase):
         )
 
     def test_security_mode_adds_three_lenses_to_the_planned_ones(self) -> None:
-        mode = ["over-engineering", "standards-spec"]
-        base_only = ["code-review", "security", *mode]
+        only_in_mode = ["over-engineering", "standards-spec"]
+        always_in_mode = ["code-review", "security", *only_in_mode]
         with patch.dict(os.environ, {"HARNESS_EXP_SECURITY": "true"}):
-            self.assertEqual(self.review.lens_set_for_repo(None), base_only)
+            self.assertEqual(self.review.lens_set_for_repo(None), always_in_mode)
             for planned, expected in (
-                ([], base_only),
-                (["security", *mode], base_only),
+                ([], always_in_mode),
+                (["security", *only_in_mode], always_in_mode),
                 (
                     ["code-quality", "bug-hunter"],
-                    ["code-review", "bug-hunter", "security", "code-quality", *mode],
+                    [
+                        "code-review",
+                        "bug-hunter",
+                        "security",
+                        "code-quality",
+                        *only_in_mode,
+                    ],
                 ),
             ):
                 with self.subTest(planned):
