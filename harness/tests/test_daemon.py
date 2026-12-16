@@ -2929,7 +2929,7 @@ class TestMaybeConfigureDeepagentsLogging(unittest.TestCase):
     def _log(self, settings: dict[str, str]) -> tuple[str, str]:
         """Set logging up with these settings, then log as the harness and as an
         agent. Returns what reached stderr and the session's log file."""
-        root, agents = logging.getLogger(), logging.getLogger(LOGGER_NAME)
+        root, agents = logging.getLogger(), logging.getLogger("deepagents")
         for logger in (root, logging.getLogger("httpx")):
             self.addCleanup(logger.setLevel, logger.level)
         with (
@@ -2949,13 +2949,15 @@ class TestMaybeConfigureDeepagentsLogging(unittest.TestCase):
                 session.logger.info("unwritable \udcff")
             # These meet no log file: the session is closed, or there is none.
             session.logger.error("agent: after its session")
-            agents.error("agent: without a session")
+            logging.getLogger(LOGGER_NAME).error("agent: without a session")
+            # Where the library's file tools log a bad glob, for example.
+            logging.getLogger("deepagents.backends.filesystem").warning("agent: tool")
             return stderr.getvalue(), session.path.read_text(encoding="utf-8")
 
     def test_agent_logs_reach_stderr_and_the_session_file(self) -> None:
         stderr, log_file = self._log({})
         self.assertIn("from the harness", stderr)
-        self.assertEqual(stderr.count("agent: "), 3)
+        self.assertEqual(stderr.count("agent: "), 4)
         self.assertIn("agent: in a session", log_file)
 
     def test_security_mode_keeps_agent_logs_off_stderr(self) -> None:
