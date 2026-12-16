@@ -1,1 +1,1 @@
-"""What only a task in security mode runs."""
+"""Code for tasks in security mode."""

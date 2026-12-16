@@ -60,7 +60,7 @@ class TestSecurityGates(unittest.TestCase):
         )
         self.later_stage = MagicMock()
         self.enterContext(patch.dict(os.environ, HARNESS_EXP_SECURITY="true"))
-        # The first thing the real handler runs, so a restart that runs any stage
+        # The first stage of the real handler, so a restart that runs any stage
         # fails the test.
         self.enterContext(
             patch.object(
