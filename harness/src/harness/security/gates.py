@@ -96,7 +96,7 @@ def check_disclosure(
     inbox_id: str,
     impl_data: Mapping[str, Any],
 ) -> str | None:
-    """A gate's check: no text that the commit stage publishes, in any repository,
+    """A gate's check: no text that the commit stage uses, in any repository,
     has the ticket's full URL or its whole title."""
     quotes = []
     if url := _normalize(payload.get("external_url") or ""):

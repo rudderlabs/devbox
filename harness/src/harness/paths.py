@@ -52,7 +52,8 @@ REVIEW_JSON = HARNESS_DIR / "review.json"
 # self_review._run_review_iterations); resume rules in
 # self_review._load_review_resume.
 REVIEW_STATE_JSON = HARNESS_DIR / "review-state.json"
-# Security mode only: this assignment passed its gates (see security/gates.py).
+# Security mode only: this assignment passed its gates (see process_assignment in
+# handlers/assignment.py).
 GATES_JSON = HARNESS_DIR / "gates.json"
 DISCUSSION_CONTEXT_JSON = HARNESS_DIR / "discussion-context.json"
 # Cached trusted-org member ids (numeric, immutable) used to filter which PR
