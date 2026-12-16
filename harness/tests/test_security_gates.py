@@ -195,7 +195,10 @@ class TestDisclosureCheck(unittest.TestCase):
             (f"See {self.URL}.", True),
             (f"See {self.URL.upper()}", True),
             ("\u200b".join(self.URL), True),
+            (f"{self.URL.upper()}\u00b9", True),
+            (f"{self.URL}\u200b3 repos", True),
             (f"{self.URL}3", False),
+            (f"{self.URL}\uff13", False),
             ("acme/issues/12", False),
         ):
             with self.subTest(text):

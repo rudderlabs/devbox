@@ -119,7 +119,9 @@ def check_disclosure(
             repo.get("pr_title"),
             repo.get("pr_body"),
         ):
-            normalized = _normalize(str(text))
-            if any(re.search(quote, normalized) for quote in quotes):
+            # Also as written: `_normalize` can put a digit right after the URL,
+            # for example from a footnote mark.
+            forms = (str(text).casefold(), _normalize(str(text)))
+            if any(re.search(quote, form) for quote in quotes for form in forms):
                 return TICKET_QUOTED
     return None
