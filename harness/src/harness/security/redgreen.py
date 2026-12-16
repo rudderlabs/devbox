@@ -37,8 +37,9 @@ REDGREEN_CHECK_ERROR = (
     "committed."
 )
 
-# For one run. Both runs of one repository fit in a sandbox's default lifetime of
-# 30 minutes.
+# For one run. Both runs of one repository fit in the default lifetime of a fresh
+# sandbox, such as after a restart: 30 minutes. In the sandbox that also planned,
+# implemented and reviewed the change, less of that time is left.
 RUN_TIMEOUT_SECONDS = 10 * 60
 
 
