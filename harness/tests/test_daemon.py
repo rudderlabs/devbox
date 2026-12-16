@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -1886,6 +1887,38 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
 
     def test_a_restart_after_the_gates_saves_no_start_commits(self) -> None:
         self._check_refused_after_a_restart(lambda: self.start_commits.unlink())
+
+    def test_a_shutdown_while_the_change_is_compared(self) -> None:
+        """The killed `git add` leaves the index locked, after the gates have passed."""
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        signal.signal(signal.SIGTERM, daemon_module._on_sigterm)
+        stop = f"kill -TERM {os.getpid()}; sleep 5"
+
+        def stop_the_next_git_add(*_args: object) -> None:
+            info = self.repo / ".git" / "info"
+            info.mkdir(exist_ok=True)
+            (info / "attributes").write_text("app.py filter=stop\n", encoding="utf-8")
+            self._git("config", "filter.stop.clean", stop)
+            # Git runs the filter only when the file looks changed.
+            os.utime(self.repo / "app.py", (0, 0))
+
+        with (
+            patch.object(
+                assignment_module, "check_disclosure", side_effect=stop_the_next_git_add
+            ),
+            self.assertRaises(SystemExit),
+        ):
+            self._process({"HARNESS_EXP_SECURITY": "true"}, ("body", "body"))
+        self.assertTrue((self.dir / "gates.json").exists())
+        self.assertTrue((self.repo / ".git" / "index.lock").exists())
+        self._git("config", "--unset", "filter.stop.clean")
+
+        self._restart_without_new_tests()
+        self.assertEqual(
+            self._git_in_both_repos("log", "-1", "--format=%s"),
+            ["fix: thing", "fix: thing"],
+        )
+        self.assertEqual(self._events()[-1]["status"], "completed")
 
     def test_a_restart_after_the_first_commit_refuses_only_the_second(self) -> None:
         self._stop_at_the_commit_of("repo-b")

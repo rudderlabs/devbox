@@ -205,11 +205,7 @@ def restore_after_crash(inbox_id: str) -> None:
     the whole change over to the new commit, or refuses to move. A repository whose
     HEAD is not the recorded one had that sync already. Its old tree would undo
     origin's commits, so it is left alone.
-
-    The locks go first, also where nothing is recorded: the record is written only
-    after the change is staged in every repository.
     """
-    remove_index_locks()
     if errors := _restore(load_record(inbox_id).repos, after_crash=True):
         raise errors[0]
 
@@ -452,8 +448,7 @@ def check_tested_trees(
     ]
     # A restart during the commit stage: "nothing was committed" would be wrong, so
     # only the check at each commit counts. An agent's commit does not get here, as
-    # it is the recorded `head` and not a commit on top of it. This comes before
-    # anything is staged: a crash can have left the lock of an index.
+    # it is the recorded `head` and not a commit on top of it.
     if any(change and change.is_commit("HEAD") for change in changes):
         return None
     if all(change and change.is_checked_out() for change in changes):

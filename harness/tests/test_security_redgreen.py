@@ -38,6 +38,7 @@ from harness.security.redgreen import (
     RepoRecord,
     check_redgreen,
     load_record,
+    remove_index_locks,
     restore_after_crash,
 )
 from harness.util import write_json
@@ -403,6 +404,7 @@ class TestRedGreen(SecurityRepoTestCase):
                 # What a git command that was killed leaves behind.
                 (path / ".git" / "index.lock").touch()
 
+                remove_index_locks()
                 restore_after_crash(INBOX)
                 self._assert_intact()
                 self.assertIsNone(self._check())
@@ -432,7 +434,7 @@ class TestRedGreen(SecurityRepoTestCase):
                 # Git cannot read this one, which must not keep the others locked.
                 (self.workspace / "broken" / ".git").mkdir(parents=True, exist_ok=True)
 
-                restore_after_crash(INBOX)
+                remove_index_locks()
                 self.assertFalse((path / lock).exists())
                 self.assertIsNone(self._check(_entry(name)))
                 self._assert_intact(name)

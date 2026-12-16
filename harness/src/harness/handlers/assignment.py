@@ -78,6 +78,7 @@ from harness.security.redgreen import (
     TREE_CHECK_ERROR,
     check_redgreen,
     check_tested_trees,
+    remove_index_locks,
     restore_after_crash,
     save_start_commits,
 )
@@ -988,6 +989,9 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
                         GATES_JSON, inbox_id, _validate_mapping_artifact
                     )
                 )
+                if security_mode_enabled():
+                    # Also after the gates: a left-over lock would fail a good change.
+                    remove_index_locks()
                 if not gates_passed and stopped_by_gate(
                     state,
                     inbox_id,
