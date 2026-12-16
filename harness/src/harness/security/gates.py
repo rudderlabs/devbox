@@ -24,9 +24,12 @@ DISCLOSURE_CHECK_ERROR = (
     "checked, so nothing was committed."
 )
 
+# Unicode's Default_Ignorable_Code_Point, which `unicodedata` does not have, and
+# the annotation marks U+FFF9 to U+FFFB.
 _ZERO_WIDTH_RE = re.compile(
-    r"[\u00ad\u034f\u061c\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f"
-    r"\ufe00-\ufe0f\ufeff\ufff9-\ufffb\U000e0000-\U000e0fff]"
+    r"[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f"
+    r"\u202a-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb"
+    r"\U0001bca0-\U0001bca3\U0001d173-\U0001d17a\U000e0000-\U000e0fff]"
 )
 
 
