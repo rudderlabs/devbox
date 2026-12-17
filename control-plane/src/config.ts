@@ -12,6 +12,7 @@ import {
   parseSandboxLabels,
   parseSandboxRuntimeConfig,
 } from "./sandboxConfig";
+import { parseTaskKeyPrefixFlags } from "./services/experimentalFlags";
 
 const taskPollIntervalMs = Number(process.env.TASK_POLL_INTERVAL_MS ?? 5000);
 
@@ -89,6 +90,8 @@ export const config = {
   // rather than yielding NaN, which would make `attempt > NaN` always false and
   // silently disable the cap → an unbounded retry/sandbox-recreate loop.
   maxTaskRetries: optionalNumber(process.env, "MAX_TASK_RETRIES", 3),
+  // Parsed by services/experimentalFlags.ts; a bad value fails boot.
+  taskKeyPrefixFlags: parseTaskKeyPrefixFlags(process.env),
   // Undefined unless SLACK_ENABLED=true; then SLACK_BOT_TOKEN (xoxb-…, posts
   // task-completion updates) is required, and so is SLACK_CHANNEL_ID (C…),
   // SLACK_THREAD_ATTACHMENT_SOURCE or both. The token
@@ -166,8 +169,9 @@ export const config = {
     // sandbox. New harness settings require an explicit contract update, so
     // platform-injected variables and stray control-plane values stay out. Real
     // secrets never use a forwarded name; HARNESS_LLM_API_KEY is the egress
-    // proxy's placeholder. Per-task #devbox:exp:FLAG tokens can still force the
-    // corresponding HARNESS_EXP_FLAG to "true".
+    // proxy's placeholder. Per-task #devbox:exp:FLAG tokens and
+    // TASK_KEY_PREFIX_FLAGS can still force the corresponding HARNESS_EXP_FLAG
+    // to "true".
     forwardedEnv: pickForwardedEnv(process.env),
     // Variables the deployment adds to every sandbox, each written out in
     // SANDBOX_EXTRA_ENV; see sandboxConfig.ts.

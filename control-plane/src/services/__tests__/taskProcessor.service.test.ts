@@ -29,6 +29,7 @@ mock.module("../../config", () => ({
     sandboxAbsentGraceMs: 0,
     // Small so the retry-cap test trips after a couple attempts.
     maxTaskRetries: 2,
+    taskKeyPrefixFlags: [{ prefix: "ops-", flag: "FOO" }],
     opensandbox: { sandboxResourceMemory: "256Mi" },
     preview: { enabled: false, idleKillMs: 3_600_000 },
   },
@@ -497,8 +498,9 @@ describe("TaskProcessorService", () => {
       ]);
     });
 
-    it("threads experimental flags from task metadata into sandbox creation", async () => {
+    it("threads experimental flags from task metadata and key prefix into sandbox creation", async () => {
       const task = makeTask({
+        key: "OPS-1",
         sandboxId: null,
         metadata: { experimentalFlags: ["FAST_PATH", "lower", "TRACE2"] },
       });
@@ -509,8 +511,9 @@ describe("TaskProcessorService", () => {
       await service.stop();
 
       expect(createSandboxWithPvc).toHaveBeenCalledWith(
-        expect.objectContaining({ experimentalFlags: ["FAST_PATH", "TRACE2"] }),
+        expect.objectContaining({ experimentalFlags: ["FAST_PATH", "TRACE2", "FOO"] }),
       );
+      expect(task.metadata).toEqual({ experimentalFlags: ["FAST_PATH", "lower", "TRACE2"] });
     });
 
     it("calls closeSandboxAndDeletePvc when ownership was lost after create", async () => {
@@ -1149,8 +1152,9 @@ describe("TaskProcessorService", () => {
       expect(sweepUndelivered).not.toHaveBeenCalled();
     });
 
-    it("threads task metadata experimental flags when recreating from PVC", async () => {
+    it("threads task metadata and key prefix experimental flags when recreating from PVC", async () => {
       const task = makeTask({
+        key: "OPS-1",
         sandboxId: null,
         pvcName: "pvc-1",
         metadata: { experimentalFlags: ["FAST_PATH", "bad-name"] },
@@ -1162,8 +1166,9 @@ describe("TaskProcessorService", () => {
       await service.stop();
 
       expect(createSandboxFromExistingPvc).toHaveBeenCalledWith(
-        expect.objectContaining({ experimentalFlags: ["FAST_PATH"] }),
+        expect.objectContaining({ experimentalFlags: ["FAST_PATH", "FOO"] }),
       );
+      expect(task.metadata).toEqual({ experimentalFlags: ["FAST_PATH", "bad-name"] });
     });
 
     it("releases the lease and retries on the next tick when create defers transiently", async () => {

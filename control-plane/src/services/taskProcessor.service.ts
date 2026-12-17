@@ -8,7 +8,7 @@ import type { InboxRepository, InboxRow } from "../repositories/inbox.repository
 import type { TaskRepository } from "../repositories/task.repository";
 import type { BackgroundWork } from "./backgroundWork";
 import type { EventDispatcher } from "./eventDispatcher";
-import { extractExperimentalFlags } from "./experimentalFlags";
+import { flagsForTask } from "./experimentalFlags";
 import type { InboxService } from "./inbox.service";
 import type { IntegrationRegistry } from "./integrationRegistry";
 import type { ReplyHolds } from "./replyHolds";
@@ -276,7 +276,7 @@ export class TaskProcessorService {
         externalId: task.externalId,
         source: task.source,
         pvcName: task.pvcName,
-        experimentalFlags: extractExperimentalFlags(task.metadata),
+        experimentalFlags: flagsForTask(task, config.taskKeyPrefixFlags),
       });
       // Never kill the sandbox on a failure here — with adoption it may already
       // be a peer's. It stays on the task's PVC for the next provision to adopt.
@@ -327,7 +327,7 @@ export class TaskProcessorService {
       externalId: task.externalId,
       source: task.source,
       metadata: task.metadata,
-      experimentalFlags: extractExperimentalFlags(task.metadata),
+      experimentalFlags: flagsForTask(task, config.taskKeyPrefixFlags),
     });
 
     // createSandboxWithPvc has succeeded, so a real sandbox exists and a PVC

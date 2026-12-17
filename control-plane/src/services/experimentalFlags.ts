@@ -1,4 +1,5 @@
 import { isServiceLinkEnvName } from "../forwardedEnv";
+import { parseTrustList } from "../integrations/env";
 
 export const EXPERIMENTAL_FLAG_NAME_RE = /^[A-Z][A-Z0-9_]*$/;
 const EXPERIMENTAL_FLAG_TOKEN_RE = /(^|\s)#devbox:exp:([A-Z][A-Z0-9_]*)(?=$|\s|[.,;:!?)}\]])/g;
@@ -43,6 +44,41 @@ export function extractExperimentalFlags(metadata: unknown): string[] {
     }
   }
   return [...unique];
+}
+
+// `prefix` is lower-cased, for flagsForTask's match.
+type TaskKeyPrefixFlag = { prefix: string; flag: string };
+
+// TASK_KEY_PREFIX_FLAGS, a list of PREFIX:FLAG pairs. A prefix takes only the
+// characters a stored task key can hold (TaskService.assign), so one that could
+// never match fails startup, and so does an empty one, which would match every
+// task.
+export function parseTaskKeyPrefixFlags(
+  env: Record<string, string | undefined>,
+): TaskKeyPrefixFlag[] {
+  return parseTrustList(env.TASK_KEY_PREFIX_FLAGS).map((pair) => {
+    const [, prefix, flag] = /^([A-Za-z0-9-]+):(.+)$/.exec(pair) ?? [];
+    if (!prefix || !flag) {
+      throw new Error(
+        `TASK_KEY_PREFIX_FLAGS: "${pair}" is not PREFIX:FLAG with a prefix of letters, digits and "-"`,
+      );
+    }
+    if (!isExperimentalFlagName(flag)) {
+      throw new Error(`TASK_KEY_PREFIX_FLAGS: "${flag}" in "${pair}" is not a valid flag name`);
+    }
+    return { prefix: prefix.toLowerCase(), flag };
+  });
+}
+
+// The flags a task's sandbox is created with: its stored flags, then those its
+// key's prefixes give. Ignores case, like the unique index on the key.
+export function flagsForTask(
+  task: { key: string; metadata: unknown },
+  prefixFlags: TaskKeyPrefixFlag[],
+): string[] {
+  const key = task.key.toLowerCase();
+  const fromKey = prefixFlags.filter((p) => key.startsWith(p.prefix)).map((p) => p.flag);
+  return [...new Set([...extractExperimentalFlags(task.metadata), ...fromKey])];
 }
 
 export function experimentalEnvName(flag: string): string | null {
