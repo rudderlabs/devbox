@@ -1271,6 +1271,22 @@ class TestCommitAndOpenPrBody(unittest.TestCase):
             client.update_pull_request.assert_not_called()
             self.assertEqual(out["pr_url"], "https://github.com/o/acme-webapp/pull/9")
 
+    def test_branch_in_security_mode_is_only_the_inbox_hash(self) -> None:
+        for task_key, title in (("ABC-1", "feat: thing"), ("OPS-2", "fix: other")):
+            with (
+                self.subTest(task_key),
+                tempfile.TemporaryDirectory() as workspace,
+                mock.patch.dict(os.environ, {"HARNESS_EXP_SECURITY": "true"}),
+                self._patches(workspace),
+                mock.patch.object(_common, "ARTIFACTS_DIR", Path(workspace)),
+            ):
+                repo_path = Path(workspace) / "acme-webapp"
+                repo_path.mkdir()
+                entry = {**self._entry(repo_path), "pr_title": title}
+                _common._commit_and_open_pr(entry, task_key, "inbox-1", mock.Mock())
+                branch = _common.commit_one_repo.call_args.kwargs["branch_name"]
+                self.assertEqual(branch, "devbox/aa46dffb")
+
 
 class TestWorkingTreeFingerprint(unittest.TestCase):
     @staticmethod

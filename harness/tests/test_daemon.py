@@ -30,6 +30,7 @@ from harness.daemon import (
     run_daemon,
 )
 from harness.events import (
+    COMPLETION_MESSAGE_EVENT_FIELD,
     RETRYABLE_ASSIGNMENT_ERROR_EVENT_FIELD,
     RoundEvents,
     _scan_max_seq,
@@ -1184,7 +1185,7 @@ class TestAgentErrorContract(unittest.TestCase):
         self.assertEqual(
             errors[0]["body"],
             assignment_module._format_completion_body(
-                commit_repos, plan_data, impl_data, "failed"
+                commit_repos, plan_data, impl_data, {}, "failed"
             ),
         )
         self.assertNotIn("RuntimeError", errors[0]["body"])
@@ -1213,8 +1214,50 @@ class TestAgentErrorContract(unittest.TestCase):
         )
 
 
+_FINDING = {
+    "severity": "medium",
+    "confidence": 0.7,
+    "title": "t",
+    "body": "b",
+    "recommendation": "r",
+}
+# A declined finding with its reason, and a finding without a file.
+_UNRESOLVED = [
+    {
+        **_FINDING,
+        "repo": "repo-a",
+        "severity": "high",
+        "title": "no length check",
+        "file": "app.py",
+        "line_start": 7,
+        "disposition": "declined",
+        "decline_reason": "the caller checks it",
+    },
+    {
+        **_FINDING,
+        "repo": "repo-a",
+        "title": "no test",
+        "disposition": "not_attempted",
+    },
+]
+_UNRESOLVED_LINES = (
+    "- _Unresolved review findings:_\n"
+    "  - **high**: no length check — `app.py:7`"
+    " — *implementer declined:* the caller checks it\n"
+    "  - **medium**: no test — *not auto-fixed (iteration budget exhausted)*"
+)
+
+
+def _review_data(unresolved: list[dict]) -> dict:
+    data = self_review_module._disabled_review_data(
+        run_id="r1", task="T", task_key="ABC-9", max_iterations=2
+    )
+    return {**data, "unresolved_findings": unresolved}
+
+
 class TestSecurityModePublishesNothing(unittest.TestCase):
-    """An assignment in security mode, with the real commit stage and real git."""
+    """An assignment with the real commit stage and real git, in security mode and,
+    for comparison, without the flag."""
 
     setUp = TestProcessOneInboxFile.setUp
     tearDown = TestProcessOneInboxFile.tearDown
@@ -1248,7 +1291,9 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         self._git("commit", "-q", "-m", "seed")
         (self.repo / "app.py").write_text("new\n", encoding="utf-8")
 
-    def _check_nothing_published(self, dry_run_setting: dict[str, str]) -> None:
+    def _process(self, settings: dict[str, str]) -> MagicMock:
+        """Run the assignment with only these settings and a review that left
+        findings. Returns the code host's client."""
         self._make_changed_repo()
         plan_data = {"repos": [{"name": "repo-a", "path": str(self.repo)}]}
         impl_data = {
@@ -1256,6 +1301,7 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
                 {
                     "name": "repo-a",
                     "path": str(self.repo),
+                    "summary": "did it",
                     "pr_title": "fix: thing",
                     "commit_message": "fix: thing",
                     "pr_body": "body",
@@ -1278,10 +1324,16 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
             "payload": {"title": "T", "task_key": "ABC-9", "target_id": "sess-9"},
         })
 
+        review_json = self.dir / "review.json"
+
+        def review(*_args, **_kwargs):
+            data = _review_data(_UNRESOLVED)
+            review_json.write_text(json.dumps(data), encoding="utf-8")
+            return data, self_review_module._annotate_pr_bodies(impl_data, _UNRESOLVED)
+
         env = {k: v for k, v in os.environ.items() if not k.startswith("HARNESS_")}
-        env |= {"HARNESS_EXP_SECURITY": "true", **dry_run_setting}
         with (
-            patch.dict(os.environ, env, clear=True),
+            patch.dict(os.environ, env | settings, clear=True),
             patch.object(assignment_module, "setup_workspace"),
             patch.object(
                 assignment_module, "_run_planning_stage", return_value=plan_data
@@ -1289,21 +1341,22 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
             patch.object(
                 assignment_module, "_run_implementation_stage", return_value=impl_data
             ),
-            patch.object(
-                assignment_module, "run_self_review_loop", return_value=({}, impl_data)
-            ),
+            patch.object(assignment_module, "run_self_review_loop", side_effect=review),
             patch.object(assignment_module, "run_distillation_stage"),
             patch.object(assignment_module, "PLAN_MD", plan_md),
+            patch.object(assignment_module, "REVIEW_JSON", review_json),
             patch.object(common_module, "WORKSPACE", self.repo.parent),
             patch.object(common_module, "ARTIFACTS_DIR", self.dir / "artifacts"),
             patch.object(common_module, "client_for_repo", return_value=client),
         ):
             process_one_inbox_file(f, self.state)
+        return client
 
-        # Committed on the harness branch, in the sandbox only.
-        self.assertTrue(
-            self._git("branch", "--show-current").startswith("devbox/ABC-9-")
-        )
+    def _check_nothing_published(self, dry_run_setting: dict[str, str]) -> None:
+        client = self._process({"HARNESS_EXP_SECURITY": "true", **dry_run_setting})
+
+        # Committed in the sandbox only, on a branch that does not name the task.
+        self.assertEqual(self._git("branch", "--show-current"), "devbox/0efdad8a")
         self.assertEqual(self._git("log", "-1", "--format=%s"), "fix: thing")
         self.assertEqual(self._git("ls-remote", "--heads", "origin"), "")
         client.create_pr.assert_not_called()
@@ -1315,20 +1368,95 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         [response] = [e for e in events if e["type"] == "agent_response"]
         self.assertIn("\n\nNot pushed:\n\n- repo-a", response["body"])
 
+        # The review findings are in the message, and not in the PR body.
+        self.assertIn(
+            f"**repo-a**\n- _Done:_ did it\n{_UNRESOLVED_LINES}\n\n", response["body"]
+        )
+        pr_body = self.dir / "artifacts" / "dry-run-pr-body-repo-a.md"
+        self.assertEqual(pr_body.read_text(encoding="utf-8"), "body")
+
     def test_with_the_dry_run_setting_unset(self) -> None:
         self._check_nothing_published({})
 
     def test_the_dry_run_setting_cannot_turn_publishing_back_on(self) -> None:
         self._check_nothing_published({"HARNESS_DRY_RUN_PUBLISH": "false"})
 
+    def test_a_review_json_damaged_after_the_review_loses_no_finding(self) -> None:
+        commit = assignment_module.run_commit_stage
 
-_FINDING = {
-    "severity": "medium",
-    "confidence": 0.7,
-    "title": "t",
-    "body": "b",
-    "recommendation": "r",
-}
+        def damage_and_commit(*args):
+            (self.dir / "review.json").write_text("{", encoding="utf-8")
+            return commit(*args)
+
+        with patch.object(
+            assignment_module, "run_commit_stage", side_effect=damage_and_commit
+        ):
+            self._process({"HARNESS_EXP_SECURITY": "true"})
+        [response] = [e for e in self._events() if e["type"] == "agent_response"]
+        self.assertIn(_UNRESOLVED_LINES, response["body"])
+
+    def test_a_restart_after_the_review_has_its_findings_and_run_notes(self) -> None:
+        iteration = {
+            "verdict": "approve",
+            "summary": "s",
+            "findings": [],
+            "next_steps": [],
+            "generated_at": "2026-01-01T00:00:00Z",
+        }
+        saved = {
+            **_review_data(_UNRESOLVED),
+            "inbox_id": "inbox-s",
+            "iterations": [iteration, {**iteration, "working_tree_mutated": True}],
+            "termination_reason": "scope_lost",
+        }
+        (self.dir / "review.json").write_text(json.dumps(saved), encoding="utf-8")
+        self._process({"HARNESS_EXP_SECURITY": "true"})
+        [response] = [e for e in self._events() if e["type"] == "agent_response"]
+        self.assertIn(
+            f"{_UNRESOLVED_LINES}\n\n"
+            "⚠️ Review lens agents modified the working tree in iteration(s) 2 — "
+            "inspect the diff for reviewer-introduced changes.\n\n"
+            "⚠️ A review or review-fix pass removed every change in at least one "
+            "repository of this run; verify the diff is complete.\n\n"
+            "Not pushed:",
+            response["body"],
+        )
+
+    def test_without_the_flag_the_findings_are_in_the_pr_body_only(self) -> None:
+        client = self._process({})
+        pr = client.create_pr.call_args.kwargs
+        self.assertEqual(pr["head"], "devbox/ABC-9-fix-thing-0efdad8a")
+        for line in _UNRESOLVED_LINES.splitlines()[1:]:
+            self.assertIn(f"\n{line.strip()}\n", pr["body"])
+        [response] = [e for e in self._events() if e["type"] == "agent_response"]
+        self.assertEqual(
+            response["body"],
+            "✅ **Task completed.**\n\n**repo-a**\n- _Done:_ did it\n\n"
+            "**Pull requests:**\n\n- [repo-a](https://github.com/acme/repo-a/pull/1)",
+        )
+
+    def _failed_run_error(self, settings: dict[str, str]) -> dict:
+        with patch.object(
+            common_module, "commit_one_repo", side_effect=RuntimeError("boom")
+        ):
+            self._process(settings)
+        [error] = [e for e in self._events() if e["type"] == "agent_error"]
+        self.assertNotIn("boom", error["body"])
+        return error
+
+    def test_a_failed_run_marks_its_completion_message(self) -> None:
+        error = self._failed_run_error({"HARNESS_EXP_SECURITY": "true"})
+        self.assertIs(error[COMPLETION_MESSAGE_EVENT_FIELD], True)
+        self.assertIn(_UNRESOLVED_LINES, error["body"])
+
+    def test_a_failed_run_without_the_flag_is_not_marked(self) -> None:
+        error = self._failed_run_error({})
+        self.assertNotIn(COMPLETION_MESSAGE_EVENT_FIELD, error)
+        self.assertEqual(
+            error["body"],
+            "❌ **Task failed.** No pull requests were opened."
+            "\n\nFailed:\n\n- repo-a (pr failed)",
+        )
 
 
 class TestSecurityRulesInTheTaskText(unittest.TestCase):
@@ -1857,9 +1985,9 @@ class TestPollIntervalConfig(unittest.TestCase):
 class TestFormatCompletionBody(unittest.TestCase):
     """_format_completion_body builds the user-facing completion message."""
 
-    def _format(self, summary_repos, plan_data, impl_data, status):
+    def _format(self, summary_repos, plan_data, impl_data, status, review_data=None):
         return assignment_module._format_completion_body(
-            summary_repos, plan_data, impl_data, status
+            summary_repos, plan_data, impl_data, review_data or {}, status
         )
 
     def test_completed_recap_before_pr_list(self) -> None:
@@ -1984,6 +2112,63 @@ class TestFormatCompletionBody(unittest.TestCase):
         # Still in the PR list.
         self.assertIn("Pull requests", body)
         self.assertIn("https://github.com/o/repo-a/pull/9", body)
+
+    def _format_in_security_mode(
+        self, findings: list[dict], status: str = "completed", done: str = "did a"
+    ) -> str:
+        """The message for repo-a and repo-b."""
+        pr_statuses = {
+            "completed": ("not_pushed", "no_changes"),
+            "partial_failure": ("not_pushed", "push_failed"),
+            "failed": ("push_failed", "pr_failed"),
+        }[status]
+        repos = [
+            {"name": name, "pr_url": None, "pr_status": pr_status}
+            for name, pr_status in zip(("repo-a", "repo-b"), pr_statuses, strict=True)
+        ]
+        plan = {"repos": [{"name": "repo-a", "goal": "plan a"}]}
+        impl = {
+            "repos": [
+                {"name": "repo-a", "summary": done},
+                {"name": "repo-b", "summary": "did b"},
+            ]
+        }
+        with patch.dict(os.environ, {"HARNESS_EXP_SECURITY": "true"}):
+            return self._format(repos, plan, impl, status, _review_data(findings))
+
+    def test_security_mode_lists_every_repo_with_its_findings(self) -> None:
+        for status in ("completed", "partial_failure", "failed"):
+            with self.subTest(status):
+                body = self._format_in_security_mode(_UNRESOLVED, status)
+                self.assertIn(
+                    "\n\n**repo-a**\n- _Planned:_ plan a\n- _Done:_ did a\n"
+                    f"{_UNRESOLVED_LINES}\n\n**repo-b**\n- _Done:_ did b\n\n",
+                    body,
+                )
+
+    def test_security_mode_with_the_review_turned_off(self) -> None:
+        # _review_data([]) is what run_self_review_loop returns then.
+        self.assertEqual(
+            self._format_in_security_mode([]),
+            "✅ **Task completed.** No pull requests were opened.\n\n"
+            "**repo-a**\n- _Planned:_ plan a\n- _Done:_ did a\n\n"
+            "**repo-b**\n- _Done:_ did b\n\nNot pushed:\n\n- repo-a",
+        )
+
+    def test_security_mode_keeps_a_repo_without_a_summary(self) -> None:
+        body = self._format_in_security_mode([], done="")
+        self.assertIn(
+            "**repo-a**\n- _Planned:_ plan a\n- _Done:_ (no summary)\n\n", body
+        )
+
+    def test_security_mode_closes_agent_text_before_the_findings(self) -> None:
+        for done, closed in (
+            ("see\n```\ncode", "see\n  ```\n  code\n  ```"),
+            ("see\n<!-- x", "see\n  <!-- x\n  -->"),
+        ):
+            with self.subTest(done):
+                body = self._format_in_security_mode(_UNRESOLVED, done=done)
+                self.assertIn(f"- _Done:_ {closed}\n{_UNRESOLVED_LINES}", body)
 
 
 class TestRunCommitStageNoOpClassification(unittest.TestCase):

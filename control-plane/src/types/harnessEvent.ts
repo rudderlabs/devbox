@@ -37,6 +37,8 @@ export type AgentEmit =
   // retryable_assignment_failure: one failed assignment attempt. The daemon
   // exits and the control plane retries the sandbox from the preserved inbox;
   // the final failure, if any, arrives through failTask.
+  // The harness also marks a failed security-mode run's completion message with
+  // `completion_message: true`; the validator picks the length cap by it and drops it.
   | (AgentEmitOf<"agent_error"> & { retryable_assignment_failure?: boolean });
 
 export type HarnessEvent =

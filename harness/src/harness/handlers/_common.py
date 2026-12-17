@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from harness.codehost import CodeHost, client_for_repo
-from harness.env_flags import dry_run_publish_enabled
+from harness.env_flags import dry_run_publish_enabled, security_mode_enabled
 from harness.events import iter_events
 from harness.git import (
     commit_one_repo,
@@ -129,11 +129,15 @@ def is_live_channel(source: str) -> bool:
     return source in LIVE_CHANNEL_SOURCES
 
 
+def _inbox_hash(inbox_id: str) -> str:
+    # Deterministic per assignment: inbox_id is stable across pod restarts and
+    # unique per assignment, so a re-attempt computes the SAME branch and
+    # reconciliation can reuse the existing branch/PR.
+    return hashlib.sha256(inbox_id.encode("utf-8")).hexdigest()[:8]
+
+
 def slugify_pr_title(pr_title: str, inbox_id: str, max_len: int = 40) -> str:
-    # Deterministic per assignment: the suffix is derived from inbox_id (stable
-    # across pod restarts, unique per assignment) so a re-attempt computes the
-    # SAME branch and reconciliation can reuse the existing branch/PR.
-    suffix = hashlib.sha256(inbox_id.encode("utf-8")).hexdigest()[:8]
+    suffix = _inbox_hash(inbox_id)
 
     lower = pr_title.lower()
     parts = re.findall(r"[a-z0-9]+", lower)
@@ -160,10 +164,11 @@ def _commit_and_open_pr(
     configured GitLab instance): the choice is per repo, never global.
 
     Re-checks the required string fields via `_require_str`, derives the
-    `devbox/<ticket>-<slug>` branch from `pr_title`, threads `base` (computed
-    by commit_one_repo) into create_pr. Returns {name, pr_url, branch,
-    commit_sha}. Raises CommitPublishError on git failure; a create_pr error
-    propagates unchanged. Shared with the comment-round finalize path so a
+    `devbox/<ticket>-<slug>-<inbox hash>` branch from `pr_title` (in security
+    mode `devbox/<inbox hash>`, which says nothing about the ticket), threads
+    `base` (computed by commit_one_repo) into create_pr. Returns {name, pr_url,
+    branch, commit_sha}. Raises CommitPublishError on git failure; a create_pr
+    error propagates unchanged. Shared with the comment-round finalize path so a
     comment that touches a no-PR repo opens its PR exactly like the assignment flow.
 
     The branch name is deterministic (keyed on inbox_id) and any already-open
@@ -177,8 +182,10 @@ def _commit_and_open_pr(
     _require_str(entry, "path", f"repo {name}")  # legacy schema compatibility only
     repo_path = repo_checkout_path(name, workspace=WORKSPACE)
 
-    slug = slugify_pr_title(pr_title, inbox_id)
-    branch = f"devbox/{task_key}-{slug}"
+    if security_mode_enabled():
+        branch = f"devbox/{_inbox_hash(inbox_id)}"
+    else:
+        branch = f"devbox/{task_key}-{slugify_pr_title(pr_title, inbox_id)}"
 
     if not repo_path.is_dir():
         raise FileNotFoundError(f"Repository path not found: {repo_path}")

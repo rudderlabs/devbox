@@ -1049,7 +1049,9 @@ export function classifySandboxLiveness(info: SandboxInfo): "alive" | "crashed" 
 // Length caps for sandbox-supplied free-text bodies. Sandbox is an untrusted
 // producer — unbounded text would be relayed verbatim. Errors are short by
 // nature; thought / action / response carry plan markdown + completion
-// summaries that can legitimately run long, so they get the wider cap.
+// summaries that can legitimately run long, so they get the wider cap. So does
+// an error the harness marks with `completion_message: true`: a failed run's
+// completion message, with each repo's summary and review findings.
 const MAX_AGENT_ERROR_LEN = 2000;
 const MAX_AGENT_BODY_LEN = 60000;
 
@@ -1187,7 +1189,10 @@ export function validateHarnessEvent(
       if (!isNonEmptyString(parsed.inbox_id)) return null;
       if (!isNonEmptyString(parsed.target_id)) return null;
       if (typeof parsed.body !== "string") return null;
-      const maxLen = parsed.type === "agent_error" ? MAX_AGENT_ERROR_LEN : MAX_AGENT_BODY_LEN;
+      const maxLen =
+        parsed.type === "agent_error" && parsed.completion_message !== true
+          ? MAX_AGENT_ERROR_LEN
+          : MAX_AGENT_BODY_LEN;
       return {
         seq: parsed.seq,
         ts,

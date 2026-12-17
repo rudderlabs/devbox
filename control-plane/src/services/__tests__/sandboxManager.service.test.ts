@@ -1591,6 +1591,23 @@ describe("SandboxManager", () => {
       expect(err.body.length).toBeLessThanOrEqual(2001);
     });
 
+    it("gives an agent_error the 60k cap only when completion_message is true", async () => {
+      const line = (seq: number, flag: unknown, length: number) =>
+        JSON.stringify({
+          seq,
+          ts: "t",
+          type: "agent_error",
+          inbox_id: "i",
+          target_id: "tgt",
+          body: "x".repeat(length),
+          completion_message: flag,
+        });
+      const raw = [line(1, true, 5000), line(2, true, 70000), line(3, "true", 5000)].join("\n");
+      const events = await mgrWith(raw).readEvents("sbx", 0);
+      const lengths = events.map((e) => (e.type === "agent_error" ? e.body.length : 0));
+      expect(lengths).toEqual([5000, 60001, 2001]);
+    });
+
     it("keeps the harness's retryable_assignment_failure flag on an agent_error only when it is true", async () => {
       const line = (seq: number, flag: unknown) =>
         JSON.stringify({

@@ -30,6 +30,7 @@ from harness.cli import SYNC_REPOS_BEFORE_PLANNING
 from harness.distillation import filter_plan_to_repo_names, run_distillation_stage
 from harness.env_flags import bool_env, distillation_enabled, security_mode_enabled
 from harness.events import (
+    COMPLETION_MESSAGE_EVENT_FIELD,
     RETRYABLE_ASSIGNMENT_ERROR_EVENT_FIELD,
     RoundEvents,
     iter_events,
@@ -64,7 +65,12 @@ from harness.paths import (
 from harness.plan_utils import repo_checkout_path
 from harness.plugins import RoundPlugins, round_plugins
 from harness.schemas.review import OPTIONAL_REVIEW_LENSES
-from harness.self_review import run_self_review_loop, validate_self_review
+from harness.self_review import (
+    review_run_notes,
+    run_self_review_loop,
+    unresolved_finding_bullet,
+    validate_self_review,
+)
 from harness.stages import Stage
 from harness.tracing import (
     finalize_root_trace,
@@ -75,6 +81,7 @@ from harness.tracing import (
 )
 from harness.util import (
     _atomic_write,
+    close_unterminated_markdown,
     load_json_file,
     new_run_id,
     write_json,
@@ -729,6 +736,7 @@ def _format_completion_body(
     summary_repos: list[dict[str, Any]],
     plan_data: Mapping[str, Any],
     impl_data: Mapping[str, Any],
+    review_data: Mapping[str, Any],
     status: str,
 ) -> str:
     """Build the user-facing completion message for an completed event.
@@ -737,6 +745,9 @@ def _format_completion_body(
     Done" recap of the repos with an opened PR (the plan.json repo `goal` and
     the implementation.json repo `summary`, matched by repo name), the failed
     repos, the repos a dry-run publish left unpushed, and the opened PRs.
+    In security mode the recap covers every repo, and lists each one's
+    unresolved review findings, which its PR body leaves out. The notes about
+    the review run follow it.
     CP relays this body verbatim; for a failed run it is the failure's
     user-safe summary, so it must never carry exception text (see the control
     plane's labelAgentEmit; test_daemon's TestAgentErrorContract pins it).
@@ -753,8 +764,11 @@ def _format_completion_body(
     }
     opened = [r for r in summary_repos if r.get("pr_status") == "opened"]
 
+    security_mode = security_mode_enabled()
+    findings = review_data["unresolved_findings"] if security_mode else []
+
     blocks: list[str] = []
-    for repo in opened:
+    for repo in summary_repos if security_mode else opened:
         name = repo.get("name")
         lines: list[str] = []
         # plan.json repos carry `goal` (the planned intent); implementation.json
@@ -765,6 +779,19 @@ def _format_completion_body(
             lines.append(f"- _Planned:_ {planned}")
         if done:
             lines.append(f"- _Done:_ {done}")
+        elif security_mode:
+            lines.append("- _Done:_ (no summary)")
+        if security_mode:
+            # Agent text: keep all of it inside its list item, so that nothing
+            # left open in it can hide the findings below.
+            lines = [
+                close_unterminated_markdown(x).replace("\n", "\n  ") for x in lines
+            ]
+        bullets = [
+            f"  {unresolved_finding_bullet(f)}" for f in findings if f["repo"] == name
+        ]
+        if bullets:
+            lines += ["- _Unresolved review findings:_", *bullets]
         if lines:
             blocks.append(f"**{name}**\n" + "\n".join(lines))
     recap = "\n\n".join(blocks)
@@ -789,6 +816,8 @@ def _format_completion_body(
     parts = [headline]
     if recap:
         parts.append(recap)
+    if security_mode:
+        parts += [f"⚠️ {note}" for note in review_run_notes(review_data)]
     if failed_list:
         parts.append(f"Failed:\n\n{failed_list}")
     if not_pushed_list:
@@ -1016,7 +1045,7 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
                             "target_id": target_id,
                             "body": "Reviewing",
                         })
-                    _review_data, impl_data = run_self_review_loop(
+                    review_data, impl_data = run_self_review_loop(
                         run_id,
                         full_task,
                         task_key,
@@ -1032,6 +1061,8 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
                             else None
                         ),
                     )
+                else:
+                    review_data = load_json_file(REVIEW_JSON)
 
                 # Distillation — promotes per-run memory into each repo's
                 # configured knowledge directory. Internal housekeeping is surfaced
@@ -1118,7 +1149,16 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
                         "inbox_id": inbox_id,
                         "target_id": target_id,
                         "body": _format_completion_body(
-                            summary_repos or [], plan_data, impl_data, terminal
+                            summary_repos or [],
+                            plan_data,
+                            impl_data,
+                            review_data,
+                            terminal,
+                        ),
+                        **(
+                            {COMPLETION_MESSAGE_EVENT_FIELD: True}
+                            if terminal == "failed" and security_mode_enabled()
+                            else {}
                         ),
                     })
                 state.append_event({
