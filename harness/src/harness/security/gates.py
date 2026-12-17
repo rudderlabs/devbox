@@ -51,7 +51,9 @@ def stopped_by_gate(
     control plane would then run the assignment again.
 
     Every message is a short constant: no text from the ticket, a model or an error.
-    It does not name security mode or say that the change is a security fix.
+    It does not name security mode or say that the change is a security fix. Only the
+    messages of `poc.py` do say that. They go to the task's own thread, and there is
+    no pull request then.
     """
     if not security_mode_enabled():
         return False

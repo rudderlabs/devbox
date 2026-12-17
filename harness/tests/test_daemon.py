@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import functools
 import io
 import json
@@ -13,11 +14,12 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from collections.abc import Callable
 from pathlib import Path
-from typing import ClassVar
-from unittest.mock import MagicMock, patch
+from typing import ClassVar, NamedTuple
+from unittest.mock import ANY, MagicMock, patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
@@ -43,6 +45,8 @@ from harness.events import (
     _scan_max_seq,
 )
 from harness.handlers import _common as common_module
+from harness.plugins import HOOKS, Plugin, PocRepo, TaskInfo, hook
+from harness.plugins.testing import registry_for
 from harness.schemas import (
     OrientationOutput,
     PlanReviewOutput,
@@ -56,6 +60,7 @@ from harness.schemas.review import (
     ReviewLensOutput,
 )
 from harness.security import gates as gates_module
+from harness.security import poc as poc_module
 from harness.security import redgreen as redgreen_module
 
 
@@ -1443,7 +1448,84 @@ def _change_with_regression_test(repo: Path) -> None:
 _KNOWLEDGE_FILE = ".agents/knowledge/patterns.md"
 
 
-class TestSecurityModePublishesNothing(unittest.TestCase):
+class _PocCall(NamedTuple):
+    phase: str
+    task: str
+    repos: tuple[PocRepo, ...]
+    info: TaskInfo
+
+
+class _PocPluginMixin:
+    """A plugin with the `security_poc` hook, for a test case with `self.state`."""
+
+    def _set_up_poc(self) -> None:
+        """Load one that answers as for a fix that works, and drop the events, so that
+        a subtest can run the assignment again."""
+        self.events.unlink(missing_ok=True)
+        self.poc_calls: list[_PocCall] = []
+        # A phase's answer, or a function that the hook calls for it.
+        self.poc_answers: dict[str, object] = {
+            "before": "exploited",
+            "after": "refused",
+        }
+        self._load_poc_plugins("acme.poc")
+
+    def _load_poc_plugins(self, *names: str) -> None:
+        test = self
+
+        def plugin(plugin_name: str) -> type[Plugin]:
+            class Poc(Plugin):
+                name = plugin_name
+                requires_api = 1
+
+                @hook("security_poc")
+                def poc(self, ctx, phase, task, repos):
+                    test.poc_calls.append(_PocCall(phase, task, repos, ctx.task))
+                    answer = test.poc_answers[phase]
+                    return answer() if callable(answer) else answer
+
+            return Poc
+
+        self.state.plugins = registry_for(
+            [plugin(name) for name in names], root=self.dir / "plugins"
+        )
+
+    def _poc_phases(self) -> list[str]:
+        return [call.phase for call in self.poc_calls]
+
+    def _poc_failures(self) -> dict[str, Callable[[], object]]:
+        """Each way in which a call can fail, with what makes the next one fail so.
+        Changes HOOKS."""
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def answer(value: object) -> None:
+            self.poc_answers = dict.fromkeys(self.poc_answers, value)
+
+        def crash() -> None:
+            raise RuntimeError("boom")
+
+        def overrun() -> None:
+            HOOKS["security_poc"] = dataclasses.replace(
+                HOOKS["security_poc"], budget_seconds=0.05
+            )
+            # The right answer, but too late.
+            self.poc_answers = {
+                "before": lambda: release.wait(1) or "exploited",
+                "after": lambda: release.wait(1) or "refused",
+            }
+
+        return {
+            "no plugins": lambda: setattr(self.state, "plugins", None),
+            "no plugin with the hook": self._load_poc_plugins,
+            "two plugins": lambda: self._load_poc_plugins("acme.one", "acme.two"),
+            "an exception": lambda: answer(crash),
+            "no verdict": lambda: answer("yes"),
+            "over the budget": overrun,
+        }
+
+
+class TestSecurityModePublishesNothing(_PocPluginMixin, unittest.TestCase):
     """An assignment with the real commit stage and real git, in security mode and,
     for comparison, without the flag."""
 
@@ -1453,8 +1535,20 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
 
     def setUp(self) -> None:
         TestProcessOneInboxFile.setUp(self)
+        self._set_up_poc()
+        # Not in `_process`: its `with` has as many blocks as Python allows.
+        self.enterContext(patch.object(poc_module, "WORKSPACE", self.dir / "workspace"))
         self.redgreen_json = self.dir / "redgreen" / "record.json"
         self.start_commits = self.dir / "start-commits.json"
+        # `_process` stubs the implementation, so no agent leaves a marker.
+        self.implemented = False
+        self.enterContext(
+            patch.object(
+                implementation_module,
+                "implementation_started",
+                lambda **_kwargs: self.implemented,
+            )
+        )
 
     def _git(self, *args: str) -> str:
         return subprocess.run(
@@ -1493,6 +1587,7 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         *,
         last_test_command: str = _REGRESSION_TEST_FIELDS["regression_test_command"],
         during_review: Callable[[], object] = lambda: None,
+        last_planned: bool = True,
         last_implemented: bool = True,
     ) -> MagicMock:
         """Run the assignment with only these settings and a review that left
@@ -1517,6 +1612,8 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
                 **_REGRESSION_TEST_FIELDS,
             })
         impl_data["repos"][-1]["regression_test_command"] = last_test_command
+        if not last_planned:
+            plan_data["repos"].pop()
         if not last_implemented:
             impl_data["repos"].pop()
         plan_md = self.dir / "plan.md"
@@ -1542,6 +1639,10 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
 
         review_json = self.dir / "review.json"
 
+        def implement(*_args, **_kwargs):
+            self.implemented = True
+            return impl_data
+
         def review(*_args, **_kwargs):
             during_review()
             data = _review_data(_UNRESOLVED)
@@ -1566,7 +1667,7 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
                 assignment_module, "_run_planning_stage", return_value=plan_data
             ),
             patch.object(
-                assignment_module, "_run_implementation_stage", return_value=impl_data
+                assignment_module, "_run_implementation_stage", side_effect=implement
             ),
             patch.object(assignment_module, "run_self_review_loop", side_effect=review),
             patch.object(
@@ -1790,6 +1891,127 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
                 redgreen_module.UNTESTED_CHANGE, ("body", "body"), gates_passed=True
             )
 
+    def _after_the_tests(self, act: Callable[[], object]) -> object:
+        """A patch that calls `act` once the regression tests have passed."""
+
+        def check_redgreen(*args) -> str | None:
+            message = redgreen_module.check_redgreen(*args)
+            act()
+            return message
+
+        return patch.object(assignment_module, "check_redgreen", check_redgreen)
+
+    def test_without_refused_after_the_tests_both_stay_uncommitted(self) -> None:
+        cases = {
+            "exploited": (
+                lambda: self.poc_answers.update(after="exploited"),
+                poc_module.STILL_EXPLOITABLE,
+            ),
+            **{
+                name: (cause, poc_module.INCONCLUSIVE_AFTER)
+                for name, cause in self._poc_failures().items()
+            },
+            # Last, as it also ends every later run.
+            "an error in the check": (
+                lambda: self.start_commits.write_text("[]", encoding="utf-8"),
+                poc_module.INCONCLUSIVE_AFTER,
+            ),
+        }
+        for name, (cause, message) in cases.items():
+            with (
+                self.subTest(name),
+                patch.dict(HOOKS),
+                self._after_the_tests(cause),
+            ):
+                self._set_up_poc()
+                self._check_stopped_before_the_commit(message, ("body", "body"))
+
+    def test_an_edit_by_the_plugin_after_the_tests_leaves_both_uncommitted(
+        self,
+    ) -> None:
+        self.poc_answers["after"] = lambda: self._change_the_second_repo() or "refused"
+        self._check_stopped_before_the_commit(
+            redgreen_module.UNTESTED_CHANGE, ("body", "body"), gates_passed=True
+        )
+
+    def test_without_a_matching_record_the_plugin_is_not_called(self) -> None:
+        for name, change in {
+            "no record": dict.clear,
+            "no second repository": lambda record: record["repos"].pop("repo-b"),
+            "another commit": lambda record: record["repos"]["repo-b"].update(head="0"),
+        }.items():
+
+            def rewrite(change=change) -> None:
+                record = json.loads(self.redgreen_json.read_text(encoding="utf-8"))
+                change(record)
+                self.redgreen_json.write_text(json.dumps(record), encoding="utf-8")
+
+            with self.subTest(name), self._after_the_tests(rewrite):
+                self._set_up_poc()
+                self.implemented = False
+                self._check_stopped_before_the_commit(
+                    redgreen_module.UNTESTED_CHANGE, ("body", "body")
+                )
+                self.assertEqual(self._poc_phases(), ["before"])
+
+    def _check_poc_repos(self, commits: list[str], trees: list[str]) -> None:
+        """Each phase got both repositories, at these commits."""
+        names = ("repo-a", "repo-b")
+        paths = [(self.dir / "workspace" / name).resolve() for name in names]
+        self.assertEqual(
+            [(call.phase, call.repos) for call in self.poc_calls],
+            [
+                ("before", tuple(map(PocRepo, names, paths, commits))),
+                ("after", tuple(map(PocRepo, names, paths, commits, trees))),
+            ],
+        )
+
+    def test_the_plugin_gets_the_tested_commit_when_the_checkout_has_moved(
+        self,
+    ) -> None:
+        def move_the_second_repo() -> None:
+            self._git("update-ref", "HEAD", self._agents_commit_elsewhere())
+            self._change_the_second_repo()
+            self._git("add", "app.py")
+
+        with self._after_the_tests(move_the_second_repo):
+            self._process({"HARNESS_EXP_SECURITY": "true"}, ("body", "body"))
+        record = json.loads(self.redgreen_json.read_text(encoding="utf-8"))
+        self._check_poc_repos(
+            # The first commit, where both started.
+            self._git_in_both_repos("rev-list", "--max-parents=0", "HEAD"),
+            [record["repos"][name]["tree"] for name in ("repo-a", "repo-b")],
+        )
+        self._check_ended_by_gate(redgreen_module.UNTESTED_CHANGE)
+
+    def test_the_plugin_gets_an_unchanged_repo_that_the_output_lacks(self) -> None:
+        self.repo = self.dir / "workspace" / "repo-b"
+        self._make_changed_repo()
+        self._git("reset", "-q", "--hard")
+        self._git("clean", "-fdq")
+        self._process(
+            {"HARNESS_EXP_SECURITY": "true"}, ("body", "body"), last_implemented=False
+        )
+        self._check_poc_repos(
+            self._git_in_both_repos("rev-parse", "main"),
+            self._git_in_both_repos("rev-parse", "HEAD^{tree}"),
+        )
+        self.assertEqual(self._events()[-1]["status"], "completed")
+
+    def test_the_plugin_gets_a_repo_that_only_the_output_has(self) -> None:
+        self._process(
+            {"HARNESS_EXP_SECURITY": "true"}, ("body", "body"), last_planned=False
+        )
+        self.assertEqual(
+            [(c.phase, [repo.name for repo in c.repos]) for c in self.poc_calls],
+            [("before", ["repo-a"]), ("after", ["repo-a", "repo-b"])],
+        )
+        self.assertEqual(
+            [repo.tree for repo in self.poc_calls[1].repos],
+            self._git_in_both_repos("rev-parse", "HEAD^{tree}"),
+        )
+        self.assertEqual(self._events()[-1]["status"], "completed")
+
     def test_an_error_in_the_tree_check_leaves_both_uncommitted(self) -> None:
         with patch.object(
             assignment_module, "check_tested_trees", side_effect=RuntimeError("boom")
@@ -1819,6 +2041,7 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
             ["HEAD -> main seed", "HEAD -> main agent\n seed"],
         )
         self._check_ended_by_gate(redgreen_module.UNTESTED_CHANGE)
+        self.assertEqual(self._poc_phases(), ["before"])
 
     def test_an_agents_empty_commit_leaves_both_uncommitted(self) -> None:
         self._check_an_agents_commit(self._agent_commits_nothing)
@@ -2056,6 +2279,10 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
             file="other.py",
         )
         self._check_committed_as_tested(seed)
+        self.assertEqual(
+            [(call.phase, call.repos[0].base_sha) for call in self.poc_calls],
+            [("before", seed), ("after", seed), ("after", seed)],
+        )
 
     def test_a_restart_brings_the_fix_back(self) -> None:
         seed, _ = self._stop_and_restart(
@@ -2140,13 +2367,14 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         self.assertEqual(self.start_commits.read_text(encoding="utf-8"), saved)
 
 
-class TestWhereTheTaskTextGoes(unittest.TestCase):
+class TestWhereTheTaskTextGoes(_PocPluginMixin, unittest.TestCase):
     """The briefs, traces and errors of an assignment in two repositories. Only
     the agents' answers are stubbed, so the stages build the briefs."""
 
     tearDown = TestProcessOneInboxFile.tearDown
     _write_inbox = TestProcessOneInboxFile._write_inbox
     _events = TestProcessOneInboxFile._events
+    _check_ended_by_gate = TestSecurityModePublishesNothing._check_ended_by_gate
 
     PLANNING: ClassVar[dict[str, object]] = {
         "DeepAgents orientation": OrientationOutput(
@@ -2193,6 +2421,7 @@ class TestWhereTheTaskTextGoes(unittest.TestCase):
 
     def setUp(self) -> None:
         TestProcessOneInboxFile.setUp(self)
+        self._set_up_poc()
         self.briefs: list[tuple[str, str]] = []
         self.answers = self.PLANNING | self.IMPLEMENTATION | self.REVIEW
 
@@ -2217,6 +2446,18 @@ class TestWhereTheTaskTextGoes(unittest.TestCase):
         paths["REDGREEN_JSON"] = harness_dir / "redgreen" / "record.json"
         paths["START_COMMITS_JSON"] = harness_dir / "start-commits.json"
         self.implementation_json = paths["IMPLEMENTATION_JSON"]
+        self.start_commits = paths["START_COMMITS_JSON"]
+        # Looks by default where the harness's own directory was at import.
+        self.enterContext(
+            patch.object(
+                implementation_module,
+                "implementation_started",
+                functools.partial(
+                    implementation_module.implementation_started,
+                    markers_dir=harness_dir / implementation_module.MARKERS_DIR.name,
+                ),
+            )
+        )
         self.repos = [paths["WORKSPACE"] / name for name in self.IMPLEMENTATION]
         for repo in self.repos:
             subprocess.run(["git", "init", "-q", repo], check=True)
@@ -2248,6 +2489,7 @@ class TestWhereTheTaskTextGoes(unittest.TestCase):
             git_module,
             implementation_module,
             planning_module,
+            poc_module,
             redgreen_module,
             self_review_module,
         ):
@@ -2321,6 +2563,141 @@ class TestWhereTheTaskTextGoes(unittest.TestCase):
     def test_absent_without_the_flag(self) -> None:
         self._process()
         self._check_briefs(self.answers, rules=0)
+        self.assertEqual(self.poc_calls, [])
+
+    def test_the_poc_plugin_gets_the_task_text_without_the_rules(self) -> None:
+        self._turn_on_security_mode()
+        self._process()
+        info = TaskInfo(task_key="ABC-1", inbox_id="inbox-1", run_id=ANY)
+        self.assertEqual(
+            [(call.phase, call.task, call.info) for call in self.poc_calls],
+            [(phase, "Do the thing\n\ndetails", info) for phase in ("before", "after")],
+        )
+
+    def test_the_proof_of_concept_is_tried_between_these_stages(self) -> None:
+        self._turn_on_security_mode()
+        steps = []
+        self.poc_answers = {
+            "before": lambda: steps.append("before") or "exploited",
+            "after": lambda: steps.append("after") or "refused",
+        }
+
+        def noted(name: str) -> Callable[..., object]:
+            stage = getattr(assignment_module, name)
+            return lambda *args, **kwargs: steps.append(name) or stage(*args, **kwargs)
+
+        for name in (
+            "_run_planning_stage",
+            "_run_implementation_stage",
+            "run_self_review_loop",
+            "check_redgreen",
+            "run_commit_stage",
+        ):
+            self.enterContext(patch.object(assignment_module, name, noted(name)))
+        self._process()
+        self.assertEqual(
+            steps,
+            [
+                "_run_planning_stage",
+                "before",
+                "_run_implementation_stage",
+                "run_self_review_loop",
+                "check_redgreen",
+                "after",
+                "run_commit_stage",
+            ],
+        )
+
+    def test_without_exploited_the_implementation_does_not_start(self) -> None:
+        self._turn_on_security_mode()
+
+        def start_at(commits: dict[str, str]) -> None:
+            data = {"inbox_id": "inbox-1", "commits": commits}
+            self.start_commits.write_text(json.dumps(data), encoding="utf-8")
+
+        head = ["git", "-C", self.repos[0], "update-ref", "-d", "HEAD"]
+        inconclusive = poc_module.INCONCLUSIVE_BEFORE
+        for name, cause, message in (
+            # First, so that the plan is there before a checkout is broken.
+            (
+                "refused",
+                lambda: self.poc_answers.update(before="refused"),
+                poc_module.COULD_NOT_REPRODUCE,
+            ),
+            *(
+                (name, cause, inconclusive)
+                for name, cause in self._poc_failures().items()
+            ),
+            ("no start commit", lambda: start_at({}), inconclusive),
+            (
+                "another commit",
+                lambda: start_at(dict.fromkeys(self.IMPLEMENTATION, "0")),
+                redgreen_module.UNTESTED_CHANGE,
+            ),
+            ("no commit", lambda: subprocess.run(head, check=True), inconclusive),
+            ("no checkout", lambda: shutil.rmtree(self.repos[0]), inconclusive),
+        ):
+            with self.subTest(name), patch.dict(HOOKS):
+                self._set_up_poc()
+                cause()
+                self._process()
+                self._check_ended_by_gate(message)
+                self.assertNotIn(
+                    "Entered implementation mode",
+                    [event.get("body") for event in self._events()],
+                )
+        self.assertEqual({label for label, _ in self.briefs}, set(self.PLANNING))
+
+    def test_a_restart_during_the_implementation_does_not_try_the_poc_again(
+        self,
+    ) -> None:
+        app = self.repos[1] / "app.py"
+        fix = app.read_text(encoding="utf-8")
+
+        def stop() -> None:
+            app.write_text("half a fix\n", encoding="utf-8")
+            raise SystemExit
+
+        def finish() -> object:
+            app.write_text(fix, encoding="utf-8")
+            return output
+
+        self._turn_on_security_mode()
+        output = self.answers["repo-b"]
+        self.answers["repo-b"] = stop
+        with self.assertRaises(SystemExit):
+            self._process()
+        self.assertEqual(self._poc_phases(), ["before"])
+
+        self.answers["repo-b"] = finish
+        self._process()
+        self.assertEqual(self._poc_phases(), ["before", "after"])
+        self.assertEqual(self._events()[-1]["status"], "completed")
+
+    def test_a_restart_calls_the_poc_plugin_for_a_phase_that_is_not_over(self) -> None:
+        self._turn_on_security_mode()
+        for module, stop_at, phases in (
+            (poc_module, "call_security_poc", []),
+            (assignment_module, "_run_implementation_stage", ["before"]),
+            # The implementation is complete from here on.
+            (assignment_module, "check_redgreen", ["before"]),
+            (poc_module, "call_security_poc", []),
+            (assignment_module, "check_disclosure", ["after"]),
+            # The gates have passed from here on.
+            (assignment_module, "run_commit_stage", ["after"]),
+        ):
+            with self.subTest(stop_at, phases=phases):
+                self.poc_calls.clear()
+                with (
+                    patch.object(module, stop_at, side_effect=SystemExit),
+                    self.assertRaises(SystemExit),
+                ):
+                    self._process()
+                self.assertEqual(self._poc_phases(), phases)
+        self.poc_calls.clear()
+        self._process()
+        self.assertEqual(self._poc_phases(), [])
+        self.assertEqual(self._events()[-1]["status"], "completed")
 
     def test_the_gate_gets_the_workers_regression_tests_after_a_review_fix(
         self,
