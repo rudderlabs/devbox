@@ -14,7 +14,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
 
-from harness.env_flags import bool_env
+from harness.env_flags import bool_env, security_mode_enabled
 
 _ENABLED = bool_env("HARNESS_LANGFUSE_ENABLED")
 
@@ -137,6 +137,11 @@ def trace_root_name(task_key: str) -> str:
     return f"devbox/{task_key}"
 
 
+def task_field(task: str) -> dict[str, str]:
+    """The task's text as a field of a trace; no field in security mode."""
+    return {} if security_mode_enabled() else {"task": task}
+
+
 def finalize_root_trace(
     root: Any,
     *,
@@ -175,7 +180,7 @@ def init_trace(
     _require_langfuse_creds()
     metadata: dict[str, Any] = {
         "run_id": run_id,
-        "task": task,
+        **task_field(task),
         "agent": agent,
     }
     metadata["task_key"] = task_key
@@ -185,7 +190,7 @@ def init_trace(
     tags = ["devbox", f"task:{task_key}"]
 
     span_input: dict[str, Any] = {
-        "task": task,
+        **task_field(task),
         "run_id": run_id,
         "task_key": task_key,
     }

@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from harness.env_flags import security_mode_enabled
 from harness.paths import (
     PACKAGE_DIR,
     PROMPTS_DIR,
@@ -25,6 +26,13 @@ def iso_now() -> str:
 def new_run_id() -> str:
     day = datetime.now(UTC).strftime("%Y%m%d")
     return f"{day}-{secrets.token_hex(3)}"
+
+
+def error_text(exc: BaseException) -> str:
+    """``Type: message``; only the type in security mode, as a message can
+    quote the ticket."""
+    name = type(exc).__name__
+    return name if security_mode_enabled() else f"{name}: {exc}"
 
 
 def read_text(path: Path) -> str:

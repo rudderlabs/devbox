@@ -50,6 +50,7 @@ from harness.handlers.comment import process_comment
 from harness.handlers.preview_wake import process_preview_wake
 from harness.handlers.user_review import process_user_review
 from harness.paths import EVENTS_FILE, INBOX_DIR, LOCK_FILE, WORKSPACE
+from harness.util import error_text
 
 if TYPE_CHECKING:
     from harness.plugins import PluginRegistry
@@ -306,7 +307,7 @@ def _emit_assignment_failure_error(
             "type": "agent_error",
             "inbox_id": entry["id"],
             "target_id": target_id,
-            "body": f"{type(exc).__name__}: {exc}",
+            "body": error_text(exc),
             RETRYABLE_ASSIGNMENT_ERROR_EVENT_FIELD: True,
         })
 
@@ -322,7 +323,6 @@ def _emit_round_failure(
     exit non-zero so the control plane can restart from the preserved inbox.
     """
     inbox_id = entry["id"]
-    err = f"{type(exc).__name__}: {exc}"
     payload = entry.get("payload") or {}
 
     # comment / review — the round died before (or part-way through) the agent
@@ -333,7 +333,8 @@ def _emit_round_failure(
     # this exception text as its raw detail, and the round's integration
     # decides what to show: Linear shows it on the agent session; GitHub posts a
     # generic retry message instead (a PR is public); a CI round stays silent.
-    # test_daemon pins this format (TestAgentErrorContract).
+    # test_daemon pins this format (TestAgentErrorContract), and that in security
+    # mode the body has only the exception's type.
     if entry["kind"] == "review":
         primary_target_id = (payload.get("review_body") or {}).get("target_id")
     else:  # comment / ci_result
@@ -343,7 +344,7 @@ def _emit_round_failure(
             "type": "agent_error",
             "inbox_id": inbox_id,
             "target_id": primary_target_id,
-            "body": f"⚠ Something went wrong — {err}",
+            "body": f"⚠ Something went wrong — {error_text(exc)}",
         })
     state.append_event({"type": "completed", "inbox_id": inbox_id})
 
@@ -413,6 +414,10 @@ def process_one_inbox_file(file: Path, state: DaemonState) -> None:
         # `except Exception` (not BaseException) is deliberate: the SIGTERM
         # handler raises SystemExit for a clean shutdown — that must propagate
         # uncaught, not be swallowed into a spurious terminal event.
+
+        # For stderr. Not error_text: outside security mode these lines have
+        # only the message.
+        detail = type(exc).__name__ if security_mode_enabled() else exc
         if kind == "assignment":
             # Assignment handler failure breaks the daemon's purpose. Emit only
             # the user-visible error, leave the inbox file in place, and exit
@@ -420,7 +425,7 @@ def process_one_inbox_file(file: Path, state: DaemonState) -> None:
             # checkpoint. A completed marker here would make CP give up.
             _emit_assignment_failure_error(state, entry, exc)
             print(
-                f"daemon: assignment {inbox_id} failed; exiting for retry: {exc}",
+                f"daemon: assignment {inbox_id} failed; exiting for retry: {detail}",
                 file=sys.stderr,
             )
             sys.exit(1)
@@ -428,7 +433,7 @@ def process_one_inbox_file(file: Path, state: DaemonState) -> None:
         # Non-assignment handler exception → a user-visible failure + terminal
         # marker so the reply-target inbox row never stays stuck pre-terminal.
         _emit_round_failure(state, entry, exc)
-        print(f"daemon: process {inbox_id} ({kind}) failed: {exc}", file=sys.stderr)
+        print(f"daemon: process {inbox_id} ({kind}) failed: {detail}", file=sys.stderr)
         # Handler failures are terminal for this inbox row after emitting the
         # failure/completed events, so route the file to .error/.
         _archive_inbox_file(file, state.error_dir)
@@ -556,7 +561,7 @@ def run_daemon(
             except Exception as exc:
                 print(
                     f"daemon: unexpected error processing {file.name}: "
-                    f"{type(exc).__name__}: {exc}",
+                    f"{error_text(exc)}",
                     file=sys.stderr,
                 )
                 time.sleep(POLL_INTERVAL_SECONDS)
