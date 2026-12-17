@@ -65,6 +65,7 @@ from harness.paths import (
 from harness.plan_utils import repo_checkout_path
 from harness.plugins import RoundPlugins, round_plugins
 from harness.schemas.review import OPTIONAL_REVIEW_LENSES
+from harness.security.gates import gate_failure_posted
 from harness.self_review import (
     review_run_notes,
     run_self_review_loop,
@@ -882,6 +883,16 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
 
     # Defensive: if a prior daemon invocation already finished this row, skip.
     if state.has_event_for(inbox_id=inbox_id, type_="completed"):
+        return
+
+    # The daemon stopped after a gate's message: the user has read that the task
+    # failed, so no stage may run again and publish, in security mode or not.
+    if gate_failure_posted(state, inbox_id):
+        state.append_event({
+            "type": "completed",
+            "inbox_id": inbox_id,
+            "status": "failed",
+        })
         return
 
     payload = entry["payload"]  # kind='assignment' payload; from inbox row jsonb

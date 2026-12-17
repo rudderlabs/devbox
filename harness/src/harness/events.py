@@ -24,6 +24,9 @@ RETRYABLE_ASSIGNMENT_ERROR_EVENT_FIELD = "retryable_assignment_failure"
 # True on an `agent_error` whose body is a security-mode completion message:
 # the control plane then does not cut it as short as an error.
 COMPLETION_MESSAGE_EVENT_FIELD = "completion_message"
+# True on the `agent_error` of a failed gate (security/gates.py). Only the harness
+# reads it: a restarted round then ends as failed without running a stage.
+GATE_FAILURE_EVENT_FIELD = "gate_failure"
 
 
 def iter_events(events_file: Path) -> Iterator[dict[str, Any]]:
