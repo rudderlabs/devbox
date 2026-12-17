@@ -50,6 +50,7 @@ from harness.schemas.review import (
     RepoReviewFixOutput,
     ReviewLensOutput,
 )
+from harness.security import gates as gates_module
 
 
 class TestScanMaxSeq(unittest.TestCase):
@@ -1440,16 +1441,15 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         ).stdout.strip()
 
     def _make_changed_repo(self) -> None:
-        """A checkout with one uncommitted change, and a bare origin."""
-        bare = self.dir / "remotes" / "repo-a.git"
+        """A checkout at `self.repo` with one uncommitted change, and a bare origin."""
+        bare = self.dir / "remotes" / f"{self.repo.name}.git"
         subprocess.run(["git", "init", "--bare", "-q", str(bare)], check=True)
-        self.repo = self.dir / "workspace" / "repo-a"
         subprocess.run(["git", "init", "-q", "-b", "main", self.repo], check=True)
         for key, value in (
             ("user.name", "t"),
             ("user.email", "t@example.com"),
             ("commit.gpgsign", "false"),
-            ("remote.origin.url", "https://github.com/acme/repo-a.git"),
+            ("remote.origin.url", f"https://github.com/acme/{bare.name}"),
             (f"url.{bare.parent}/.insteadOf", "https://github.com/acme/"),
         ):
             self._git("config", key, value)
@@ -1458,23 +1458,29 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         self._git("commit", "-q", "-m", "seed")
         (self.repo / "app.py").write_text("new\n", encoding="utf-8")
 
-    def _process(self, settings: dict[str, str]) -> MagicMock:
+    def _process(
+        self, settings: dict[str, str], pr_bodies: tuple[str, ...] = ("body",)
+    ) -> MagicMock:
         """Run the assignment with only these settings and a review that left
-        findings. Returns the code host's client."""
-        self._make_changed_repo()
-        plan_data = {"repos": [{"name": "repo-a", "path": str(self.repo)}]}
-        impl_data = {
-            "repos": [
-                {
-                    "name": "repo-a",
-                    "path": str(self.repo),
-                    "summary": "did it",
-                    "pr_title": "fix: thing",
-                    "commit_message": "fix: thing",
-                    "pr_body": "body",
-                }
-            ]
-        }
+        findings. Returns the code host's client.
+
+        There is one repository per PR body. A second call is a restart: it takes
+        the repositories as the first one left them."""
+        plan_data = {"repos": []}
+        impl_data = {"repos": []}
+        for name, pr_body in zip(("repo-a", "repo-b"), pr_bodies, strict=False):
+            self.repo = self.dir / "workspace" / name
+            if not self.repo.exists():
+                self._make_changed_repo()
+            repo = {"name": self.repo.name, "path": str(self.repo)}
+            plan_data["repos"].append(repo)
+            impl_data["repos"].append({
+                **repo,
+                "summary": "did it",
+                "pr_title": "fix: thing",
+                "commit_message": "fix: thing",
+                "pr_body": pr_body,
+            })
         plan_md = self.dir / "plan.md"
         plan_md.write_text("# Plan", encoding="utf-8")
         # Answers as a code host without the branch would, so a run that does
@@ -1488,7 +1494,12 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
             "id": "inbox-s",
             "kind": "assignment",
             "source": "linear",
-            "payload": {"title": "T", "task_key": "ABC-9", "target_id": "sess-9"},
+            "payload": {
+                "title": "T",
+                "external_url": "https://tracker.example/ABC-9",
+                "task_key": "ABC-9",
+                "target_id": "sess-9",
+            },
         })
 
         review_json = self.dir / "review.json"
@@ -1519,6 +1530,7 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
             ) as self.distillation,
             patch.object(assignment_module, "PLAN_MD", plan_md),
             patch.object(assignment_module, "REVIEW_JSON", review_json),
+            patch.object(assignment_module, "GATES_JSON", self.dir / "gates.json"),
             patch.object(assignment_module, "WORKSPACE", self.repo.parent),
             patch.object(common_module, "WORKSPACE", self.repo.parent),
             patch.object(common_module, "ARTIFACTS_DIR", self.dir / "artifacts"),
@@ -1648,6 +1660,87 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
             "\n\nFailed:\n\n- repo-a (pr failed)",
         )
 
+    # The second one quotes the ticket.
+    _PR_BODIES = ("body", "See https://tracker.example/ABC-9.")
+
+    def _git_in_both_repos(self, *args: str) -> list[str]:
+        output = []
+        for name in ("repo-a", "repo-b"):
+            self.repo = self.dir / "workspace" / name
+            output.append(self._git(*args))
+        return output
+
+    def _check_stopped_before_the_commit(self, message: str) -> None:
+        gates_json = self.dir / "gates.json"
+        # An earlier round of this task passed its gates.
+        gates_json.write_text('{"inbox_id": "inbox-r"}', encoding="utf-8")
+        client = self._process({"HARNESS_EXP_SECURITY": "true"}, self._PR_BODIES)
+
+        self.assertEqual(
+            self._git_in_both_repos("status", "--short"), ["M app.py", "M app.py"]
+        )
+        self.assertEqual(
+            self._git_in_both_repos("log", "--all", "--format=%D %s"),
+            ["HEAD -> main seed", "HEAD -> main seed"],
+        )
+        self.assertEqual(self._git_in_both_repos("ls-remote", "origin"), ["", ""])
+        client.create_pr.assert_not_called()
+        self.assertFalse(gates_json.exists())
+
+        events = self._events()
+        self.assertNotIn("Committing", [e.get("body") for e in events])
+        self.assertEqual(
+            [e["body"] for e in events if e["type"] == "agent_error"], [message]
+        )
+        self.assertEqual(
+            [(e["type"], e.get("status")) for e in events[-2:]],
+            [("agent_error", None), ("completed", "failed")],
+        )
+
+    def test_a_quote_in_the_second_repo_leaves_both_uncommitted(self) -> None:
+        self._check_stopped_before_the_commit(gates_module.TICKET_QUOTED)
+
+    def test_an_error_in_the_disclosure_check_leaves_both_uncommitted(self) -> None:
+        with patch.object(
+            assignment_module, "check_disclosure", side_effect=RuntimeError("boom")
+        ):
+            self._check_stopped_before_the_commit(gates_module.DISCLOSURE_CHECK_ERROR)
+
+    def test_without_the_flag_a_quote_does_not_stop_the_pull_requests(self) -> None:
+        client = self._process({}, self._PR_BODIES)
+        self.assertEqual(client.create_pr.call_count, 2)
+        self.assertEqual(self._events()[-1]["status"], "completed")
+        self.assertFalse((self.dir / "gates.json").exists())
+
+    def test_a_restart_between_two_commits_does_not_run_the_gates(self) -> None:
+        commit_one_repo = common_module.commit_one_repo
+
+        def stop_at_repo_b(repo: Path, **kwargs) -> dict[str, str]:
+            if repo.name == "repo-b":
+                raise SystemExit(0)
+            return commit_one_repo(repo, **kwargs)
+
+        with (
+            patch.object(common_module, "commit_one_repo", stop_at_repo_b),
+            self.assertRaises(SystemExit),
+        ):
+            self._process({"HARNESS_EXP_SECURITY": "true"}, ("body", "body"))
+        # With a quote now, so that gates that run again fail the round.
+        self._process({"HARNESS_EXP_SECURITY": "true"}, self._PR_BODIES)
+
+        self.assertEqual(
+            self._git_in_both_repos("log", "-1", "--format=%s"),
+            ["fix: thing", "fix: thing"],
+        )
+        self.assertEqual(
+            [
+                (e["type"], e.get("status"))
+                for e in self._events()
+                if e["type"] in ("agent_response", "agent_error", "completed")
+            ],
+            [("agent_response", None), ("completed", "completed")],
+        )
+
 
 class TestWhereTheTaskTextGoes(unittest.TestCase):
     """The briefs, traces and errors of an assignment in two repositories. Only
@@ -1714,6 +1807,7 @@ class TestWhereTheTaskTextGoes(unittest.TestCase):
             "REVIEW_JSON",
             "REVIEW_STATE_JSON",
             "DISTILLATION_JSON",
+            "GATES_JSON",
         ):
             paths[name] = harness_dir / name
         for name in self.IMPLEMENTATION:

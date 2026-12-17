@@ -151,6 +151,14 @@ def slugify_pr_title(pr_title: str, inbox_id: str, max_len: int = 40) -> str:
     return (slug + "-" + suffix) if slug else suffix
 
 
+def pr_branch(task_key: str, pr_title: str, inbox_id: str) -> str:
+    """`devbox/<ticket>-<slug>-<inbox hash>`, or in security mode
+    `devbox/<inbox hash>`, which says nothing about the ticket."""
+    if security_mode_enabled():
+        return f"devbox/{_inbox_hash(inbox_id)}"
+    return f"devbox/{task_key}-{slugify_pr_title(pr_title, inbox_id)}"
+
+
 def _commit_and_open_pr(
     entry: Mapping[str, Any],
     task_key: str,
@@ -163,10 +171,8 @@ def _commit_and_open_pr(
     `client` defaults to the adapter for the repo's own remote (GitHub, or the
     configured GitLab instance): the choice is per repo, never global.
 
-    Re-checks the required string fields via `_require_str`, derives the
-    `devbox/<ticket>-<slug>-<inbox hash>` branch from `pr_title` (in security
-    mode `devbox/<inbox hash>`, which says nothing about the ticket), threads
-    `base` (computed by commit_one_repo) into create_pr. Returns {name, pr_url,
+    Re-checks the required string fields via `_require_str` and threads `base`
+    (computed by commit_one_repo) into create_pr. Returns {name, pr_url,
     branch, commit_sha}. Raises CommitPublishError on git failure; a create_pr
     error propagates unchanged. Shared with the comment-round finalize path so a
     comment that touches a no-PR repo opens its PR exactly like the assignment flow.
@@ -182,10 +188,7 @@ def _commit_and_open_pr(
     _require_str(entry, "path", f"repo {name}")  # legacy schema compatibility only
     repo_path = repo_checkout_path(name, workspace=WORKSPACE)
 
-    if security_mode_enabled():
-        branch = f"devbox/{_inbox_hash(inbox_id)}"
-    else:
-        branch = f"devbox/{task_key}-{slugify_pr_title(pr_title, inbox_id)}"
+    branch = pr_branch(task_key, pr_title, inbox_id)
 
     if not repo_path.is_dir():
         raise FileNotFoundError(f"Repository path not found: {repo_path}")

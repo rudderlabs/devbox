@@ -53,6 +53,7 @@ from harness.handlers._common import (
 from harness.obs import timed_stage
 from harness.paths import (
     DISTILLATION_JSON,
+    GATES_JSON,
     HARNESS_DIR,
     IMPLEMENTATION_JSON,
     MEMORY_DIR,
@@ -65,7 +66,12 @@ from harness.paths import (
 from harness.plan_utils import repo_checkout_path
 from harness.plugins import RoundPlugins, round_plugins
 from harness.schemas.review import OPTIONAL_REVIEW_LENSES
-from harness.security.gates import gate_failure_posted
+from harness.security.gates import (
+    DISCLOSURE_CHECK_ERROR,
+    check_disclosure,
+    gate_failure_posted,
+    stopped_by_gate,
+)
 from harness.self_review import (
     review_run_notes,
     run_self_review_loop,
@@ -482,6 +488,7 @@ def _post_impl_stale() -> tuple[Path, ...]:
         *sorted(HARNESS_DIR.glob("review-iter-*.json")),
         *sorted(HARNESS_DIR.glob("review-fix-iter-*.json")),
         DISTILLATION_JSON,
+        GATES_JSON,
     )
 
 
@@ -1125,6 +1132,24 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
                     impl_data = _with_commit_plugins(
                         inbox_id, plan_data, impl_data, plugins
                     )
+
+                # The gates before the commit. Not again after a restart: the
+                # commit stage may have run by then, and a gate that fails would
+                # say that nothing was committed.
+                if security_mode_enabled() and not _assignment_artifact_reusable(
+                    GATES_JSON, inbox_id, _validate_mapping_artifact
+                ):
+                    if stopped_by_gate(
+                        state,
+                        inbox_id,
+                        target_id,
+                        lambda: check_disclosure(
+                            payload, task_key, inbox_id, impl_data
+                        ),
+                        error_message=DISCLOSURE_CHECK_ERROR,
+                    ):
+                        return
+                    write_json(GATES_JSON, {"inbox_id": inbox_id})
 
                 # Commit + PR — reconciliation makes re-entry idempotent; pr_opened
                 # is emitted only for repos not already recorded.
