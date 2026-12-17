@@ -118,6 +118,13 @@ class TestClassifyRepos(unittest.TestCase):
         self.assertIn(
             "Select repository names only from the available repositories", prompt
         )
+        # The one model call of a run outside a DeepAgentSession still gets a
+        # `harness.model_usage` event.
+        from harness.deepagents.usage_events import UsageEventsHandler
+
+        callbacks = structured.invoke.call_args.kwargs["config"]["callbacks"]
+        self.assertTrue(any(isinstance(cb, UsageEventsHandler) for cb in callbacks))
+        self.assertEqual(callbacks[0]._thread_id, "classification:ABC-1")
         self.assertEqual(output.repos[0].name, "repo-a")
 
     @patch("harness.deepagents.retry.time.sleep")
