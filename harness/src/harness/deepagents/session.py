@@ -32,6 +32,7 @@ from harness.deepagents.file_logging import (
 from harness.deepagents.middleware.logging import LoggingMiddleware
 from harness.deepagents.middleware.progress_emit import ProgressEmitMiddleware
 from harness.deepagents.registry import claim, release
+from harness.deepagents.usage_events import UsageEventsHandler
 from harness.env_flags import deepagents_event_streaming_enabled
 from harness.events import RoundEvents
 from harness.paths import DEEPAGENTS_EVENTS_DIR
@@ -138,6 +139,10 @@ class DeepAgentSession[T]:
         self._response_format = response_format
         self._closed = False
         self._file_log_handle: SessionFileLogHandle | None = None
+        # Emits one structured stdout event per model call and per tool call
+        # of the run, subagents included (callbacks in the run config reach
+        # every nested graph). See ``harness.obs`` for the event names.
+        self._usage_events = UsageEventsHandler(thread_id=thread_id)
 
         # Claim thread_id — fails fast on conflict.
         claim(thread_id)
@@ -295,6 +300,7 @@ class DeepAgentSession[T]:
             raise RuntimeError(f"Session {self._thread_id!r} is closed")
 
         config = self._config(round_tag)
+        config.setdefault("callbacks", []).append(self._usage_events)
         inputs = {"messages": [{"role": "user", "content": prompt}]}
         if deepagents_event_streaming_enabled():
             from harness.deepagents.stream_metrics import invoke_with_metrics
