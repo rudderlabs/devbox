@@ -1217,9 +1217,9 @@ class TestAgentErrorContract(unittest.TestCase):
         )
 
     def test_round_crash_drops_the_exception_text_only_in_security_mode(self) -> None:
-        for flag, body, logged in (
-            ("false", "RuntimeError: Do the thing", "Do the thing"),
-            ("true", "RuntimeError", "RuntimeError"),
+        for flag, crashes_in, body, logged in (
+            ("false", "process_comment", "RuntimeError: Do the thing", "Do the thing"),
+            ("true", "_refuse_follow_up", "RuntimeError", "RuntimeError"),
         ):
             f = self._write_inbox({
                 "id": f"inbox-{flag}",
@@ -1231,9 +1231,7 @@ class TestAgentErrorContract(unittest.TestCase):
                 self.subTest(flag),
                 patch.dict(os.environ, {"HARNESS_EXP_SECURITY": flag}),
                 patch.object(
-                    daemon_module,
-                    "process_comment",
-                    side_effect=RuntimeError("Do the thing"),
+                    daemon_module, crashes_in, side_effect=RuntimeError("Do the thing")
                 ),
                 contextlib.redirect_stderr(io.StringIO()) as stderr,
             ):
@@ -1249,6 +1247,134 @@ class TestAgentErrorContract(unittest.TestCase):
                 )
                 self.assertEqual(completed["type"], "completed")
                 self.assertTrue((self.error / f.name).exists())
+
+
+class TestSecurityModeRefusesFollowUps(unittest.TestCase):
+    """Comment, review and CI-result rounds, with their handlers replaced.
+
+    Only those three handlers start a follow-up agent. That an assignment still
+    runs in security mode is covered by TestSecurityModePublishesNothing.
+    """
+
+    tearDown = TestProcessOneInboxFile.tearDown
+    _write_inbox = TestProcessOneInboxFile._write_inbox
+
+    # Per kind: its handler, the target of a message about the whole round, and a
+    # payload with only its targets and texts.
+    FOLLOW_UPS: ClassVar[dict[str, tuple[str, str, dict]]] = {
+        "comment": (
+            "process_comment",
+            "501",
+            {"target_id": "501", "body": "Do the thing"},
+        ),
+        "review": (
+            "process_user_review",
+            "601",
+            {
+                "review_body": {"target_id": "601", "body": "Do the thing"},
+                "inline_comments": [{"target_id": "602", "body": "Why?"}],
+            },
+        ),
+        "ci_result": ("process_ci_result", "701", {"target_id": "701"}),
+    }
+
+    def setUp(self) -> None:
+        TestProcessOneInboxFile.setUp(self)
+        self.handled: list[str] = []
+        for name in (
+            "process_comment",
+            "process_user_review",
+            "process_ci_result",
+            "process_preview_wake",
+        ):
+            patcher = patch.object(
+                daemon_module,
+                name,
+                side_effect=lambda _entry, _state, name=name: self.handled.append(name),
+            )
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _process(self, kind: str, payload: dict, *, flag: str = "true") -> Path:
+        f = self._write_inbox({
+            "id": f"inbox-{kind}",
+            "kind": kind,
+            "source": "github",
+            "payload": payload,
+        })
+        with patch.dict(os.environ, {"HARNESS_EXP_SECURITY": flag}):
+            process_one_inbox_file(f, self.state)
+        return f
+
+    def _events(self, kind: str) -> list[dict]:
+        """The events of this kind's round, without `seq` and `ts`."""
+        return [
+            {k: v for k, v in event.items() if k not in ("seq", "ts")}
+            for event in TestProcessOneInboxFile._events(self)
+            if event["inbox_id"] == f"inbox-{kind}"
+        ]
+
+    def _refusal(self, kind: str) -> dict:
+        _, target_id, _ = self.FOLLOW_UPS[kind]
+        return {
+            "type": "agent_response",
+            "inbox_id": f"inbox-{kind}",
+            "target_id": target_id,
+            "body": daemon_module.FOLLOW_UP_REFUSAL,
+        }
+
+    def _completed(self, kind: str) -> dict:
+        return {"type": "completed", "inbox_id": f"inbox-{kind}"}
+
+    def test_one_fixed_refusal_and_no_handler(self) -> None:
+        for kind, (_, _, payload) in self.FOLLOW_UPS.items():
+            with self.subTest(kind):
+                f = self._process(kind, payload)
+                self.assertEqual(
+                    self._events(kind), [self._refusal(kind), self._completed(kind)]
+                )
+                self.assertTrue((self.processed / f.name).exists())
+        self.assertEqual(self.handled, [])
+
+    def test_a_restart_adds_only_what_the_round_still_lacks(self) -> None:
+        _, _, payload = self.FOLLOW_UPS["review"]
+        refusal, completed = self._refusal("review"), self._completed("review")
+        failure = {**refusal, "type": "agent_error", "body": "Earlier"}
+        # From an agent, before the task got the flag.
+        inline_reply = {**refusal, "target_id": "602", "body": "Earlier"}
+        for name, earlier, added in (
+            ("after the refusal", [refusal], [completed]),
+            ("after completed, before the archiving", [refusal, completed], []),
+            ("after a failure message", [failure], [completed]),
+            ("after an inline reply", [inline_reply], [refusal, completed]),
+        ):
+            with self.subTest(name):
+                self.events.unlink(missing_ok=True)
+                for event in earlier:
+                    self.state.append_event(event)
+                self._process("review", payload)
+                self.assertEqual(self._events("review"), earlier + added)
+        self.assertEqual(self.handled, [])
+
+    def test_a_round_without_a_target_only_completes(self) -> None:
+        for kind in self.FOLLOW_UPS:
+            with self.subTest(kind):
+                self._process(kind, {"task_key": "ABC-1"})
+                self.assertEqual(self._events(kind), [self._completed(kind)])
+        self.assertEqual(self.handled, [])
+
+    def test_a_preview_wake_still_reaches_its_handler(self) -> None:
+        self._process("preview_wake", {"task_key": "ABC-1", "mode": "resume"})
+        self.assertEqual(self.handled, ["process_preview_wake"])
+        self.assertEqual(self._events("preview_wake"), [])
+
+    def test_without_the_flag_each_round_reaches_its_handler(self) -> None:
+        for kind, (handler, _, payload) in self.FOLLOW_UPS.items():
+            with self.subTest(kind):
+                self.handled.clear()
+                self._process(kind, payload, flag="false")
+                self.assertEqual(self.handled, [handler])
+                self.assertEqual(self._events(kind), [])
 
 
 _FINDING = {
