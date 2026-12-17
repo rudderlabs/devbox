@@ -20,6 +20,7 @@ import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from logging.handlers import RotatingFileHandler
 from typing import Any
@@ -30,6 +31,21 @@ from harness.stages import Stage
 # Marks the stage wall-clock event that log queries can select with
 # `| json | event="harness.stage_duration"`.
 STAGE_DURATION_EVENT = "harness.stage_duration"
+# One model call's token usage, emitted by the session's usage callback
+# handler (``harness.deepagents.usage_events``) for the main agent and every
+# subagent alike.
+MODEL_USAGE_EVENT = "harness.model_usage"
+# One tool call's wall-clock duration, from the same handler.
+TOOL_DURATION_EVENT = "harness.tool_duration"
+
+# The stage a ``timed_stage`` block is running. Read by ``current_stage`` so
+# telemetry emitted deep inside the stage (model and tool events) carries the
+# same identity fields as the stage event itself. LangGraph copies the
+# context into the threads it runs parallel tasks and subagents on, so the
+# value is visible from callbacks there too.
+_STAGE_CONTEXT: ContextVar[dict[str, str] | None] = ContextVar(
+    "harness_stage_context", default=None
+)
 
 _LOGGER_NAME = "harness.events"
 _MAX_BYTES = 10 * 1024 * 1024
@@ -125,6 +141,16 @@ def sandbox_id() -> str:
     return (os.environ.get("SANDBOX_ID") or os.environ.get("HOSTNAME") or "").strip()
 
 
+def current_stage() -> dict[str, str]:
+    """Identity fields of the running ``timed_stage`` block, or ``{}``.
+
+    The keys match the ``harness.stage_duration`` event (``harness_stage``,
+    ``harness_run_id``, ``harness_task_key``), so events emitted inside a stage
+    can be joined with it by the same labels.
+    """
+    return dict(_STAGE_CONTEXT.get() or {})
+
+
 @contextmanager
 def timed_stage(stage: Stage, *, run_id: str, task_key: str) -> Iterator[None]:
     """Bracket a stage's work and log its wall-clock duration on exit.
@@ -140,12 +166,18 @@ def timed_stage(stage: Stage, *, run_id: str, task_key: str) -> Iterator[None]:
     """
     start = time.monotonic()
     outcome = "ok"
+    token = _STAGE_CONTEXT.set({
+        "harness_stage": str(stage),
+        "harness_run_id": run_id,
+        "harness_task_key": task_key,
+    })
     try:
         yield
     except BaseException:
         outcome = "error"
         raise
     finally:
+        _STAGE_CONTEXT.reset(token)
         log_event(
             STAGE_DURATION_EVENT,
             harness_stage=str(stage),
