@@ -40,9 +40,11 @@ export const FORWARDED_HARNESS_ENV_NAMES = [
   "HARNESS_EXP_DEEPAGENTS_EVENT_STREAMING",
 ] as const;
 
-// These are harness settings too, but SandboxManager derives them from the
-// control plane's GITHUB_TRUSTED_*, GITLAB_TRUSTED_* and SANDBOX_GITLAB_GIT_*
-// configuration rather than forwarding them.
+// These are harness settings too, but SandboxManager sets them itself rather
+// than forwarding them: HARNESS_EXP_SECURITY from the task's flags, so that
+// nothing in the environment switches it on for every sandbox, and the rest
+// from the control plane's GITHUB_TRUSTED_*, GITLAB_TRUSTED_* and
+// SANDBOX_GITLAB_GIT_* configuration.
 export const CONTROL_PLANE_DERIVED_HARNESS_ENV_NAMES = [
   "HARNESS_TRUSTED_ORGS",
   "HARNESS_TRUSTED_USERS",
@@ -50,6 +52,7 @@ export const CONTROL_PLANE_DERIVED_HARNESS_ENV_NAMES = [
   "HARNESS_GITLAB_TRUSTED_USERS",
   "HARNESS_GITLAB_GIT_NAME",
   "HARNESS_GITLAB_GIT_EMAIL",
+  "HARNESS_EXP_SECURITY",
 ] as const;
 
 export const HARNESS_CONFIGURATION_ENV_NAMES = [

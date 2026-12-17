@@ -758,7 +758,7 @@ describe("SandboxManager", () => {
         gitlabTrustedUsers: "u",
         gitIdentity: { name: "devbox", email: "devbox@example.com" },
         gitlabGitIdentity: { name: "devbox", email: "devbox@gitlab.example.com" },
-      }).createSandboxWithPvc(taskParams);
+      }).createSandboxWithPvc({ ...taskParams, experimentalFlags: ["SECURITY"] });
       const free = Object.keys(envOf()).filter(
         (name) => sandboxExtraEnvNameError(name) === undefined,
       );
@@ -839,6 +839,20 @@ describe("SandboxManager", () => {
       const calls = sandboxCreate.mock.calls as unknown as Array<[{ env: Record<string, string> }]>;
       if (!calls[0]) throw new Error("expected sandbox create call");
       expect(calls[0][0].env.HARNESS_EXP_DEEPAGENTS_EVENT_STREAMING).toBe("true");
+    });
+
+    it("takes security mode only from the task's flags, never from extra or forwarded env", async () => {
+      const mgr = new SandboxManager({
+        ...baseOpts,
+        extraEnv: { HARNESS_EXP_SECURITY: "true" },
+        forwardedEnv: { HARNESS_EXP_SECURITY: "true" },
+      });
+
+      await mgr.createSandboxWithPvc(taskParams);
+      await mgr.createSandboxWithPvc({ ...taskParams, experimentalFlags: ["SECURITY"] });
+
+      const calls = sandboxCreate.mock.calls as unknown as Array<[{ env: Record<string, string> }]>;
+      expect(calls.map(([{ env }]) => env.HARNESS_EXP_SECURITY)).toEqual([undefined, "true"]);
     });
 
     it("sets HARNESS_EXP flags when recreating from an existing PVC", async () => {

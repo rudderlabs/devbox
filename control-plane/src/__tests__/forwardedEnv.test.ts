@@ -65,6 +65,7 @@ describe("sandbox environment forwarding contract", () => {
         SANDBOX_IMAGE: "control-plane-setting",
         HARNESS_EXP_UNKNOWN: "not-allowlisted",
         HARNESS_TRUSTED_ORGS: "must-be-derived",
+        HARNESS_EXP_SECURITY: "per-task-only",
         DEVBOX_MODEL: "legacy",
         DEVBOX_CLI_TOKEN: "cli-token",
         GITHUB_TOKEN: "real",

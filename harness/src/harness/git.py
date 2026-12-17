@@ -27,7 +27,7 @@ from harness.codehost import (
     remote_origin_url,
 )
 from harness.env_flags import (
-    bool_env,
+    dry_run_publish_enabled,
     harness_branch_prefixes,
     knowledge_dir_relative_path,
 )
@@ -502,10 +502,9 @@ def commit_one_repo(
             branch=current_branch,
         )
 
-    dry_run_publish = bool_env("HARNESS_DRY_RUN_PUBLISH")
+    dry_run_publish = dry_run_publish_enabled()
     if dry_run_publish:
-        # Local dry-runs exercise branch creation, commit, S3 evidence hosting,
-        # and PR-body assembly without requiring GitHub API credentials.
+        # A dry run creates the branch and the commit without calling the code host.
         pr_base = current_branch
         existing_remote = None
     else:

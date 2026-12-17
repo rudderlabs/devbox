@@ -14,6 +14,7 @@ from harness.env_flags import (
     harness_branch_prefixes,
     int_env,
     knowledge_dir_relative_path,
+    security_mode_enabled,
 )
 
 
@@ -75,6 +76,28 @@ class TestDeepagentsEventStreamingEnabled(unittest.TestCase):
                 ),
             ):
                 self.assertFalse(deepagents_event_streaming_enabled())
+
+
+class TestSecurityModeEnabled(unittest.TestCase):
+    def test_defaults_off(self) -> None:
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(security_mode_enabled())
+
+    def test_truthy_values_enable(self) -> None:
+        for value in ("1", "true", "yes", "on"):
+            with (
+                self.subTest(value=value),
+                patch.dict(os.environ, {"HARNESS_EXP_SECURITY": value}, clear=True),
+            ):
+                self.assertTrue(security_mode_enabled())
+
+    def test_falsy_values_disable(self) -> None:
+        for value in ("0", "false", "no", "off", ""):
+            with (
+                self.subTest(value=value),
+                patch.dict(os.environ, {"HARNESS_EXP_SECURITY": value}, clear=True),
+            ):
+                self.assertFalse(security_mode_enabled())
 
 
 class TestDistillationConfiguration(unittest.TestCase):
