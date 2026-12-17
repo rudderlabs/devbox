@@ -64,7 +64,7 @@ import json
 import re
 import shutil
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from pathlib import Path
 from typing import Any
 
@@ -98,6 +98,7 @@ from harness.schemas.common import (
     SECURITY_MODE_REVIEW_LENSES,
 )
 from harness.stages import Stage
+from harness.threads import ContextThreadPoolExecutor
 from harness.tracing import trace_span, traced_stage
 from harness.util import close_unterminated_markdown as _close_unterminated_markdown
 from harness.util import defang as _defang
@@ -1918,7 +1919,7 @@ def _review_pass(
         },
     ):
         if pending:
-            with ThreadPoolExecutor(
+            with ContextThreadPoolExecutor(
                 max_workers=min(len(pending), max_parallel)
             ) as executor:
                 futures = {}
@@ -2525,7 +2526,7 @@ def _run_review_iterations(
             input={"iteration": i, "repos": pending},
         ):
             if pending:
-                with ThreadPoolExecutor(
+                with ContextThreadPoolExecutor(
                     max_workers=min(len(pending), max_parallel)
                 ) as executor:
                     futures = {}
