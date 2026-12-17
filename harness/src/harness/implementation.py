@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +27,7 @@ from harness.schemas import (
     PlanRepo,
     RepoImplementationOutput,
 )
+from harness.threads import ContextThreadPoolExecutor
 from harness.util import iso_now, safe_marker_fragment, write_json
 
 MARKERS_DIR = HARNESS_DIR / "implementation"
@@ -199,7 +200,7 @@ def run_implementation(
     markers_dir = impl_out.parent / MARKERS_DIR.name
     results: list[ImplementationRepo] = []
     max_retries = default_agent_max_retries()
-    with ThreadPoolExecutor(max_workers=max(1, len(repos))) as executor:
+    with ContextThreadPoolExecutor(max_workers=max(1, len(repos))) as executor:
         futures = {
             executor.submit(
                 _run_one_repo_with_retries,

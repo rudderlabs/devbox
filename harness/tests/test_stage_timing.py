@@ -65,5 +65,42 @@ class TestSandboxId(unittest.TestCase):
             self.assertEqual(obs.sandbox_id(), "")
 
 
+class TestCurrentStage(unittest.TestCase):
+    def test_empty_outside_a_stage(self) -> None:
+        self.assertEqual(obs.current_stage(), {})
+
+    def test_set_inside_and_cleared_after(self) -> None:
+        with (
+            patch.object(obs, "log_event"),
+            obs.timed_stage(Stage.REVIEW, run_id="r-1", task_key="T-1"),
+        ):
+            self.assertEqual(
+                obs.current_stage(),
+                {
+                    "harness_stage": "review",
+                    "harness_run_id": "r-1",
+                    "harness_task_key": "T-1",
+                },
+            )
+        self.assertEqual(obs.current_stage(), {})
+
+    def test_restored_after_an_exception(self) -> None:
+        with (
+            patch.object(obs, "log_event"),
+            self.assertRaises(ValueError),
+            obs.timed_stage(Stage.PLANNING, run_id="r", task_key="t"),
+        ):
+            raise ValueError("boom")
+        self.assertEqual(obs.current_stage(), {})
+
+    def test_returns_a_copy(self) -> None:
+        with (
+            patch.object(obs, "log_event"),
+            obs.timed_stage(Stage.CI, run_id="r", task_key="t"),
+        ):
+            obs.current_stage()["harness_stage"] = "mutated"
+            self.assertEqual(obs.current_stage()["harness_stage"], "ci")
+
+
 if __name__ == "__main__":
     unittest.main()
