@@ -731,6 +731,30 @@ class TestRun(unittest.TestCase):
         self.assertEqual(config["configurable"]["thread_id"], "t-invoke")
         session.close()
 
+    @patch("harness.deepagents.session.create_deep_agent")
+    def test_run_attaches_usage_events_handler(self, mock_create):
+        graph = _make_mock_graph()
+        mock_create.return_value = graph
+        from harness.deepagents.session import DeepAgentSession
+        from harness.deepagents.usage_events import UsageEventsHandler
+
+        session = DeepAgentSession(
+            events=None,
+            model=_make_mock_model(),
+            thread_id="t-usage",
+            workspace_dir=self.workspace,
+            durable=False,
+        )
+        session.run("do the thing")
+        call_args = graph.invoke.call_args
+        config = call_args[1].get("config") or call_args[0][1]
+        handlers = [
+            cb for cb in config["callbacks"] if isinstance(cb, UsageEventsHandler)
+        ]
+        self.assertEqual(len(handlers), 1)
+        self.assertEqual(handlers[0]._thread_id, "t-usage")
+        session.close()
+
     @patch("harness.deepagents.stream_metrics.invoke_with_metrics")
     @patch("harness.deepagents.session.deepagents_event_streaming_enabled")
     @patch("harness.deepagents.session.create_deep_agent")
@@ -1207,6 +1231,177 @@ def _scripted_tool_model(
             return ChatResult(generations=[ChatGeneration(message=message)])
 
     return ScriptedToolModel()
+
+
+class TestUsageEventsThroughRealGraph(unittest.TestCase):
+    """The usage handler sees the subagent's model call, not just the main agent's.
+
+    Only inference is scripted: the deepagents graph, its ``task`` tool and the
+    built-in general-purpose subagent are real.
+    """
+
+    def setUp(self) -> None:
+        _reset_registry()
+        _reset_checkpointer()
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.workspace = self.tmp / "workspace"
+        self.workspace.mkdir()
+        _scrub_harness_env(self)
+        _patch_session_file_logging(self, self.tmp / "logs")
+
+    def tearDown(self) -> None:
+        _reset_registry()
+        _reset_checkpointer()
+        self._tmp.cleanup()
+
+    def test_subagent_model_calls_are_attributed(self) -> None:
+        from langchain_core.language_models import BaseChatModel
+        from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+        from langchain_core.outputs import ChatGeneration, ChatResult
+
+        from harness import obs
+        from harness.deepagents.session import DeepAgentSession
+        from harness.stages import Stage
+
+        brief = "look around and report"
+        usage = {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}
+
+        class DelegatingModel(BaseChatModel):
+            @property
+            def _llm_type(self) -> str:
+                return "delegating"
+
+            def bind_tools(self, tools, **kwargs):
+                return self
+
+            def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+                humans = [m for m in messages if isinstance(m, HumanMessage)]
+                if humans and humans[-1].content == brief:
+                    # The subagent's turn: the task tool sent it the brief.
+                    message = AIMessage(content="sub done", usage_metadata=usage)
+                elif any(isinstance(m, ToolMessage) for m in messages):
+                    message = AIMessage(content="main done", usage_metadata=usage)
+                else:
+                    message = AIMessage(
+                        content="",
+                        usage_metadata=usage,
+                        tool_calls=[
+                            {
+                                "name": "task",
+                                "args": {
+                                    "description": brief,
+                                    "subagent_type": "general-purpose",
+                                },
+                                "id": "call-1",
+                                "type": "tool_call",
+                            }
+                        ],
+                    )
+                return ChatResult(generations=[ChatGeneration(message=message)])
+
+        events: list[tuple[str, dict]] = []
+
+        def capture(event: str, **fields: Any) -> None:
+            events.append((event, fields))
+
+        session = DeepAgentSession(
+            events=None,
+            model=DelegatingModel(),
+            thread_id="t-usage-graph",
+            workspace_dir=self.workspace,
+            durable=False,
+        )
+        try:
+            with (
+                patch.object(obs, "log_event", side_effect=capture),
+                obs.timed_stage(Stage.PLANNING, run_id="r-1", task_key="T-1"),
+            ):
+                messages = session.run("go")
+        finally:
+            session.close()
+
+        self.assertEqual(messages[-1].content, "main done")
+        model_events = [f for e, f in events if e == obs.MODEL_USAGE_EVENT]
+        self.assertEqual(
+            [f["agent"] for f in model_events],
+            ["main", "general-purpose", "main"],
+        )
+        for fields in model_events:
+            self.assertEqual(fields["harness_stage"], "planning")
+            self.assertEqual(fields["harness_task_key"], "T-1")
+            self.assertEqual(fields["thread_id"], "t-usage-graph")
+            self.assertEqual(fields["total_tokens"], 15)
+        task_events = [
+            f for e, f in events if e == obs.TOOL_DURATION_EVENT and f["tool"] == "task"
+        ]
+        self.assertEqual(len(task_events), 1)
+        self.assertEqual(task_events[0]["subagent"], "general-purpose")
+        self.assertEqual(task_events[0]["agent"], "main")
+        self.assertEqual(task_events[0]["outcome"], "ok")
+
+    def test_run_from_a_pool_worker_keeps_the_stage(self) -> None:
+        """The stages that run agents in parallel call ``run()`` on a worker
+        thread; the events must still carry the stage set on the caller's."""
+        from langchain_core.language_models import BaseChatModel
+        from langchain_core.messages import AIMessage
+        from langchain_core.outputs import ChatGeneration, ChatResult
+
+        from harness import obs
+        from harness.deepagents.session import DeepAgentSession
+        from harness.stages import Stage
+        from harness.threads import ContextThreadPoolExecutor
+
+        class AnsweringModel(BaseChatModel):
+            @property
+            def _llm_type(self) -> str:
+                return "answering"
+
+            def bind_tools(self, tools, **kwargs):
+                return self
+
+            def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+                message = AIMessage(
+                    content="done",
+                    usage_metadata={
+                        "input_tokens": 1,
+                        "output_tokens": 1,
+                        "total_tokens": 2,
+                    },
+                )
+                return ChatResult(generations=[ChatGeneration(message=message)])
+
+        events: list[tuple[str, dict]] = []
+
+        def capture(event: str, **fields: Any) -> None:
+            events.append((event, fields))
+
+        def run_session() -> None:
+            session = DeepAgentSession(
+                events=None,
+                model=AnsweringModel(),
+                thread_id="t-pool",
+                workspace_dir=self.workspace,
+                durable=False,
+            )
+            try:
+                session.run("go")
+            finally:
+                session.close()
+
+        with (
+            patch.object(obs, "log_event", side_effect=capture),
+            obs.timed_stage(Stage.IMPLEMENTATION, run_id="r-7", task_key="T-7"),
+            ContextThreadPoolExecutor(max_workers=1) as executor,
+        ):
+            executor.submit(run_session).result()
+
+        model_events = [f for e, f in events if e == obs.MODEL_USAGE_EVENT]
+        self.assertEqual(len(model_events), 1)
+        self.assertEqual(model_events[0]["harness_stage"], "implementation")
+        self.assertEqual(model_events[0]["harness_run_id"], "r-7")
+        self.assertEqual(model_events[0]["harness_task_key"], "T-7")
+        self.assertEqual(model_events[0]["total_tokens"], 2)
 
 
 class TestRestartRepairOnRealCheckpoint(unittest.TestCase):
