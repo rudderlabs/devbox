@@ -149,7 +149,7 @@ def deepagents_event_streaming_enabled() -> bool:
 
 
 def security_mode_enabled() -> bool:
-    """Experimental gate for security mode: an assignment publishes nothing."""
+    """Experimental gate: an assignment gets security rules and publishes nothing."""
     return bool_env("HARNESS_EXP_SECURITY")
 
 

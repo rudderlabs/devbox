@@ -19,6 +19,9 @@ sys.path.insert(0, str(REPO_ROOT))
 
 import harness.git as git_module
 import harness.handlers.assignment as assignment_module
+import harness.implementation as implementation_module
+import harness.planning as planning_module
+import harness.self_review as self_review_module
 from harness import daemon as daemon_module
 from harness.daemon import (
     DaemonState,
@@ -32,6 +35,17 @@ from harness.events import (
     _scan_max_seq,
 )
 from harness.handlers import _common as common_module
+from harness.schemas import (
+    OrientationOutput,
+    PlanReviewOutput,
+    RepoImplementationOutput,
+    RepoPlanOutput,
+)
+from harness.schemas.review import (
+    MergedFindingsOutput,
+    RepoReviewFixOutput,
+    ReviewLensOutput,
+)
 
 
 class TestScanMaxSeq(unittest.TestCase):
@@ -1306,6 +1320,169 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
 
     def test_the_dry_run_setting_cannot_turn_publishing_back_on(self) -> None:
         self._check_nothing_published({"HARNESS_DRY_RUN_PUBLISH": "false"})
+
+
+_FINDING = {
+    "severity": "medium",
+    "confidence": 0.7,
+    "title": "t",
+    "body": "b",
+    "recommendation": "r",
+}
+
+
+class TestSecurityRulesInTheTaskText(unittest.TestCase):
+    """The briefs an assignment in two repositories sends to its agents. Only
+    the agents' answers are stubbed, so the stages build the briefs."""
+
+    tearDown = TestProcessOneInboxFile.tearDown
+    _write_inbox = TestProcessOneInboxFile._write_inbox
+    _events = TestProcessOneInboxFile._events
+
+    PLANNING: ClassVar[dict[str, object]] = {
+        "DeepAgents orientation": OrientationOutput(
+            repos=[
+                {"name": "repo-a", "confidence": "high"},
+                {"name": "repo-b", "confidence": "high"},
+            ]
+        ),
+        "DeepAgents planning worker for repo-a": RepoPlanOutput(goal="g"),
+        "DeepAgents planning worker for repo-b": RepoPlanOutput(goal="g"),
+        "DeepAgents plan review": PlanReviewOutput(status="approved"),
+    }
+    IMPLEMENTATION: ClassVar[dict[str, object]] = {
+        name: RepoImplementationOutput(
+            name=name,
+            path="",
+            summary="s",
+            commit_message="fix: thing",
+            pr_title="fix: thing",
+            pr_body="body",
+        )
+        for name in ("repo-a", "repo-b")
+    }
+    REVIEW: ClassVar[dict[str, object]] = {
+        "repo-a/code-review": ReviewLensOutput(findings=[_FINDING]),
+        "repo-b/code-review": ReviewLensOutput(),
+        "review/merge": MergedFindingsOutput(
+            repos=[{"repo": "repo-a", "findings": [_FINDING]}]
+        ),
+        "repo-a/review-fix": RepoReviewFixOutput(),
+    }
+
+    def setUp(self) -> None:
+        TestProcessOneInboxFile.setUp(self)
+        self.briefs: list[tuple[str, str]] = []
+        self.answers = self.PLANNING | self.IMPLEMENTATION | self.REVIEW
+
+        harness_dir = self.dir / "harness"
+        harness_dir.mkdir()
+        paths = {
+            "WORKSPACE": self.dir / "workspace",
+            "HARNESS_DIR": harness_dir,
+            "REVIEW_SCRATCH_DIR": self.dir / "scratch",
+        }
+        for name in (
+            "PLAN_JSON",
+            "PLAN_MD",
+            "PLAN_REVIEW_JSON",
+            "IMPLEMENTATION_JSON",
+            "REVIEW_JSON",
+            "REVIEW_STATE_JSON",
+            "DISTILLATION_JSON",
+        ):
+            paths[name] = harness_dir / name
+        for name in self.IMPLEMENTATION:
+            repo = paths["WORKSPACE"] / name
+            subprocess.run(["git", "init", "-q", repo], check=True)
+            (repo / "app.py").write_text("new\n", encoding="utf-8")
+
+        env = {
+            "HARNESS_LLM_API_KEY": "test",
+            "HARNESS_LLM_BASE_URL": "https://llm.invalid/v1",
+            "HARNESS_SKIP_COMMIT": "true",
+        }
+        patches = [
+            patch.dict(os.environ, env),
+            patch.object(assignment_module, "setup_workspace"),
+            patch.object(assignment_module, "run_distillation_stage"),
+            patch.object(self_review_module, "_forget_thread"),
+            patch(
+                "harness.deepagents.retry.run_agent_with_retries",
+                side_effect=self._answer,
+            ),
+        ]
+        for module in (
+            assignment_module,
+            git_module,
+            implementation_module,
+            planning_module,
+            self_review_module,
+        ):
+            patches += [
+                patch.object(module, name, path)
+                for name, path in paths.items()
+                if hasattr(module, name)
+            ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _answer(self, _build_agent, brief: str, *, label: str, **_kwargs):
+        self.briefs.append((label, brief))
+        answer = self.answers[label]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def _process(self) -> None:
+        f = self._write_inbox({
+            "id": "inbox-1",
+            "kind": "assignment",
+            "source": "linear",
+            "payload": {
+                "title": "Do the thing",
+                "description": "details",
+                "task_key": "ABC-1",
+                "target_id": "sess-1",
+            },
+        })
+        process_one_inbox_file(f, self.state)
+
+    def _check_briefs(self, agents: dict[str, object], *, rules: int) -> None:
+        """Exactly these agents got a brief, each with the rules this many times.
+
+        The plan review's brief also has the draft plan as JSON, which repeats
+        the task text. That copy has its line breaks escaped and is not counted.
+        """
+        self.assertEqual({label for label, _ in self.briefs}, set(agents))
+        for label, brief in self.briefs:
+            with self.subTest(label):
+                self.assertIn("<task>Do the thing\n\ndetails", brief)
+                self.assertEqual(brief.count(assignment_module.SECURITY_RULES), rules)
+
+    def test_once_in_each_brief(self) -> None:
+        os.environ["HARNESS_EXP_SECURITY"] = "true"
+        self._process()
+        self._check_briefs(self.answers, rules=1)
+        # The messages are for people: the plan's has the task, none has the rules.
+        messages = "\n".join(e.get("body", "") for e in self._events())
+        self.assertIn("- **task**: Do the thing\n\ndetails\n- **task_key**", messages)
+        self.assertNotIn("security_rules", messages)
+
+    def test_once_in_each_brief_after_a_restart_that_reuses_the_plan(self) -> None:
+        os.environ["HARNESS_EXP_SECURITY"] = "true"
+        self.answers |= dict.fromkeys(self.IMPLEMENTATION, RuntimeError("pod died"))
+        with self.assertRaises(SystemExit):
+            self._process()
+        self.briefs.clear()
+        self.answers |= self.IMPLEMENTATION
+        self._process()
+        self._check_briefs(self.IMPLEMENTATION | self.REVIEW, rules=1)
+
+    def test_absent_without_the_flag(self) -> None:
+        self._process()
+        self._check_briefs(self.answers, rules=0)
 
 
 class TestArchiveMoveFailureDoesNotCrashLoop(unittest.TestCase):
