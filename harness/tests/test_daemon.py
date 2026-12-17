@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -29,6 +30,7 @@ from harness.daemon import (
     process_one_inbox_file,
     run_daemon,
 )
+from harness.deepagents.file_logging import LOGGER_NAME, setup_session_file_logging
 from harness.events import (
     COMPLETION_MESSAGE_EVENT_FIELD,
     RETRYABLE_ASSIGNMENT_ERROR_EVENT_FIELD,
@@ -1255,6 +1257,10 @@ def _review_data(unresolved: list[dict]) -> dict:
     return {**data, "unresolved_findings": unresolved}
 
 
+# What the distillation of TestSecurityModePublishesNothing writes.
+_KNOWLEDGE_FILE = ".agents/knowledge/patterns.md"
+
+
 class TestSecurityModePublishesNothing(unittest.TestCase):
     """An assignment with the real commit stage and real git, in security mode and,
     for comparison, without the flag."""
@@ -1331,6 +1337,11 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
             review_json.write_text(json.dumps(data), encoding="utf-8")
             return data, self_review_module._annotate_pr_bodies(impl_data, _UNRESOLVED)
 
+        def distill(*_args, **_kwargs):
+            knowledge = self.repo / _KNOWLEDGE_FILE
+            knowledge.parent.mkdir(parents=True)
+            knowledge.write_text("- What the ticket says.\n", encoding="utf-8")
+
         env = {k: v for k, v in os.environ.items() if not k.startswith("HARNESS_")}
         with (
             patch.dict(os.environ, env | settings, clear=True),
@@ -1342,9 +1353,12 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
                 assignment_module, "_run_implementation_stage", return_value=impl_data
             ),
             patch.object(assignment_module, "run_self_review_loop", side_effect=review),
-            patch.object(assignment_module, "run_distillation_stage"),
+            patch.object(
+                assignment_module, "run_distillation_stage", side_effect=distill
+            ) as self.distillation,
             patch.object(assignment_module, "PLAN_MD", plan_md),
             patch.object(assignment_module, "REVIEW_JSON", review_json),
+            patch.object(assignment_module, "WORKSPACE", self.repo.parent),
             patch.object(common_module, "WORKSPACE", self.repo.parent),
             patch.object(common_module, "ARTIFACTS_DIR", self.dir / "artifacts"),
             patch.object(common_module, "client_for_repo", return_value=client),
@@ -1434,6 +1448,21 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
             "✅ **Task completed.**\n\n**repo-a**\n- _Done:_ did it\n\n"
             "**Pull requests:**\n\n- [repo-a](https://github.com/acme/repo-a/pull/1)",
         )
+
+    def _check_distillation(self, settings: dict[str, str], *, runs: bool) -> None:
+        self._process({"HARNESS_DISTILLATION_ENABLED": "true", **settings})
+        self.assertEqual(self.distillation.called, runs)
+        bodies = [event.get("body") for event in self._events()]
+        self.assertEqual("Distilling" in bodies, runs)
+        committed = self._git("show", "--name-only", "--format=").splitlines()
+        self.assertIn("app.py", committed)
+        self.assertEqual(_KNOWLEDGE_FILE in committed, runs)
+
+    def test_no_distillation_even_when_its_setting_is_on(self) -> None:
+        self._check_distillation({"HARNESS_EXP_SECURITY": "true"}, runs=False)
+
+    def test_without_the_flag_distillation_is_announced_and_committed(self) -> None:
+        self._check_distillation({}, runs=True)
 
     def _failed_run_error(self, settings: dict[str, str]) -> dict:
         with patch.object(
@@ -2928,6 +2957,48 @@ class TestMaybeConfigureDeepagentsLogging(unittest.TestCase):
         # httpx is quieted to WARNING to keep request-line noise out of the log.
         mock_get_logger.assert_called_once_with("httpx")
         mock_get_logger.return_value.setLevel.assert_called_once_with(logging.WARNING)
+
+    def _log(self, settings: dict[str, str]) -> tuple[str, str]:
+        """Set logging up with these settings, then log as the harness and as an
+        agent. Returns what reached stderr and the session's log file."""
+        root, agents = logging.getLogger(), logging.getLogger("deepagents")
+        for logger in (root, logging.getLogger("httpx")):
+            self.addCleanup(logger.setLevel, logger.level)
+        with (
+            tempfile.TemporaryDirectory() as logs_dir,
+            patch.dict(os.environ, settings, clear=True),
+            patch.object(root, "handlers", []),
+            patch.object(agents, "handlers", []),
+            patch.object(agents, "propagate", True),
+            patch.object(logging, "raiseExceptions", True),
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+        ):
+            daemon_module._maybe_configure_deepagents_logging()
+            logging.getLogger("harness.test").warning("from the harness")
+            with setup_session_file_logging("thread-1", Path(logs_dir)) as session:
+                session.logger.info("agent: in a session")
+                # The log file is UTF-8, which cannot encode this character.
+                session.logger.info("unwritable \udcff")
+            # These meet no log file: the session is closed, or there is none.
+            session.logger.error("agent: after its session")
+            logging.getLogger(LOGGER_NAME).error("agent: without a session")
+            # Where the library's file tools log a bad glob, for example.
+            logging.getLogger("deepagents.backends.filesystem").warning("agent: tool")
+            return stderr.getvalue(), session.path.read_text(encoding="utf-8")
+
+    def test_agent_logs_reach_stderr_and_the_session_file(self) -> None:
+        stderr, log_file = self._log({})
+        self.assertIn("from the harness", stderr)
+        self.assertEqual(stderr.count("agent: "), 4)
+        self.assertIn("agent: in a session", log_file)
+
+    def test_security_mode_keeps_agent_logs_off_stderr(self) -> None:
+        stderr, log_file = self._log({"HARNESS_EXP_SECURITY": "true"})
+        self.assertIn("from the harness", stderr)
+        self.assertNotIn("agent: ", stderr)
+        # Python reports a failed log write on stderr, with the record in it.
+        self.assertNotIn("unwritable", stderr)
+        self.assertIn("agent: in a session", log_file)
 
 
 class TestRunDaemonStartPlugins(unittest.TestCase):

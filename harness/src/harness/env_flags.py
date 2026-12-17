@@ -16,8 +16,13 @@ _DEFAULT_KNOWLEDGE_DIR = Path(".agents/knowledge")
 
 
 def distillation_enabled() -> bool:
-    """Return whether repository knowledge distillation is enabled."""
-    return bool_env("HARNESS_DISTILLATION_ENABLED", default=True)
+    """Return whether repository knowledge distillation is enabled.
+
+    Never in security mode: a knowledge file can repeat the ticket's text.
+    """
+    return not security_mode_enabled() and bool_env(
+        "HARNESS_DISTILLATION_ENABLED", default=True
+    )
 
 
 def knowledge_dir_relative_path() -> Path:
@@ -149,7 +154,7 @@ def deepagents_event_streaming_enabled() -> bool:
 
 
 def security_mode_enabled() -> bool:
-    """Experimental: an assignment runs under disclosure rules and publishes nothing."""
+    """Experimental: limit where ticket text goes; an assignment publishes nothing."""
     return bool_env("HARNESS_EXP_SECURITY")
 
 

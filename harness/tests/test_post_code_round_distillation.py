@@ -148,7 +148,7 @@ class TestPostCodeRoundDistillation(unittest.TestCase):
                 target_id="target-1",
             ),
         ):
-            pass
+            _git(self.repo, "commit", "--allow-empty", "-m", "fix: round")
 
         sync.assert_called_once_with(["acme/repo-a"])
         distill.assert_not_called()

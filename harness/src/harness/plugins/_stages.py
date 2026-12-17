@@ -190,7 +190,7 @@ class RoundPlugins:
     events: RoundEvents | None = None
 
     def before_planning(self, task: str) -> None:
-        for plugin in self._handlers("before_planning"):
+        for plugin in self.registry.handlers("before_planning"):
             self.registry.invoke(plugin, "before_planning", self._context(plugin), task)
 
     def after_planning(self, plan: Mapping[str, Any]) -> dict[str, Any]:
@@ -199,7 +199,7 @@ class RoundPlugins:
         return _with_extensions(plan, results)
 
     def before_implementation(self, plan: Mapping[str, Any]) -> None:
-        for plugin in self._handlers("before_implementation"):
+        for plugin in self.registry.handlers("before_implementation"):
             self.registry.invoke(
                 plugin,
                 "before_implementation",
@@ -208,12 +208,12 @@ class RoundPlugins:
             )
 
     def followup_start(self, kind: str) -> None:
-        for plugin in self._handlers("followup_start"):
+        for plugin in self.registry.handlers("followup_start"):
             self.registry.invoke(plugin, "followup_start", self._context(plugin), kind)
 
     def preview_wake(self, mode: str, target_service: str | None) -> int:
         """Run preview_wake. Returns how many plugins handle it."""
-        handlers = self._handlers("preview_wake")
+        handlers = self.registry.handlers("preview_wake")
         for plugin in handlers:
             self.registry.invoke(
                 plugin, "preview_wake", self._context(plugin), mode, target_service
@@ -230,7 +230,7 @@ class RoundPlugins:
         if stage not in PROMPT_STAGES:
             raise ValueError(f"unknown prompt stage {stage!r}")
         blocks: list[str] = []
-        for plugin in self._handlers("prompt_fragments"):
+        for plugin in self.registry.handlers("prompt_fragments"):
             ok, text = self.registry.invoke(
                 plugin,
                 "prompt_fragments",
@@ -278,9 +278,6 @@ class RoundPlugins:
         _append_pr_sections(merged, results)
         return merged
 
-    def _handlers(self, hook_name: str) -> list[LoadedPlugin]:
-        return [p for p in self.registry.plugins if hook_name in p.hooks]
-
     def _context(self, plugin: LoadedPlugin):
         return self.registry.context(plugin, task=self.task, events=self.events)
 
@@ -318,7 +315,7 @@ class RoundPlugins:
     def _results(self, hook_name: str, *artifacts: Mapping[str, Any]) -> dict[str, Any]:
         """Each handling plugin's result, saved or fresh, in hook order."""
         results: dict[str, HookResult] = {}
-        for plugin in self._handlers(hook_name):
+        for plugin in self.registry.handlers(hook_name):
             result = self._saved(plugin, hook_name)
             if result is None:
                 # Each plugin gets its own copy, so none can change what the

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -646,6 +647,67 @@ class TestRoundPlugins(StageTestCase):
         self.assertIsNone(
             round_plugins(registry_for([], root=self.root / "empty"), **kwargs)
         )
+
+
+def _plugin_with_every_hook(calls: list[str]) -> type[Plugin]:
+    """A plugin that handles each hook there is, notes the call, and adds
+    something wherever a hook may."""
+    sections = HookResult(pr_sections=[PrSection(repo="repo-a", title="T", body="b")])
+    returns = {
+        "after_planning": {"n": 1},
+        "after_implementation": sections,
+        "before_commit": sections,
+        "prompt_fragments": "Some text.",
+    }
+
+    def handler(hook_name: str) -> Any:
+        @hook(hook_name)
+        def handle(_self: Plugin, _ctx: PluginContext, *_args: Any) -> Any:
+            calls.append(hook_name)
+            return returns.get(hook_name)
+
+        return handle
+
+    handlers = {hook_name: handler(hook_name) for hook_name in HOOKS}
+    return type(
+        "EveryHook", (Plugin,), {"name": "acme.every", "requires_api": 1, **handlers}
+    )
+
+
+class TestSecurityMode(StageTestCase):
+    def _call_every_hook(self) -> list[Any]:
+        """Use each of the harness's ways to call a hook. Returns what those
+        that hand something back gave."""
+        self.registry.run("daemon_start")
+        plugins = self.round()
+        plugins.before_planning("Do the thing")
+        plugins.before_implementation(_plan())
+        plugins.followup_start("comment")
+        return [
+            plugins.after_planning(_plan()),
+            plugins.after_implementation(_plan(), _impl()),
+            plugins.before_commit(_plan(), _impl()),
+            plugins.prompt_fragments("implementation"),
+            plugins.preview_wake("resume", None),
+        ]
+
+    def test_no_hook_is_called_and_no_saved_result_is_used(self) -> None:
+        calls: list[str] = []
+        self.registry = registry_for([_plugin_with_every_hook(calls)], root=self.root)
+        nothing_added = [_plan(), _impl(), _impl(), None, 0]
+
+        # Without the flag each hook runs, and the results are saved. A new
+        # hook fails here until it is called above.
+        for result, unchanged in zip(
+            self._call_every_hook(), nothing_added, strict=True
+        ):
+            self.assertNotEqual(result, unchanged)
+        self.assertCountEqual(calls, HOOKS)
+
+        calls.clear()
+        with patch.dict(os.environ, {"HARNESS_EXP_SECURITY": "true"}):
+            self.assertEqual(self._call_every_hook(), nothing_added)
+        self.assertEqual(calls, [])
 
 
 class TestAssignmentWiring(StageTestCase):

@@ -36,6 +36,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from harness.env_flags import security_mode_enabled
 from harness.events import (
     RETRYABLE_ASSIGNMENT_ERROR_EVENT_FIELD,
     RoundEvents,
@@ -96,6 +97,10 @@ def _maybe_configure_deepagents_logging() -> None:
     Without a configured handler Python's default last-resort handler drops
     everything below WARNING, so those INFO records are silenced. Install a
     basicConfig at INFO and quiet the noisy httpx logger.
+
+    In security mode those records stay off stderr: they quote the ticket. Each
+    session's own log file still gets them. The deepagents library's own records
+    stay off it too, and no file gets those: they can quote a tool's input.
     """
     logging.basicConfig(
         level=logging.INFO,
@@ -103,6 +108,15 @@ def _maybe_configure_deepagents_logging() -> None:
         datefmt="%H:%M:%S",
     )
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    if security_mode_enabled():
+        agent_logger = logging.getLogger("deepagents")
+        agent_logger.propagate = False
+        # Python writes a warning that meets no handler at all to stderr, such
+        # as one logged after its session has closed the log file.
+        agent_logger.addHandler(logging.NullHandler())
+        # When a handler cannot write a record, as on a full disk, Python would
+        # print the record to stderr with the error.
+        logging.raiseExceptions = False
 
 
 def _run_daemon_start_plugins() -> PluginRegistry | None:

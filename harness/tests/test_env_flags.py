@@ -115,6 +115,11 @@ class TestDistillationConfiguration(unittest.TestCase):
             ):
                 self.assertFalse(distillation_enabled())
 
+    def test_distillation_is_off_in_security_mode_whatever_its_setting(self) -> None:
+        env = {"HARNESS_EXP_SECURITY": "true", "HARNESS_DISTILLATION_ENABLED": "true"}
+        with patch.dict(os.environ, env, clear=True):
+            self.assertFalse(distillation_enabled())
+
     def test_knowledge_dir_defaults_and_accepts_safe_relative_path(self) -> None:
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(knowledge_dir_relative_path(), Path(".agents/knowledge"))
