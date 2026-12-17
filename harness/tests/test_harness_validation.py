@@ -940,18 +940,19 @@ class TestReviewPromptGuidance(unittest.TestCase):
         )
 
     def test_lens_mandates_cover_all_lenses(self) -> None:
-        """LENS_MANDATES must define exactly the base + optional lens roster
-        the harness can dispatch (drift guard against schemas.review)."""
+        """LENS_MANDATES must define exactly the lens roster the harness can
+        dispatch (drift guard against schemas.common)."""
         from harness.deepagents.agents.review import LENS_MANDATES
-        from harness.schemas.review import (
-            BASE_REVIEW_LENSES,
-            OPTIONAL_REVIEW_LENSES,
-        )
+        from harness.schemas.common import REVIEW_LENSES
 
-        self.assertEqual(
-            set(LENS_MANDATES),
-            set(BASE_REVIEW_LENSES) | set(OPTIONAL_REVIEW_LENSES),
-        )
+        self.assertEqual(set(LENS_MANDATES), set(REVIEW_LENSES))
+
+    def test_merge_prompt_lists_all_lenses(self) -> None:
+        from harness.deepagents.agents.review import MERGE_FINDINGS_SYSTEM_PROMPT
+        from harness.schemas.common import REVIEW_LENSES
+
+        prompt = " ".join(MERGE_FINDINGS_SYSTEM_PROMPT.split())
+        self.assertIn(", ".join(REVIEW_LENSES), prompt)
 
     def test_code_review_lens_prioritizes_visual_layout_regressions(self) -> None:
         from harness.deepagents.agents.review import LENS_MANDATES

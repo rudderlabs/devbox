@@ -12,6 +12,8 @@ from unittest.mock import MagicMock, patch
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
+from pydantic import ValidationError
+
 from harness.deepagents.model import ModelChoice, ModelStage
 from harness.events import RoundEvents
 from harness.schemas import (
@@ -506,6 +508,11 @@ class TestRunPlanning(unittest.TestCase):
             output=output,
         )
         self.assertEqual(plan.additional_review_lenses, ["security", "bug-hunter"])
+
+    def test_planner_cannot_pick_the_security_mode_lenses(self) -> None:
+        for lens in ("over-engineering", "standards-spec"):
+            with self.subTest(lens), self.assertRaises(ValidationError):
+                RepoPlanOutput(goal="g", additional_review_lenses=[lens])
 
     @patch("harness.deepagents.retry.time.sleep")
     def test_repo_revision_retry_resends_prompt_without_checkpoint_progress(

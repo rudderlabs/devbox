@@ -1454,6 +1454,51 @@ class TestReviewLoop(unittest.TestCase):
                 plan_data=plan,
             )
 
+    def test_security_mode_fails_without_the_security_lens(self) -> None:
+        """In security mode a crashed `security` lens fails the review, whatever
+        the other lenses did. A retry runs only the lenses that crashed."""
+        for failed in (["security"], ["code-review", "security"]):
+            inbox_id = f"inbox-{len(failed)}"
+            with (
+                self.subTest(failed),
+                patch.dict(os.environ, {"HARNESS_EXP_SECURITY": "true"}),
+            ):
+                with self.assertRaises(RuntimeError) as raised:
+                    self._run(
+                        [],
+                        inbox_id=inbox_id,
+                        lens_outputs={
+                            (1, "config-backend", lens): RAISE_FIX for lens in failed
+                        },
+                    )
+                # The whole message: nothing from the lens's own exception.
+                self.assertEqual(
+                    str(raised.exception),
+                    "the `security` review lens failed for repo(s) "
+                    f"['config-backend'] on iteration 1 ({len(failed)}/4 dispatched "
+                    "lens worker(s) failed); not approving without it",
+                )
+                review_data, _impl = self._run([], inbox_id=inbox_id)
+                self.assertCountEqual([c[2] for c in self.lens_calls], failed)
+                self.assertEqual(review_data["final_verdict"], "approved")
+
+    def test_one_other_failed_lens_is_still_approved(self) -> None:
+        """Only security mode needs the `security` lens, and only that one."""
+        plan = _plan_data()
+        plan["repos"][0]["additional_review_lenses"] = ["security"]
+        for flag, failed in (("true", "code-review"), ("false", "security")):
+            with (
+                self.subTest(flag),
+                patch.dict(os.environ, {"HARNESS_EXP_SECURITY": flag}),
+            ):
+                review_data, _impl = self._run(
+                    [],
+                    inbox_id=f"inbox-{flag}",
+                    plan_data=plan,
+                    lens_outputs={(1, "config-backend", failed): RAISE_FIX},
+                )
+                self.assertEqual(review_data["final_verdict"], "approved")
+
     def test_merge_agent_dropping_one_repo_raises(self) -> None:
         """Per-repo reconciliation: a repo whose lenses reported findings must
         still have findings after the merge."""
@@ -3646,6 +3691,36 @@ class TestReviewLoop(unittest.TestCase):
         self.assertIn("finding 10", titles)
         self.assertNotIn("finding 1", titles)
 
+    def test_security_mode_lenses_share_the_cap(self) -> None:
+        """Ten findings over the four lenses that always run in security mode:
+        the cap drops two, and they are low `over-engineering` ones."""
+        severities = {
+            "over-engineering": ["low"] * 3,
+            "standards-spec": ["medium"] * 2,
+            "code-review": ["high"] * 3,
+            "security": ["critical"] * 2,
+        }
+        with patch.dict(os.environ, {"HARNESS_EXP_SECURITY": "true"}):
+            review_data, _impl = self._run(
+                [],
+                lens_outputs={
+                    (1, "config-backend", lens): {
+                        "findings": [_crit_finding(severity=s) for s in found]
+                    }
+                    for lens, found in severities.items()
+                },
+                fix_scripts=[{"config-backend": {"tree_change": False}}],
+            )
+        iteration = review_data["iterations"][0]
+        self.assertEqual(
+            [(f["severity"], f["lenses"]) for f in iteration["findings"]],
+            [("critical", ["security"])] * 2
+            + [("high", ["code-review"])] * 3
+            + [("medium", ["standards-spec"])] * 2
+            + [("low", ["over-engineering"])],
+        )
+        self.assertEqual(iteration["findings_truncated"], 2)
+
     def test_multi_repo_per_repo_tree_override(self) -> None:
         """Repo A's fix lands (tree changed); repo B claims 'fixed' with no
         tree change → B's decisions are overridden to declined, the loop
@@ -3769,6 +3844,41 @@ class TestLensSelectionUnit(unittest.TestCase):
             lenses,
             ["code-review", "bug-hunter", "bird-eye", "security", "code-quality"],
         )
+
+    def test_security_mode_adds_three_lenses_to_the_planned_ones(self) -> None:
+        only_in_mode = ["over-engineering", "standards-spec"]
+        always_in_mode = ["code-review", "security", *only_in_mode]
+        with patch.dict(os.environ, {"HARNESS_EXP_SECURITY": "true"}):
+            self.assertEqual(self.review.lens_set_for_repo(None), always_in_mode)
+            for planned, expected in (
+                ([], always_in_mode),
+                (["security", *only_in_mode], always_in_mode),
+                (
+                    ["code-quality", "bug-hunter"],
+                    [
+                        "code-review",
+                        "bug-hunter",
+                        "security",
+                        "code-quality",
+                        *only_in_mode,
+                    ],
+                ),
+            ):
+                with self.subTest(planned):
+                    lenses = self.review.lens_set_for_repo({
+                        "additional_review_lenses": planned
+                    })
+                    self.assertEqual(lenses, expected)
+
+    def test_security_mode_lenses_never_run_outside_it(self) -> None:
+        lenses = self.review.lens_set_for_repo({
+            "additional_review_lenses": [
+                "over-engineering",
+                "standards-spec",
+                "bird-eye",
+            ]
+        })
+        self.assertEqual(lenses, ["code-review", "bird-eye"])
 
     def test_rank_and_cap_orders_strongest_first_without_folding(self) -> None:
         """Ranking is severity then confidence; nothing is merged, even

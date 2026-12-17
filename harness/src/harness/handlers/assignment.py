@@ -1024,7 +1024,7 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
                 # Adversarial review — bounded self-review loop between
                 # implementation and distillation, DeepAgents-native. The harness
                 # deterministically dispatches one lens agent per (repo, lens)
-                # pair (always-on code-review + planner-flagged optional lenses) and one
+                # pair (the set comes from `self_review.lens_set_for_repo`) and one
                 # fresh per-repo fix agent briefed with the implementer's
                 # design notes. Gated by HARNESS_REVIEW_ENABLED (default on); a
                 # disabled run is a no-op that returns impl_data unchanged.

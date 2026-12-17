@@ -51,14 +51,18 @@ class StrictOutputModel(BaseModel):
 
 BaseReviewLens = Literal["code-review"]
 
+# The lenses the planner chooses from.
 OptionalReviewLens = Literal["bug-hunter", "bird-eye", "security", "code-quality"]
 
-# Every dispatchable lens (base + optional) — the value space of a merged
-# finding's `lenses`.
-ReviewLens = Literal[BaseReviewLens, OptionalReviewLens]
+# Always run in security mode and never outside it; the planner cannot pick them.
+SecurityModeReviewLens = Literal["over-engineering", "standards-spec"]
+
+# Every dispatchable lens — the value space of a merged finding's `lenses`.
+ReviewLens = Literal[BaseReviewLens, OptionalReviewLens, SecurityModeReviewLens]
 
 BASE_REVIEW_LENSES: tuple[str, ...] = get_args(BaseReviewLens)
 OPTIONAL_REVIEW_LENSES: tuple[str, ...] = get_args(OptionalReviewLens)
+SECURITY_MODE_REVIEW_LENSES: tuple[str, ...] = get_args(SecurityModeReviewLens)
 REVIEW_LENSES: tuple[str, ...] = get_args(ReviewLens)
 
 
