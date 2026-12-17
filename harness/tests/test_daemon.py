@@ -9,10 +9,12 @@ import json
 import logging
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from typing import ClassVar
 from unittest.mock import MagicMock, patch
@@ -1452,6 +1454,7 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
     def setUp(self) -> None:
         TestProcessOneInboxFile.setUp(self)
         self.redgreen_json = self.dir / "redgreen" / "record.json"
+        self.start_commits = self.dir / "start-commits.json"
 
     def _git(self, *args: str) -> str:
         return subprocess.run(
@@ -1479,12 +1482,18 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         self._git("commit", "-q", "-m", "seed")
         _change_with_regression_test(self.repo)
 
+    def _origin_ref(self, _owner: str, name: str, ref: str) -> str | None:
+        bare = str(self.dir / "remotes" / f"{name}.git")
+        return self._git("ls-remote", bare, f"refs/{ref}").partition("\t")[0] or None
+
     def _process(
         self,
         settings: dict[str, str],
         pr_bodies: tuple[str, ...] = ("body",),
         *,
         last_test_command: str = _REGRESSION_TEST_FIELDS["regression_test_command"],
+        during_review: Callable[[], object] = lambda: None,
+        last_implemented: bool = True,
     ) -> MagicMock:
         """Run the assignment with only these settings and a review that left
         findings. Returns the code host's client.
@@ -1508,12 +1517,14 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
                 **_REGRESSION_TEST_FIELDS,
             })
         impl_data["repos"][-1]["regression_test_command"] = last_test_command
+        if not last_implemented:
+            impl_data["repos"].pop()
         plan_md = self.dir / "plan.md"
         plan_md.write_text("# Plan", encoding="utf-8")
-        # Answers as a code host without the branch would, so a run that does
+        # Answers as the code host of the bare origin would, so a run that does
         # publish gets all the way to a push and a pull request.
         client = MagicMock(spec=git_module.GitHubClient)
-        client.get_ref_sha.return_value = None
+        client.get_ref_sha.side_effect = self._origin_ref
         client.get_default_branch.return_value = "main"
         client.find_open_pr_by_head.return_value = None
         client.create_pr.return_value = "https://github.com/acme/repo-a/pull/1"
@@ -1532,6 +1543,7 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         review_json = self.dir / "review.json"
 
         def review(*_args, **_kwargs):
+            during_review()
             data = _review_data(_UNRESOLVED)
             review_json.write_text(json.dumps(data), encoding="utf-8")
             return data, self_review_module._annotate_pr_bodies(impl_data, _UNRESOLVED)
@@ -1544,7 +1556,7 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith("HARNESS_")}
         with (
             patch.dict(os.environ, env | settings, clear=True),
-            # The real setup, so that a restart syncs the repositories with origin.
+            # The real setup, with its sync of the repositories with origin.
             patch.object(assignment_module, "SYNC_REPOS_BEFORE_PLANNING", True),
             patch.object(assignment_module, "HARNESS_DIR", self.dir),
             patch.object(assignment_module, "MEMORY_DIR", self.dir / "memory"),
@@ -1567,6 +1579,7 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
             patch.object(common_module, "WORKSPACE", self.repo.parent),
             patch.object(redgreen_module, "WORKSPACE", self.repo.parent),
             patch.object(redgreen_module, "REDGREEN_JSON", self.redgreen_json),
+            patch.object(redgreen_module, "START_COMMITS_JSON", self.start_commits),
             patch.object(redgreen_module, "sleep"),
             patch.object(common_module, "ARTIFACTS_DIR", self.dir / "artifacts"),
             patch.object(common_module, "client_for_repo", return_value=client),
@@ -1706,7 +1719,12 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         return output
 
     def _check_stopped_before_the_commit(
-        self, message: str, pr_bodies: tuple[str, ...] = _PR_BODIES, **kwargs: str
+        self,
+        message: str,
+        pr_bodies: tuple[str, ...] = _PR_BODIES,
+        *,
+        gates_passed: bool = False,
+        **kwargs: str,
     ) -> None:
         gates_json = self.dir / "gates.json"
         # An earlier round of this task passed its gates.
@@ -1723,8 +1741,10 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         )
         self.assertEqual(self._git_in_both_repos("ls-remote", "origin"), ["", ""])
         client.create_pr.assert_not_called()
-        self.assertFalse(gates_json.exists())
+        self.assertEqual(gates_json.exists(), gates_passed)
+        self._check_ended_by_gate(message)
 
+    def _check_ended_by_gate(self, message: str) -> None:
         events = self._events()
         self.assertNotIn("Committing", [e.get("body") for e in events])
         self.assertEqual(
@@ -1757,19 +1777,207 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         self.assertEqual(self._events()[-1]["status"], "completed")
         self.assertFalse((self.dir / "gates.json").exists())
 
-    def test_a_restart_between_two_commits_does_not_run_the_gates(self) -> None:
+    def _change_the_second_repo(self, *_args: object) -> None:
+        (self.dir / "workspace" / "repo-b" / "app.py").write_text("newer\n", "utf-8")
+
+    def test_a_tree_that_changes_after_the_tests_leaves_both_uncommitted(self) -> None:
+        with patch.object(
+            assignment_module,
+            "check_disclosure",
+            side_effect=self._change_the_second_repo,
+        ):
+            self._check_stopped_before_the_commit(
+                redgreen_module.UNTESTED_CHANGE, ("body", "body"), gates_passed=True
+            )
+
+    def test_an_error_in_the_tree_check_leaves_both_uncommitted(self) -> None:
+        with patch.object(
+            assignment_module, "check_tested_trees", side_effect=RuntimeError("boom")
+        ):
+            self._check_stopped_before_the_commit(
+                redgreen_module.TREE_CHECK_ERROR, ("body", "body"), gates_passed=True
+            )
+
+    def _agent_commits_everything(self) -> None:
+        self._git("add", "-A")
+        self._git("commit", "-q", "-m", "agent")
+
+    def _agent_commits_nothing(self) -> None:
+        self._git("commit", "-q", "--allow-empty", "-m", "agent")
+
+    def _check_an_agents_commit(
+        self, agent: Callable[[], None], *, last_implemented: bool = True
+    ) -> None:
+        self._process(
+            {"HARNESS_EXP_SECURITY": "true"},
+            ("body", "body"),
+            during_review=agent,
+            last_implemented=last_implemented,
+        )
+        self.assertEqual(
+            self._git_in_both_repos("log", "--all", "--format=%D %s"),
+            ["HEAD -> main seed", "HEAD -> main agent\n seed"],
+        )
+        self._check_ended_by_gate(redgreen_module.UNTESTED_CHANGE)
+
+    def test_an_agents_empty_commit_leaves_both_uncommitted(self) -> None:
+        self._check_an_agents_commit(self._agent_commits_nothing)
+
+    def test_an_agents_commit_of_the_whole_change_leaves_both_uncommitted(self) -> None:
+        self._check_an_agents_commit(self._agent_commits_everything)
+
+    def test_an_agents_commit_in_a_repo_that_the_output_lacks(self) -> None:
+        self._check_an_agents_commit(
+            self._agent_commits_everything, last_implemented=False
+        )
+
+    def _agents_commit_elsewhere(self) -> str:
+        """A commit that is on no branch. Returns its hash."""
+        return self._git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "agent")
+
+    def test_an_agents_branch_with_the_rounds_name_is_replaced(self) -> None:
+        self._process(
+            {"HARNESS_EXP_SECURITY": "true"},
+            ("body", "body"),
+            during_review=lambda: self._git(
+                "branch", "devbox/0efdad8a", self._agents_commit_elsewhere()
+            ),
+        )
+        self.assertEqual(
+            self._git_in_both_repos("log", "--all", "--format=%D %s"),
+            ["HEAD -> devbox/0efdad8a fix: thing\nmain seed"] * 2,
+        )
+        self.assertEqual(self._events()[-1]["status"], "completed")
+
+    def _stop_at_the_commit_of(self, name: str) -> None:
+        """Run the assignment in two repositories, up to the commit of this one."""
         commit_one_repo = common_module.commit_one_repo
 
-        def stop_at_repo_b(repo: Path, **kwargs) -> dict[str, str]:
-            if repo.name == "repo-b":
+        def stop(repo: Path, **kwargs) -> dict[str, str]:
+            if repo.name == name:
                 raise SystemExit(0)
             return commit_one_repo(repo, **kwargs)
 
         with (
-            patch.object(common_module, "commit_one_repo", stop_at_repo_b),
+            patch.object(common_module, "commit_one_repo", stop),
             self.assertRaises(SystemExit),
         ):
             self._process({"HARNESS_EXP_SECURITY": "true"}, ("body", "body"))
+
+    def _restart_without_new_tests(self) -> None:
+        with patch.object(redgreen_module, "_run", side_effect=AssertionError) as run:
+            self._process({"HARNESS_EXP_SECURITY": "true"}, ("body", "body"))
+        run.assert_not_called()
+
+    def _check_refused_after_a_restart(self, change: Callable[[], object]) -> None:
+        self._stop_at_the_commit_of("repo-a")
+        change()
+        self._restart_without_new_tests()
+        self.assertEqual(
+            self._git_in_both_repos("log", "--all", "--format=%D %s"),
+            ["HEAD -> main seed", "HEAD -> main seed"],
+        )
+        events = self._events()
+        [error] = [e for e in events if e["type"] == "agent_error"]
+        self.assertEqual(error["body"], redgreen_module.UNTESTED_CHANGE)
+        self.assertEqual(events[-1]["status"], "failed")
+
+    def test_a_restart_before_the_first_commit_compares_again(self) -> None:
+        self._check_refused_after_a_restart(self._change_the_second_repo)
+
+    def test_a_restart_after_the_gates_saves_no_start_commits(self) -> None:
+        self._check_refused_after_a_restart(lambda: self.start_commits.unlink())
+
+    def test_a_shutdown_while_the_change_is_compared(self) -> None:
+        """The killed `git add` leaves the index locked, after the gates have passed."""
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        signal.signal(signal.SIGTERM, daemon_module._on_sigterm)
+        stop = f"kill -TERM {os.getpid()}; sleep 5"
+
+        def stop_the_next_git_add(*_args: object) -> None:
+            info = self.repo / ".git" / "info"
+            info.mkdir(exist_ok=True)
+            (info / "attributes").write_text("app.py filter=stop\n", encoding="utf-8")
+            self._git("config", "filter.stop.clean", stop)
+            # Git runs the filter only when the file looks changed.
+            os.utime(self.repo / "app.py", (0, 0))
+
+        with (
+            patch.object(
+                assignment_module, "check_disclosure", side_effect=stop_the_next_git_add
+            ),
+            self.assertRaises(SystemExit),
+        ):
+            self._process({"HARNESS_EXP_SECURITY": "true"}, ("body", "body"))
+        self.assertTrue((self.dir / "gates.json").exists())
+        self.assertTrue((self.repo / ".git" / "index.lock").exists())
+        self._git("config", "--unset", "filter.stop.clean")
+
+        self._restart_without_new_tests()
+        self.assertEqual(
+            self._git_in_both_repos("log", "-1", "--format=%s"),
+            ["fix: thing", "fix: thing"],
+        )
+        self.assertEqual(self._events()[-1]["status"], "completed")
+
+    def test_a_restart_after_the_first_commit_refuses_only_the_second(self) -> None:
+        self._stop_at_the_commit_of("repo-b")
+        committed = self._git_in_both_repos("rev-parse", "HEAD")
+        self._change_the_second_repo()
+        self._restart_without_new_tests()
+
+        self.assertEqual(self._git_in_both_repos("rev-parse", "HEAD"), committed)
+        self.assertEqual(
+            self._git_in_both_repos("log", "-1", "--format=%s"), ["fix: thing", "seed"]
+        )
+        events = self._events()
+        self.assertEqual(events[-1]["status"], "partial_failure")
+        [response] = [e for e in events if e["type"] == "agent_response"]
+        self.assertIn(
+            "\n\nFailed:\n\n- repo-b (untested change)\n\nNot pushed:\n\n- repo-a",
+            response["body"],
+        )
+        self.assertNotIn("nothing was committed", response["body"])
+
+    def _process_with_publishing_on(self, **kwargs: Callable[[], object]) -> MagicMock:
+        with (
+            patch.object(git_module, "dry_run_publish_enabled", return_value=False),
+            patch.object(common_module, "dry_run_publish_enabled", return_value=False),
+        ):
+            return self._process({"HARNESS_EXP_SECURITY": "true"}, **kwargs)
+
+    def test_with_publishing_on_another_change_on_origin_is_refused(self) -> None:
+        def push() -> None:
+            branch = f"{self._agents_commit_elsewhere()}:refs/heads/devbox/0efdad8a"
+            self._git("push", "-q", "origin", branch)
+            self.on_origin = self._git("ls-remote", "origin")
+
+        client = self._process_with_publishing_on(during_review=push)
+        client.create_pr.assert_not_called()
+        self.assertIn("refs/heads/devbox/0efdad8a", self.on_origin)
+        self.assertEqual(self._git("ls-remote", "origin"), self.on_origin)
+        self.assertEqual(
+            self._git("log", "--all", "--format=%D %s"), "HEAD -> main seed"
+        )
+        events = self._events()
+        self.assertEqual(events[-1]["status"], "failed")
+        [error] = [e for e in events if e["type"] == "agent_error"]
+        self.assertTrue(
+            error["body"].endswith("\n\nFailed:\n\n- repo-a (untested change)")
+        )
+        self.assertNotIn("not the tested one", error["body"])
+
+    def test_with_publishing_on_the_tested_change_is_pushed(self) -> None:
+        client = self._process_with_publishing_on()
+        client.create_pr.assert_called_once()
+        self.assertEqual(
+            self._git("ls-remote", "--heads", "origin").split(),
+            [self._git("rev-parse", "HEAD"), "refs/heads/devbox/0efdad8a"],
+        )
+        self._check_committed_as_tested(self._git("rev-parse", "main"))
+
+    def test_a_restart_between_two_commits_does_not_run_the_gates(self) -> None:
+        self._stop_at_the_commit_of("repo-b")
         # With a quote now, so that gates that run again fail the round.
         self._process({"HARNESS_EXP_SECURITY": "true"}, self._PR_BODIES)
 
@@ -1841,17 +2049,15 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         )
         self._check_committed_as_tested(seed)
 
-    def test_a_restart_before_the_gates_have_passed_tests_the_new_commit(self) -> None:
-        _, origin_head = self._stop_and_restart(
+    def test_a_restart_before_the_gates_have_passed_does_not_sync(self) -> None:
+        seed, _ = self._stop_and_restart(
             {"HARNESS_EXP_SECURITY": "true"},
             (assignment_module, "check_disclosure"),
             file="other.py",
         )
-        self._check_committed_as_tested(origin_head)
+        self._check_committed_as_tested(seed)
 
-    def test_a_restart_brings_the_fix_back_before_the_sync(self) -> None:
-        # Stopped with the fix not in the files. The sync would then take a commit
-        # that the fix conflicts with.
+    def test_a_restart_brings_the_fix_back(self) -> None:
         seed, _ = self._stop_and_restart(
             {"HARNESS_EXP_SECURITY": "true"},
             (redgreen_module, "_run"),
@@ -1859,6 +2065,52 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
             file="app.py",
         )
         self._check_committed_as_tested(seed)
+
+    def test_a_restart_between_the_sync_and_the_start_commits_syncs(self) -> None:
+        # What an earlier assignment of this task saved does not count.
+        earlier = {"inbox_id": "inbox-r", "commits": {"repo-a": "0"}}
+        self.start_commits.write_text(json.dumps(earlier), encoding="utf-8")
+        _, origin_head = self._stop_and_restart(
+            {"HARNESS_EXP_SECURITY": "true"},
+            (assignment_module, "save_start_commits"),
+            file="other.py",
+        )
+        self._check_committed_as_tested(origin_head)
+
+    def _check_refused_after_a_restart_before_the_gates(
+        self, agent: Callable[[], object]
+    ) -> None:
+        def act_and_stop() -> None:
+            agent()
+            raise SystemExit
+
+        with self.assertRaises(SystemExit):
+            self._process({"HARNESS_EXP_SECURITY": "true"}, during_review=act_and_stop)
+        head = self._git("rev-parse", "HEAD")
+        self._process({"HARNESS_EXP_SECURITY": "true"})
+        self.assertEqual(self._git("rev-parse", "HEAD"), head)
+        self._check_ended_by_gate(redgreen_module.UNTESTED_CHANGE)
+
+    def test_an_agents_commit_that_is_on_origin_is_refused_after_a_restart(
+        self,
+    ) -> None:
+        def commit_and_push() -> None:
+            self._agent_commits_everything()
+            self._git("push", "-q", "origin", "HEAD:main")
+
+        self._check_refused_after_a_restart_before_the_gates(commit_and_push)
+
+    def test_an_agents_pull_is_refused_after_a_restart(self) -> None:
+        def pull() -> None:
+            self._origin_commits("other.py")
+            self._git("pull", "-q", "--ff-only", "origin", "main")
+
+        self._check_refused_after_a_restart_before_the_gates(pull)
+
+    def test_an_agents_checkout_is_refused_after_a_restart(self) -> None:
+        self._check_refused_after_a_restart_before_the_gates(
+            lambda: self._git("checkout", "-q", self._agents_commit_elsewhere())
+        )
 
     def test_an_error_while_bringing_the_fix_back_ends_the_round(self) -> None:
         with patch.object(
@@ -1875,11 +2127,17 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         )
 
     def test_without_the_flag_a_restart_syncs_and_no_test_runs(self) -> None:
-        _, origin_head = self._stop_and_restart(
-            {}, (common_module, "commit_one_repo"), file="other.py"
-        )
+        # As when the task had the flag and lost it.
+        saved = json.dumps({"inbox_id": "inbox-s", "commits": {}})
+        self.start_commits.write_text(saved, encoding="utf-8")
+        with patch.object(common_module, "tested_change") as tested_change:
+            _, origin_head = self._stop_and_restart(
+                {}, (common_module, "commit_one_repo"), file="other.py"
+            )
+        tested_change.assert_not_called()
         self.assertEqual(self._git("rev-parse", "HEAD^"), origin_head)
         self.assertFalse(self.redgreen_json.parent.exists())
+        self.assertEqual(self.start_commits.read_text(encoding="utf-8"), saved)
 
 
 class TestWhereTheTaskTextGoes(unittest.TestCase):
@@ -1957,6 +2215,7 @@ class TestWhereTheTaskTextGoes(unittest.TestCase):
         ):
             paths[name] = harness_dir / name
         paths["REDGREEN_JSON"] = harness_dir / "redgreen" / "record.json"
+        paths["START_COMMITS_JSON"] = harness_dir / "start-commits.json"
         self.implementation_json = paths["IMPLEMENTATION_JSON"]
         self.repos = [paths["WORKSPACE"] / name for name in self.IMPLEMENTATION]
         for repo in self.repos:

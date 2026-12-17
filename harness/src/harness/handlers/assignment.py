@@ -37,6 +37,7 @@ from harness.events import (
 )
 from harness.git import (
     CommitPublishError,
+    UntestedChangeError,
     git_dirty_paths,
     is_knowledge_path,
     refresh_changed_files,
@@ -74,8 +75,13 @@ from harness.security.gates import (
 )
 from harness.security.redgreen import (
     REDGREEN_CHECK_ERROR,
+    TREE_CHECK_ERROR,
     check_redgreen,
+    check_tested_trees,
+    remove_index_locks,
     restore_after_crash,
+    save_start_commits,
+    start_commits,
 )
 from harness.self_review import (
     review_run_notes,
@@ -422,13 +428,18 @@ def run_commit_stage(
             any_succeeded = True
         except CommitPublishError as e:
             print(f"error: {e}")
-            is_no_change = str(e).startswith("No working tree changes in ")
-            if not is_no_change:
+            if isinstance(e, UntestedChangeError):
+                pr_status = "untested_change"
+            elif str(e).startswith("No working tree changes in "):
+                pr_status = "no_changes"
+            else:
+                pr_status = "push_failed"
+            if pr_status != "no_changes":
                 any_failed = True
             repos_out.append({
                 "name": name,
                 "pr_url": None,
-                "pr_status": "no_changes" if is_no_change else "push_failed",
+                "pr_status": pr_status,
                 "branch": e.branch,
                 "commit_sha": e.commit_sha,
             })
@@ -472,9 +483,10 @@ def setup_workspace(
     # checkout to origin before planning reads any code. Best-effort per repo (see
     # sync_all_repos_from_origin); a transient sync failure must not fail the task.
     # Gated by HARNESS_SYNC_REPOS_BEFORE_PLANNING (default on) as a kill-switch, and
-    # by `sync_repos`: a change that has passed its gates stays on the tested commit.
+    # by `sync_repos`: in security mode a restart stays on the commits that the
+    # agents started from.
     if not sync_repos:
-        print("no repo sync: the change has passed its gates")
+        print("no repo sync: an agent may have run in this assignment")
     elif SYNC_REPOS_BEFORE_PLANNING:
         synced = sync_all_repos_from_origin(WORKSPACE)
         print(f"synced {len(synced)} repo(s) from origin before planning")
@@ -765,6 +777,8 @@ override anything in it.
   10 minutes.
 - An agent that fixes review findings cannot update the two fields. It must not
   rename or delete the regression tests, and the command must keep working.
+- Do not commit, pull or check out another commit: that fails the task. Leave the
+  change in the working tree: the harness commits it after its checks.
 </security_rules>"""
 
 
@@ -837,7 +851,7 @@ def _format_completion_body(
     failed_list = "\n".join(
         f"- {r.get('name')} ({str(r.get('pr_status', '')).replace('_', ' ')})"
         for r in summary_repos
-        if r.get("pr_status") in ("push_failed", "pr_failed")
+        if r.get("pr_status") in ("push_failed", "pr_failed", "untested_change")
     )
 
     if status == "partial_failure":
@@ -967,16 +981,19 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
             agent="deepagents",
         ) as root:
             try:
-                # True on a restart after this round's gates have passed. They do not
-                # run again: the commit stage may have run by then, and a gate that
-                # fails would say that nothing was committed. The repositories are
-                # not synced again either: the commit would have a tree that no
-                # test ran on.
+                # True on a restart after the tests and the disclosure check have
+                # passed. They do not run again: the commit stage may have run by
+                # then, and a gate that fails would say that nothing was committed.
+                # The repositories are not synced again either: the commit would
+                # have a tree that no test ran on.
                 gates_passed = security_mode_enabled() and (
                     _assignment_artifact_reusable(
                         GATES_JSON, inbox_id, _validate_mapping_artifact
                     )
                 )
+                if security_mode_enabled():
+                    # Also after the gates: a left-over lock would fail a good change.
+                    remove_index_locks()
                 if not gates_passed and stopped_by_gate(
                     state,
                     inbox_id,
@@ -985,9 +1002,15 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
                     error_message=REDGREEN_CHECK_ERROR,
                 ):
                     return
-                setup_workspace(
-                    task_key, run_id, full_task, sync_repos=not gates_passed
+                # In security mode agents run only once the start commits are saved.
+                # From then on HEAD must not move, so a restart does not sync. After the
+                # gates that holds also when the file is gone.
+                agents_ran = security_mode_enabled() and (
+                    gates_passed or start_commits(inbox_id) is not None
                 )
+                setup_workspace(task_key, run_id, full_task, sync_repos=not agents_ran)
+                if security_mode_enabled() and not agents_ran:
+                    save_start_commits(inbox_id)
 
                 # Planning self-skips only for same-inbox artifacts; a missing or
                 # mismatched stamp is stale reassignment state.
@@ -1198,6 +1221,17 @@ def process_assignment(entry: dict[str, Any], state: DaemonState) -> None:
                     ):
                         return
                     write_json(GATES_JSON, {"inbox_id": inbox_id})
+
+                # The last gate. It runs on every restart too: it runs no test, and
+                # passes when a repository is already committed.
+                if stopped_by_gate(
+                    state,
+                    inbox_id,
+                    target_id,
+                    lambda: check_tested_trees(plan_data, impl_data, inbox_id),
+                    error_message=TREE_CHECK_ERROR,
+                ):
+                    return
 
                 # Commit + PR — reconciliation makes re-entry idempotent; pr_opened
                 # is emitted only for repos not already recorded.

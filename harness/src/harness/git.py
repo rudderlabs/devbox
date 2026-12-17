@@ -17,7 +17,7 @@ import urllib.request
 from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from harness.cmd_runner import run_cmd, run_cmd_with_display_argv
 from harness.codehost import (
@@ -30,6 +30,7 @@ from harness.env_flags import (
     dry_run_publish_enabled,
     harness_branch_prefixes,
     knowledge_dir_relative_path,
+    security_mode_enabled,
 )
 from harness.paths import WORKSPACE
 from harness.plan_utils import (
@@ -38,6 +39,12 @@ from harness.plan_utils import (
     repo_checkout_path,
 )
 from harness.schemas import PlanRepo
+
+if TYPE_CHECKING:
+    from harness.security.redgreen import TestedChange
+
+# Options of `git` that keep the repository's hooks from running.
+HOOKS_OFF = ("-c", "core.hooksPath=/dev/null")
 
 # ── GitHub REST client ───────────────────────────────────────────────────────
 # Used for repo metadata lookups, branch collision checks, and PR creation.
@@ -61,6 +68,14 @@ class CommitPublishError(RuntimeError):
         super().__init__(message)
         self.branch = branch
         self.commit_sha = commit_sha
+
+
+class UntestedChangeError(CommitPublishError):
+    """Security mode: this is not the change that was tested, so it is neither
+    committed nor pushed."""
+
+    def __init__(self, branch: str) -> None:
+        super().__init__("The change is not the tested one", branch=branch)
 
 
 class GitHubClient:
@@ -480,6 +495,7 @@ def commit_one_repo(
     client: CodeHost,
     branch_name: str,
     commit_message: str,
+    tested: TestedChange | None = None,
 ) -> dict[str, str]:
     """Publish worktree changes as a native git commit on `branch_name`.
 
@@ -488,7 +504,13 @@ def commit_one_repo(
     all-or-nothing), so its SHA is reused and the local git work is skipped. If
     the branch exists only locally (crash after commit, before push), the
     existing branch is checked out and pushed.
+
+    In security mode only `tested` is committed, pushed or accepted as already
+    published, and everything is refused without it. A branch that exists only
+    locally is replaced by a new one from HEAD.
     """
+    if tested is None and security_mode_enabled():
+        raise UntestedChangeError(branch_name)
     owner, name = parse_owner_repo_from_git_remote(repo)
     try:
         current_branch = _git_current_branch(repo)
@@ -521,69 +543,60 @@ def commit_one_repo(
 
         existing_remote = client.get_ref_sha(owner, name, f"heads/{branch_name}")
     if existing_remote is not None:
+        if tested is not None and not tested.is_commit(existing_remote):
+            raise UntestedChangeError(branch_name)
         # Already published by a prior attempt — reuse, skip all git work.
         return {"commit_sha": existing_remote, "branch": branch_name, "base": pr_base}
 
-    if _git_local_branch_exists(repo, branch_name):
-        # Resuming onto a branch a prior attempt created. It may have crashed
-        # after `checkout -b` but before committing, leaving the real changes
-        # uncommitted — stage and commit them so we never push an empty branch.
+    git = ["git", "-C", str(repo)]
+    if tested is not None:
+        # Without the repository's hooks: they are code that could change the files
+        # or stop the push.
+        git += HOOKS_OFF
+
+    def run(step: str, *args: str, **kwargs: Any) -> None:
         try:
-            run_cmd(["git", "-C", str(repo), "checkout", branch_name], check=True)
+            run_cmd([*git, *args], check=True, **kwargs)
         except subprocess.CalledProcessError as e:
             detail = e.stderr.strip() or e.stdout.strip() or str(e)
             raise CommitPublishError(
-                f"git checkout failed for {repo}: {detail}", branch=branch_name
+                f"git {step} failed for {repo}: {detail}", branch=branch_name
             ) from e
-        try:
-            run_cmd(["git", "-C", str(repo), "add", "-A"], check=True)
-        except subprocess.CalledProcessError as e:
-            detail = e.stderr.strip() or e.stdout.strip() or str(e)
-            raise CommitPublishError(
-                f"git staging failed for {repo}: {detail}", branch=branch_name
-            ) from e
-        if _git_has_staged_changes(repo):
-            try:
-                run_cmd(
-                    ["git", "-C", str(repo), "commit", "-m", commit_message],
-                    check=True,
-                    env=commit_identity_env(repo),
-                )
-            except subprocess.CalledProcessError as e:
-                detail = e.stderr.strip() or e.stdout.strip() or str(e)
-                raise CommitPublishError(
-                    f"git commit failed for {repo}: {detail}", branch=branch_name
-                ) from e
+
+    # Resuming onto a branch a prior attempt created. It may have crashed after
+    # `checkout -b` but before committing, leaving the real changes uncommitted —
+    # stage and commit them so we never push an empty branch.
+    resuming = tested is None and _git_local_branch_exists(repo, branch_name)
+    # In security mode always from HEAD, which is compared with the tested change. An
+    # agent can have made a branch of this name, and its commits must not be used.
+    if resuming:
+        run("checkout", "checkout", branch_name)
     else:
-        try:
-            run_cmd(["git", "-C", str(repo), "checkout", "-b", branch_name], check=True)
-            run_cmd(["git", "-C", str(repo), "add", "-A"], check=True)
-        except subprocess.CalledProcessError as e:
-            detail = e.stderr.strip() or e.stdout.strip() or str(e)
-            raise CommitPublishError(
-                f"git staging failed for {repo}: {detail}",
-                branch=branch_name,
-            ) from e
+        run("staging", "checkout", "-b" if tested is None else "-B", branch_name)
+    run("staging", "add", "-A")
 
-        if not _git_has_staged_changes(repo):
-            raise CommitPublishError(
-                f"No working tree changes in {repo}", branch=branch_name
-            )
+    if tested is not None and not tested.is_checked_out():
+        raise UntestedChangeError(branch_name)
 
-        try:
-            run_cmd(
-                ["git", "-C", str(repo), "commit", "-m", commit_message],
-                check=True,
-                env=commit_identity_env(repo),
-            )
-        except subprocess.CalledProcessError as e:
-            detail = e.stderr.strip() or e.stdout.strip() or str(e)
-            raise CommitPublishError(
-                f"git commit failed for {repo}: {detail}",
-                branch=branch_name,
-            ) from e
+    if _git_has_staged_changes(repo):
+        env = commit_identity_env(repo)
+        if tested is None:
+            run("commit", "commit", "-m", commit_message, env=env)
+        else:
+            # Not as an argument, which is printed: the message can quote the ticket.
+            run("commit", "commit", "-F", "-", input_text=commit_message, env=env)
+    elif not resuming and (tested is None or _git_head_sha(repo) == tested.head):
+        # Otherwise HEAD can be the prior attempt's commit, which is pushed below.
+        raise CommitPublishError(
+            f"No working tree changes in {repo}", branch=branch_name
+        )
 
     commit_sha = _git_head_sha(repo)
+    if tested is not None and not tested.is_commit(commit_sha):
+        # Something staged a file after the comparison above. Take the commit back.
+        # If git cannot, the commit stays here, and a restart refuses it as well.
+        run_cmd([*git, "reset", "--soft", tested.head], check=False)
+        raise UntestedChangeError(branch_name)
 
     # Dry-run publish: commit locally but skip the push (no remote write). The
     # branch + commit still exist locally so the caller's PR-body assembly runs.
@@ -591,8 +604,12 @@ def commit_one_repo(
         print(f"DRY-RUN: skipping git push of {branch_name} for {repo}")
         return {"commit_sha": commit_sha, "branch": branch_name, "base": pr_base}
 
+    refspec = branch_name
+    if tested is not None:
+        # The compared commit by its hash: the branch can have moved since.
+        refspec = f"{commit_sha}:refs/heads/{branch_name}"
     push = run_cmd(
-        ["git", "-C", str(repo), "push", "-u", "origin", branch_name],
+        [*git, "push", "-u", "origin", refspec],
         check=False,
     )
     if push.returncode != 0:

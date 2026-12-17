@@ -25,7 +25,6 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
 from harness.daemon import _on_sigterm
-from harness.git import sync_all_repos_from_origin
 from harness.handlers.assignment import SECURITY_RULES
 from harness.security import redgreen
 from harness.security.gates import stopped_by_gate
@@ -38,6 +37,7 @@ from harness.security.redgreen import (
     RepoRecord,
     check_redgreen,
     load_record,
+    remove_index_locks,
     restore_after_crash,
 )
 from harness.util import write_json
@@ -71,17 +71,23 @@ def _entry(name: str = "repo-a", **fields: object) -> dict[str, Any]:
     }
 
 
-class TestRedGreen(unittest.TestCase):
+class SecurityRepoTestCase(unittest.TestCase):
+    """Repositories with a fix, and the gate that tests it."""
+
     def setUp(self) -> None:
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.origins = tmp / "origins"
         self.workspace = tmp / "workspace"
         self.workspace.mkdir()
         self.record_json = tmp / "redgreen" / "record.json"
+        self.start_commits = tmp / "start-commits.json"
         self.heads: dict[str, str] = {}
         self.trees: dict[str, str] = {}
         self.enterContext(patch.object(redgreen, "WORKSPACE", self.workspace))
         self.enterContext(patch.object(redgreen, "REDGREEN_JSON", self.record_json))
+        self.enterContext(
+            patch.object(redgreen, "START_COMMITS_JSON", self.start_commits)
+        )
         self.enterContext(patch.object(redgreen, "sleep"))
         self.enterContext(
             patch.dict(
@@ -182,6 +188,8 @@ class TestRedGreen(unittest.TestCase):
             self.assertEqual(_git(path, "write-tree"), self.trees[name])
             self.assertTrue((path / "ignored" / "dep").exists())
 
+
+class TestRedGreen(SecurityRepoTestCase):
     def _assert_no_background_process(self) -> None:
         beat = self.workspace / "beat"
         self.assertTrue(beat.exists())
@@ -395,6 +403,7 @@ class TestRedGreen(unittest.TestCase):
                 # What a git command that was killed leaves behind.
                 (path / ".git" / "index.lock").touch()
 
+                remove_index_locks()
                 restore_after_crash(INBOX)
                 self._assert_intact()
                 self.assertIsNone(self._check())
@@ -424,7 +433,7 @@ class TestRedGreen(unittest.TestCase):
                 # Git cannot read this one, which must not keep the others locked.
                 (self.workspace / "broken" / ".git").mkdir(parents=True, exist_ok=True)
 
-                restore_after_crash(INBOX)
+                remove_index_locks()
                 self.assertFalse((path / lock).exists())
                 self.assertIsNone(self._check(_entry(name)))
                 self._assert_intact(name)
@@ -612,29 +621,6 @@ class TestRedGreen(unittest.TestCase):
             self.assertEqual(self._runs(), 2)
             self._assert_intact()
 
-    def test_a_restart_that_syncs_to_a_new_commit_tests_again(self) -> None:
-        path = self._repo()
-        self._crash("_checkout_tree")
-        self._runs()
-        self._origin_commits("other.txt")
-        restore_after_crash(INBOX)
-        sync_all_repos_from_origin(self.workspace)
-
-        new_head = _git(self.origins / "repo-a", "rev-parse", "HEAD")
-        self._remember("repo-a")
-        self.assertEqual(self.heads["repo-a"], new_head)
-        # One more restart. The old tree would undo origin's commit.
-        restore_after_crash(INBOX)
-        self._assert_intact()
-
-        self.assertIsNone(self._check())
-        self.assertEqual(self._runs(), 2)
-        self._assert_intact()
-        self.assertEqual(self._recorded().head, new_head)
-        self.assertEqual(self._recorded().tree, self.trees["repo-a"])
-        for file, text in (("src.txt", "fixed\n"), ("other.txt", "from origin\n")):
-            self.assertEqual((path / file).read_text(encoding="utf-8"), text)
-
     def test_the_second_of_two_repos_fails(self) -> None:
         self._repo()
         self._repo("repo-b")
@@ -686,7 +672,7 @@ class TestRedGreen(unittest.TestCase):
             _git(nested, "clean", "-fdq")
         self.assertIsNone(self._check())
 
-    def test_the_agents_are_asked_for_the_two_fields(self) -> None:
+    def test_the_agents_are_told_what_the_gates_need(self) -> None:
         rules = " ".join(SECURITY_RULES.split())
         for text in (
             "Every repository that the change touches needs one",
@@ -694,6 +680,7 @@ class TestRedGreen(unittest.TestCase):
             "Keep the tests in files that hold no part of the fix",
             "Set `regression_test_command` to one shell command",
             f"at most {redgreen.RUN_TIMEOUT_SECONDS // 60} minutes",
+            "Do not commit, pull or check out another commit: that fails the task",
         ):
             self.assertIn(text, rules)
 

@@ -58,6 +58,10 @@ GATES_JSON = HARNESS_DIR / "gates.json"
 # Security mode only: the trees whose regression tests were run, and the results
 # (see security/redgreen.py). The output of each run is next to it.
 REDGREEN_JSON = HARNESS_DIR / "redgreen" / "record.json"
+# Security mode only: the commit that each repository was at before an agent ran. It
+# must still be there when its change is tested, so a pull by an agent fails the task
+# (see save_start_commits in security/redgreen.py).
+START_COMMITS_JSON = HARNESS_DIR / "start-commits.json"
 DISCUSSION_CONTEXT_JSON = HARNESS_DIR / "discussion-context.json"
 # Cached trusted-org member ids (numeric, immutable) used to filter which PR
 # comment authors may reach the agent prompt. Mirrors the control-plane trigger
