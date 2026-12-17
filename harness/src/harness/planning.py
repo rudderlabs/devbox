@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sys
 from collections.abc import Iterable, Sequence
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from pathlib import Path
 
 from langchain_core.language_models import BaseChatModel
@@ -20,6 +20,7 @@ from harness.deepagents.model import (
     build_model,
     resolve_model,
 )
+from harness.deepagents.usage_events import UsageEventsHandler
 from harness.env_flags import classifier_skip_orientation_enabled
 from harness.events import RoundEvents
 from harness.paths import PLAN_REVIEW_JSON, WORKSPACE
@@ -36,6 +37,7 @@ from harness.schemas import (
     PlanReviewOutput,
     RepoPlanOutput,
 )
+from harness.threads import ContextThreadPoolExecutor
 from harness.util import iso_now, write_json
 
 _CONFIDENCE_RANK = {"low": 0, "medium": 1, "high": 2}
@@ -114,8 +116,12 @@ def classify_repos(
         task_key=task_key,
         available_repos=available_repos,
     )
+    # Not a DeepAgentSession, so the usage handler is attached here by hand:
+    # without it this would be the one model call of a run with no
+    # `harness.model_usage` event.
+    usage_events = UsageEventsHandler(thread_id=f"classification:{task_key}")
     output = _retry.run_model_with_retries(
-        lambda: structured.invoke(prompt),
+        lambda: structured.invoke(prompt, config={"callbacks": [usage_events]}),
         max_retries=_retry.default_agent_max_retries(),
         label="repository classification",
     )
@@ -578,7 +584,7 @@ def run_planning(
                 middleware=plugin_prompt_middleware(plugin_prompt),
             )
 
-        with ThreadPoolExecutor(max_workers=max(1, len(sessions))) as executor:
+        with ContextThreadPoolExecutor(max_workers=max(1, len(sessions))) as executor:
             futures = {
                 executor.submit(
                     _run_repo_prompt_with_retries,
