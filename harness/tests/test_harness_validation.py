@@ -974,6 +974,8 @@ class TestReviewPromptGuidance(unittest.TestCase):
         self.assertIn("attacker-controllable entry point", security)
         code_quality = LENS_MANDATES["code-quality"]
         self.assertIn("structural problems with a concrete blast radius", code_quality)
+        standards_spec = " ".join(LENS_MANDATES["standards-spec"].split())
+        self.assertIn("a diff without one is a finding", standards_spec)
 
     def test_review_system_prompt_keeps_read_only_constraint(self) -> None:
         from harness.deepagents.agents.review import (

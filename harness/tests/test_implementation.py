@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -42,7 +44,12 @@ from harness.implementation import (
     unique_plan_repos,
 )
 from harness.plan_utils import knowledge_subpaths_for_repo
-from harness.schemas import Plan, PlanRepo, RepoImplementationOutput
+from harness.schemas import (
+    Plan,
+    PlanRepo,
+    RepoImplementationOutput,
+    SecurityRepoImplementationOutput,
+)
 from tests.progress_support import assert_agent_wired, round_events
 
 
@@ -611,6 +618,42 @@ class TestRunImplementation(unittest.TestCase):
             self.tmp / "implementation" / "inbox-1-repo-a.json", written_paths
         )
         self.assertIn(self.tmp / "implementation.json", written_paths)
+
+    @patch("harness.implementation.build_model")
+    @patch("harness.implementation.ImplementationAgent")
+    def test_only_security_mode_reports_the_regression_tests(
+        self, mock_agent: MagicMock, _mock_model: MagicMock
+    ) -> None:
+        session = mock_agent.return_value
+        session.progress_marker = None
+        session.has_prior_state = False
+        plan = self._plan([
+            {"name": "repo-a", "path": str(self.repo), "goal": "change"}
+        ])
+        fields = {"regression_tests": ["t.sh"], "regression_test_command": "sh t.sh"}
+        output = _repo_output(self.repo)
+        for flag, output_class, reported in (
+            ("false", RepoImplementationOutput, {}),
+            ("true", SecurityRepoImplementationOutput, fields),
+        ):
+            impl_out = self.tmp / flag / "implementation.json"
+            session.run.return_value = output_class(**output.model_dump(), **reported)
+            mock_agent.reset_mock()
+            # The second run is a restart, which reads the worker's marker.
+            for run in ("first run", "restart"):
+                with (
+                    self.subTest(run, flag=flag),
+                    patch.dict(os.environ, HARNESS_EXP_SECURITY=flag),
+                ):
+                    run_implementation(
+                        plan=plan, inbox_id="inbox-1", impl_out=impl_out, events=None
+                    )
+                    [repo] = json.loads(impl_out.read_text(encoding="utf-8"))["repos"]
+                    self.assertEqual(
+                        {key: repo[key] for key in fields if key in repo}, reported
+                    )
+            mock_agent.assert_called_once()
+            self.assertIs(mock_agent.call_args.kwargs["response_format"], output_class)
 
     @patch("harness.implementation.write_json")
     @patch("harness.implementation.build_model")

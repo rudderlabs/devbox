@@ -24,6 +24,7 @@ from harness.schemas import (
     RepoPlanOutput,
     RepoReviewFixOutput,
     ReviewLensOutput,
+    SecurityRepoImplementationOutput,
 )
 
 # Every Pydantic model passed through provider-native strict structured output
@@ -44,6 +45,7 @@ STRUCTURED_OUTPUT_MODELS = (
     RepoPlanOutput,
     RepoReviewFixOutput,
     ReviewLensOutput,
+    SecurityRepoImplementationOutput,
 )
 # Models that extend StrictOutputModel (planning and review stages); the
 # normalization they inherit is asserted directly.
@@ -215,6 +217,9 @@ class TestSchemas(unittest.TestCase):
         schema_properties = RepoImplementationOutput.model_json_schema()["properties"]
         self.assertNotIn("default", schema_properties["exercise_hint"])
         self.assertNotIn("default", schema_properties["feature_baseline"])
+        properties = SecurityRepoImplementationOutput.model_json_schema()["properties"]
+        self.assertNotIn("default", properties["regression_tests"])
+        self.assertNotIn("default", properties["regression_test_command"])
 
     def test_distillation_repo_response_summary_round_trips(self) -> None:
         repo = DistillationRepo.model_validate({

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import io
 import json
 import logging
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -44,6 +46,7 @@ from harness.schemas import (
     PlanReviewOutput,
     RepoImplementationOutput,
     RepoPlanOutput,
+    SecurityRepoImplementationOutput,
 )
 from harness.schemas.review import (
     MergedFindingsOutput,
@@ -51,6 +54,7 @@ from harness.schemas.review import (
     ReviewLensOutput,
 )
 from harness.security import gates as gates_module
+from harness.security import redgreen as redgreen_module
 
 
 class TestScanMaxSeq(unittest.TestCase):
@@ -1419,6 +1423,20 @@ def _review_data(unresolved: list[dict]) -> dict:
     return {**data, "unresolved_findings": unresolved}
 
 
+# A regression test that fails on a repository's seed, where app.py is "old", and
+# passes on its change. In a file that the change adds.
+_REGRESSION_TEST = "fix_test.sh"
+_REGRESSION_TEST_FIELDS = {
+    "regression_tests": [_REGRESSION_TEST],
+    "regression_test_command": f"sh {_REGRESSION_TEST}",
+}
+
+
+def _change_with_regression_test(repo: Path) -> None:
+    (repo / "app.py").write_text("new\n", encoding="utf-8")
+    (repo / _REGRESSION_TEST).write_text("grep -q new app.py\n", encoding="utf-8")
+
+
 # What the distillation of TestSecurityModePublishesNothing writes.
 _KNOWLEDGE_FILE = ".agents/knowledge/patterns.md"
 
@@ -1427,10 +1445,13 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
     """An assignment with the real commit stage and real git, in security mode and,
     for comparison, without the flag."""
 
-    setUp = TestProcessOneInboxFile.setUp
     tearDown = TestProcessOneInboxFile.tearDown
     _write_inbox = TestProcessOneInboxFile._write_inbox
     _events = TestProcessOneInboxFile._events
+
+    def setUp(self) -> None:
+        TestProcessOneInboxFile.setUp(self)
+        self.redgreen_json = self.dir / "redgreen" / "record.json"
 
     def _git(self, *args: str) -> str:
         return subprocess.run(
@@ -1456,10 +1477,14 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
         (self.repo / "app.py").write_text("old\n", encoding="utf-8")
         self._git("add", "-A")
         self._git("commit", "-q", "-m", "seed")
-        (self.repo / "app.py").write_text("new\n", encoding="utf-8")
+        _change_with_regression_test(self.repo)
 
     def _process(
-        self, settings: dict[str, str], pr_bodies: tuple[str, ...] = ("body",)
+        self,
+        settings: dict[str, str],
+        pr_bodies: tuple[str, ...] = ("body",),
+        *,
+        last_test_command: str = _REGRESSION_TEST_FIELDS["regression_test_command"],
     ) -> MagicMock:
         """Run the assignment with only these settings and a review that left
         findings. Returns the code host's client.
@@ -1480,7 +1505,9 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
                 "pr_title": "fix: thing",
                 "commit_message": "fix: thing",
                 "pr_body": pr_body,
+                **_REGRESSION_TEST_FIELDS,
             })
+        impl_data["repos"][-1]["regression_test_command"] = last_test_command
         plan_md = self.dir / "plan.md"
         plan_md.write_text("# Plan", encoding="utf-8")
         # Answers as a code host without the branch would, so a run that does
@@ -1511,13 +1538,18 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
 
         def distill(*_args, **_kwargs):
             knowledge = self.repo / _KNOWLEDGE_FILE
-            knowledge.parent.mkdir(parents=True)
+            knowledge.parent.mkdir(parents=True, exist_ok=True)
             knowledge.write_text("- What the ticket says.\n", encoding="utf-8")
 
         env = {k: v for k, v in os.environ.items() if not k.startswith("HARNESS_")}
         with (
             patch.dict(os.environ, env | settings, clear=True),
-            patch.object(assignment_module, "setup_workspace"),
+            # The real setup, so that a restart syncs the repositories with origin.
+            patch.object(assignment_module, "SYNC_REPOS_BEFORE_PLANNING", True),
+            patch.object(assignment_module, "HARNESS_DIR", self.dir),
+            patch.object(assignment_module, "MEMORY_DIR", self.dir / "memory"),
+            patch.object(assignment_module, "setup_git_signing"),
+            patch.object(assignment_module, "write_session"),
             patch.object(
                 assignment_module, "_run_planning_stage", return_value=plan_data
             ),
@@ -1533,6 +1565,9 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
             patch.object(assignment_module, "GATES_JSON", self.dir / "gates.json"),
             patch.object(assignment_module, "WORKSPACE", self.repo.parent),
             patch.object(common_module, "WORKSPACE", self.repo.parent),
+            patch.object(redgreen_module, "WORKSPACE", self.repo.parent),
+            patch.object(redgreen_module, "REDGREEN_JSON", self.redgreen_json),
+            patch.object(redgreen_module, "sleep"),
             patch.object(common_module, "ARTIFACTS_DIR", self.dir / "artifacts"),
             patch.object(common_module, "client_for_repo", return_value=client),
         ):
@@ -1670,14 +1705,17 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
             output.append(self._git(*args))
         return output
 
-    def _check_stopped_before_the_commit(self, message: str) -> None:
+    def _check_stopped_before_the_commit(
+        self, message: str, pr_bodies: tuple[str, ...] = _PR_BODIES, **kwargs: str
+    ) -> None:
         gates_json = self.dir / "gates.json"
         # An earlier round of this task passed its gates.
         gates_json.write_text('{"inbox_id": "inbox-r"}', encoding="utf-8")
-        client = self._process({"HARNESS_EXP_SECURITY": "true"}, self._PR_BODIES)
+        client = self._process({"HARNESS_EXP_SECURITY": "true"}, pr_bodies, **kwargs)
 
         self.assertEqual(
-            self._git_in_both_repos("status", "--short"), ["M app.py", "M app.py"]
+            self._git_in_both_repos("status", "--short"),
+            [f"M  app.py\nA  {_REGRESSION_TEST}"] * 2,
         )
         self.assertEqual(
             self._git_in_both_repos("log", "--all", "--format=%D %s"),
@@ -1705,6 +1743,13 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
             assignment_module, "check_disclosure", side_effect=RuntimeError("boom")
         ):
             self._check_stopped_before_the_commit(gates_module.DISCLOSURE_CHECK_ERROR)
+
+    def test_a_regression_test_in_the_second_repo_that_proves_nothing(self) -> None:
+        self._check_stopped_before_the_commit(
+            redgreen_module.TEST_PASSES_WITHOUT_FIX,
+            ("body", "body"),
+            last_test_command="true",
+        )
 
     def test_without_the_flag_a_quote_does_not_stop_the_pull_requests(self) -> None:
         client = self._process({}, self._PR_BODIES)
@@ -1741,6 +1786,101 @@ class TestSecurityModePublishesNothing(unittest.TestCase):
             [("agent_response", None), ("completed", "completed")],
         )
 
+    def _origin_commits(self, file: str) -> str:
+        """Origin gets a commit on top of this repository's. Returns its hash."""
+        clone = self.dir / "clone"
+        shutil.copytree(self.repo, clone)
+        git = functools.partial(self._git, "-C", str(clone))
+        git("reset", "-q", "--hard")
+        git("clean", "-fdq")
+        (clone / file).write_text("from origin\n", encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-q", "-m", "origin moved")
+        git("push", "-q", "origin", "HEAD:main")
+        return git("rev-parse", "HEAD")
+
+    def _stop_and_restart(
+        self, settings: dict[str, str], *stop_at: tuple[object, str], file: str
+    ) -> tuple[str, str]:
+        """Stop the assignment at a call of any of these functions. Then origin gets a
+        commit that touches `file`, and the assignment starts again and commits.
+
+        Returns the repository's commit and origin's from before the restart."""
+        with contextlib.ExitStack() as stack, self.assertRaises(SystemExit):
+            for module, name in stop_at:
+                stack.enter_context(patch.object(module, name, side_effect=SystemExit))
+            self._process(settings)
+        seed = self._git("rev-parse", "HEAD")
+        origin_head = self._origin_commits(file)
+        self._process(settings)
+        self.assertEqual(self._events()[-1]["status"], "completed")
+        self.assertEqual(self._git("log", "-1", "--format=%s"), "fix: thing")
+        self.assertEqual(self._git("show", "HEAD:app.py"), "new")
+        return seed, origin_head
+
+    def _check_committed_as_tested(self, parent: str) -> None:
+        self.assertEqual(self._git("rev-parse", "HEAD^"), parent)
+        record = redgreen_module.RedGreenRecord.model_validate_json(
+            self.redgreen_json.read_bytes()
+        )
+        self.assertEqual(
+            record.repos["repo-a"],
+            redgreen_module.RepoRecord(
+                head=parent,
+                tree=self._git("rev-parse", "HEAD^{tree}"),
+                red_exit_code=1,
+                green_exit_code=0,
+            ),
+        )
+
+    def test_a_restart_after_the_gates_commits_on_the_tested_commit(self) -> None:
+        seed, _ = self._stop_and_restart(
+            {"HARNESS_EXP_SECURITY": "true"},
+            (common_module, "commit_one_repo"),
+            file="other.py",
+        )
+        self._check_committed_as_tested(seed)
+
+    def test_a_restart_before_the_gates_have_passed_tests_the_new_commit(self) -> None:
+        _, origin_head = self._stop_and_restart(
+            {"HARNESS_EXP_SECURITY": "true"},
+            (assignment_module, "check_disclosure"),
+            file="other.py",
+        )
+        self._check_committed_as_tested(origin_head)
+
+    def test_a_restart_brings_the_fix_back_before_the_sync(self) -> None:
+        # Stopped with the fix not in the files. The sync would then take a commit
+        # that the fix conflicts with.
+        seed, _ = self._stop_and_restart(
+            {"HARNESS_EXP_SECURITY": "true"},
+            (redgreen_module, "_run"),
+            (redgreen_module, "_restore"),
+            file="app.py",
+        )
+        self._check_committed_as_tested(seed)
+
+    def test_an_error_while_bringing_the_fix_back_ends_the_round(self) -> None:
+        with patch.object(
+            assignment_module, "restore_after_crash", side_effect=RuntimeError("boom")
+        ):
+            self._process({"HARNESS_EXP_SECURITY": "true"})
+        # All events, so no stage ran.
+        self.assertEqual(
+            [(e["type"], e.get("body"), e.get("status")) for e in self._events()],
+            [
+                ("agent_error", redgreen_module.REDGREEN_CHECK_ERROR, None),
+                ("completed", None, "failed"),
+            ],
+        )
+
+    def test_without_the_flag_a_restart_syncs_and_no_test_runs(self) -> None:
+        _, origin_head = self._stop_and_restart(
+            {}, (common_module, "commit_one_repo"), file="other.py"
+        )
+        self.assertEqual(self._git("rev-parse", "HEAD^"), origin_head)
+        self.assertFalse(self.redgreen_json.parent.exists())
+
 
 class TestWhereTheTaskTextGoes(unittest.TestCase):
     """The briefs, traces and errors of an assignment in two repositories. Only
@@ -1771,6 +1911,12 @@ class TestWhereTheTaskTextGoes(unittest.TestCase):
             pr_body="body",
         )
         for name in ("repo-a", "repo-b")
+    }
+    SECURITY_IMPLEMENTATION: ClassVar[dict[str, object]] = {
+        name: SecurityRepoImplementationOutput(
+            **output.model_dump(), **_REGRESSION_TEST_FIELDS
+        )
+        for name, output in IMPLEMENTATION.items()
     }
     REVIEW: ClassVar[dict[str, object]] = {
         "repo-a/code-review": ReviewLensOutput(findings=[_FINDING]),
@@ -1810,10 +1956,17 @@ class TestWhereTheTaskTextGoes(unittest.TestCase):
             "GATES_JSON",
         ):
             paths[name] = harness_dir / name
-        for name in self.IMPLEMENTATION:
-            repo = paths["WORKSPACE"] / name
+        paths["REDGREEN_JSON"] = harness_dir / "redgreen" / "record.json"
+        self.implementation_json = paths["IMPLEMENTATION_JSON"]
+        self.repos = [paths["WORKSPACE"] / name for name in self.IMPLEMENTATION]
+        for repo in self.repos:
             subprocess.run(["git", "init", "-q", repo], check=True)
-            (repo / "app.py").write_text("new\n", encoding="utf-8")
+            (repo / "app.py").write_text("old\n", encoding="utf-8")
+            git = ["git", "-C", repo, "-c", "commit.gpgsign=false"]
+            git += ["-c", "user.name=t", "-c", "user.email=t@example.com"]
+            for args in (["add", "-A"], ["commit", "-q", "-m", "seed"]):
+                subprocess.run([*git, *args], check=True)
+            _change_with_regression_test(repo)
 
         env = {
             "HARNESS_LLM_API_KEY": "test",
@@ -1825,6 +1978,7 @@ class TestWhereTheTaskTextGoes(unittest.TestCase):
             patch.object(assignment_module, "setup_workspace"),
             patch.object(assignment_module, "run_distillation_stage"),
             patch.object(self_review_module, "_forget_thread"),
+            patch.object(redgreen_module, "sleep"),
             patch(
                 "harness.deepagents.retry.run_agent_with_retries",
                 side_effect=self._answer,
@@ -1835,6 +1989,7 @@ class TestWhereTheTaskTextGoes(unittest.TestCase):
             git_module,
             implementation_module,
             planning_module,
+            redgreen_module,
             self_review_module,
         ):
             patches += [
@@ -1848,14 +2003,14 @@ class TestWhereTheTaskTextGoes(unittest.TestCase):
 
     def _turn_on_security_mode(self) -> None:
         os.environ["HARNESS_EXP_SECURITY"] = "true"
-        self.answers |= self.SECURITY_REVIEW
+        self.answers |= self.SECURITY_IMPLEMENTATION | self.SECURITY_REVIEW
 
     def _answer(self, _build_agent, brief: str, *, label: str, **_kwargs):
         self.briefs.append((label, brief))
         answer = self.answers[label]
         if isinstance(answer, Exception):
             raise answer
-        return answer
+        return answer() if callable(answer) else answer
 
     def _process(self) -> None:
         f = self._write_inbox({
@@ -1898,7 +2053,7 @@ class TestWhereTheTaskTextGoes(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self._process()
         self.briefs.clear()
-        self.answers |= self.IMPLEMENTATION
+        self.answers |= self.SECURITY_IMPLEMENTATION
         self._process()
         self._check_briefs(
             self.IMPLEMENTATION | self.REVIEW | self.SECURITY_REVIEW, rules=1
@@ -1907,6 +2062,24 @@ class TestWhereTheTaskTextGoes(unittest.TestCase):
     def test_absent_without_the_flag(self) -> None:
         self._process()
         self._check_briefs(self.answers, rules=0)
+
+    def test_the_gate_gets_the_workers_regression_tests_after_a_review_fix(
+        self,
+    ) -> None:
+        def fix() -> RepoReviewFixOutput:
+            (self.repos[0] / "app.py").write_text("new, fixed\n", encoding="utf-8")
+            return RepoReviewFixOutput(summary="fixed")
+
+        self._turn_on_security_mode()
+        self.answers["repo-a/review-fix"] = fix
+        self._process()
+        self.assertEqual(self._events()[-1]["status"], "completed")
+        impl_data = json.loads(self.implementation_json.read_text(encoding="utf-8"))
+        repo = impl_data["repos"][0]
+        self.assertEqual(repo["summary"], "fixed")
+        self.assertEqual(
+            {key: repo[key] for key in _REGRESSION_TEST_FIELDS}, _REGRESSION_TEST_FIELDS
+        )
 
     def _trace(self) -> MagicMock:
         """Turn tracing on, with a mock in place of the Langfuse SDK."""

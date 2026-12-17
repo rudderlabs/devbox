@@ -76,6 +76,19 @@ class RepoImplementationOutput(ImplementationRepo):
     """Structured output returned by a single per-repo DeepAgents worker."""
 
 
+class SecurityRepoImplementationOutput(RepoImplementationOutput):
+    """The worker's output in security mode, which also names the regression test."""
+
+    regression_tests: list[str] = Field(
+        default_factory=list,
+        description="Regression test files, relative to the repository root.",
+    )
+    regression_test_command: str = Field(
+        default_factory=str,
+        description="Shell command that runs only those tests from the repository root.",
+    )
+
+
 class DistillationRepo(HarnessArtifact):
     repo: str
     memory_files_read: list[str] = Field(default_factory=list)

@@ -55,6 +55,9 @@ REVIEW_STATE_JSON = HARNESS_DIR / "review-state.json"
 # Security mode only: this assignment passed its gates (see process_assignment in
 # handlers/assignment.py).
 GATES_JSON = HARNESS_DIR / "gates.json"
+# Security mode only: the trees whose regression tests were run, and the results
+# (see security/redgreen.py). The output of each run is next to it.
+REDGREEN_JSON = HARNESS_DIR / "redgreen" / "record.json"
 DISCUSSION_CONTEXT_JSON = HARNESS_DIR / "discussion-context.json"
 # Cached trusted-org member ids (numeric, immutable) used to filter which PR
 # comment authors may reach the agent prompt. Mirrors the control-plane trigger
