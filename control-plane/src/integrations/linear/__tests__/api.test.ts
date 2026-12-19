@@ -296,9 +296,18 @@ describe("uploadIssueAttachment", () => {
 });
 
 describe("setIssueStarted", () => {
-  // The state cache is module-level, so every test uses its own team id.
-  function fakeClient(teamId: string, nodes: Array<{ id: string; position: number }>) {
-    const workflowStates = mock((_args: unknown) => Promise.resolve({ nodes }));
+  type State = { id: string; name: string; position: number };
+  function fakeClient(teamId: string, nodes: State[], nextPage: State[] = []) {
+    const workflowStates = mock((_args: unknown) =>
+      Promise.resolve({
+        nodes: [...nodes],
+        pageInfo: { hasNextPage: nextPage.length > 0 },
+        async fetchNext() {
+          this.nodes.push(...nextPage);
+          this.pageInfo.hasNextPage = false;
+        },
+      }),
+    );
     const updateIssue = mock((_id: string, _input: unknown) => Promise.resolve());
     const client = {
       issue: () => Promise.resolve({ team: Promise.resolve({ id: teamId }) }),
@@ -308,13 +317,14 @@ describe("setIssueStarted", () => {
     return { client: client as never, workflowStates, updateIssue };
   }
 
-  it("moves the issue to the team's first started state", async () => {
+  it("chooses In Progress even when Blocked comes first in the team's workflow", async () => {
     const f = fakeClient("team-first", [
-      { id: "s2", position: 2 },
-      { id: "s1", position: 1 },
+      { id: "blocked", name: "Blocked", position: 1 },
+      { id: "active", name: "In Progress", position: 2 },
+      { id: "review", name: "In Review", position: 3 },
     ]);
     await setIssueStarted(f.client, "issue-1");
-    expect(f.updateIssue.mock.calls).toEqual([["issue-1", { stateId: "s1" }]]);
+    expect(f.updateIssue.mock.calls).toEqual([["issue-1", { stateId: "active" }]]);
     expect(f.workflowStates.mock.calls).toEqual([
       [
         {
@@ -325,12 +335,46 @@ describe("setIssueStarted", () => {
     ]);
   });
 
-  it("caches the state per team", async () => {
-    const f = fakeClient("team-cache", [{ id: "s1", position: 1 }]);
+  it("ignores case and surrounding whitespace in the state name", async () => {
+    const f = fakeClient("team-case", [
+      { id: "review", name: "In Review", position: 1 },
+      { id: "active", name: " in PROGRESS ", position: 2 },
+    ]);
     await setIssueStarted(f.client, "issue-1");
+    expect(f.updateIssue.mock.calls).toEqual([["issue-1", { stateId: "active" }]]);
+  });
+
+  it("leaves the issue unchanged when no started state is named In Progress", async () => {
+    const f = fakeClient("team-custom", [
+      { id: "blocked", name: "Blocked", position: 1 },
+      { id: "review", name: "In Review", position: 2 },
+      { id: "qa", name: "QA In Progress", position: 3 },
+    ]);
+    await setIssueStarted(f.client, "issue-1");
+    expect(f.updateIssue).not.toHaveBeenCalled();
+  });
+
+  it("leaves the issue unchanged when a later page has another match", async () => {
+    const f = fakeClient(
+      "team-ambiguous",
+      [{ id: "first", name: "In Progress", position: 1 }],
+      [{ id: "second", name: "IN PROGRESS", position: 2 }],
+    );
+    await setIssueStarted(f.client, "issue-1");
+    expect(f.updateIssue).not.toHaveBeenCalled();
+  });
+
+  it("checks the latest workflow when a team renames a state", async () => {
+    const states = [{ id: "old", name: "In Progress", position: 1 }];
+    const f = fakeClient("team-renamed", states);
+    await setIssueStarted(f.client, "issue-1");
+    states[0] = { id: "old", name: "Blocked", position: 1 };
+    states.push({ id: "new", name: "In Progress", position: 2 });
     await setIssueStarted(f.client, "issue-2");
-    expect(f.workflowStates).toHaveBeenCalledTimes(1);
-    expect(f.updateIssue).toHaveBeenCalledTimes(2);
+    expect(f.updateIssue.mock.calls).toEqual([
+      ["issue-1", { stateId: "old" }],
+      ["issue-2", { stateId: "new" }],
+    ]);
   });
 
   it("throws when the team has no started state", async () => {
