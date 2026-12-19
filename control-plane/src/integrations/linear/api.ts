@@ -230,27 +230,25 @@ export async function getIssueSlackThread(
   }
 }
 
-// teamId → stateId of the team's first "started" workflow state. Workflow
-// states are stable per team, safe to cache for the process lifetime; on
-// upstream delete the updateIssue call 4xxs and the caller logs + moves on.
-const stateIdCache = new Map<string, string>();
-
 export async function setIssueStarted(client: LinearClient, issueId: string): Promise<void> {
   const issue = await client.issue(issueId);
   const team = await issue.team;
   if (!team) throw new Error(`Issue ${issueId} has no team`);
 
-  let stateId = stateIdCache.get(team.id);
-  if (!stateId) {
-    const states = await client.workflowStates({
-      filter: { team: { id: { eq: team.id } }, type: { eq: "started" } },
-      first: 50,
-    });
-    const first = [...states.nodes].sort((a, b) => a.position - b.position)[0];
-    if (!first) throw new Error(`No workflow state of type "started" for team ${team.id}`);
-    stateId = first.id;
-    stateIdCache.set(team.id, stateId);
+  // "Blocked" and "In Review" can also be started states. Check the current
+  // names on each provision because a team can rename a state without changing its ID.
+  const states = await client.workflowStates({
+    filter: { team: { id: { eq: team.id } }, type: { eq: "started" } },
+    first: 50,
+  });
+  while (states.pageInfo.hasNextPage) await states.fetchNext();
+  if (states.nodes.length === 0) {
+    throw new Error(`No workflow state of type "started" for team ${team.id}`);
   }
 
-  await client.updateIssue(issueId, { stateId });
+  const [inProgress, duplicate] = states.nodes.filter(
+    (state) => state.name.trim().toLowerCase() === "in progress",
+  );
+  if (!inProgress || duplicate) return;
+  await client.updateIssue(issueId, { stateId: inProgress.id });
 }

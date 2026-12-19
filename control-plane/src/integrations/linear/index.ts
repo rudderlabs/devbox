@@ -112,11 +112,8 @@ export class LinearIntegration implements Integration {
     }
   }
 
-  // A fresh provision: moves the issue to its team's started state, then shows
-  // "Provisioning" on the session. Each is best-effort; a team without a
-  // started state still gets the action. A retried provision repeats both:
-  // the move sets the same state again, and the session shows "Provisioning"
-  // once per attempt.
+  // Each provision attempt tries to move the issue to In Progress. The
+  // session still shows "Provisioning" if the move is skipped or fails.
   async onTaskStarted(ctx: HookCtx, task: Task, target: ReplyTarget): Promise<void> {
     const client = await this.client(ctx.signal);
     await setIssueStarted(client, task.externalId).catch((err: unknown) => {

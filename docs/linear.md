@@ -7,9 +7,11 @@ with a Linear app that belongs to one devbox deployment: the local stack
 ## What you get
 
 - **Delegate an issue** to the agent, or **@mention** it on an issue, and it
-  starts a task, as `bun run devbox create` does. It moves the issue to the
-  team's first "started" state, posts its progress to the agent session and
-  opens a draft pull request.
+  starts a task, as `bun run devbox create` does. DevBox moves the issue to
+  **In Progress** if exactly one state in the team's "started" category has
+  that name, ignoring case and surrounding whitespace. Otherwise the issue
+  keeps its current status. In either case, DevBox posts progress to the
+  agent session and opens a draft pull request.
 - **Follow-ups** you write in the agent session reach the task, like
   `bun run devbox send`.
 - Stopping a session from Linear is not supported yet: the agent answers that
