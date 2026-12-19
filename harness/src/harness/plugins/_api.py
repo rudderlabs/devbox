@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, ClassVar
 
 # Raised only when a hook or a context member is removed or changes meaning.
@@ -124,6 +125,19 @@ HOOKS: dict[str, HookSpec] = {
             "opened for, or None. No agent runs."
         ),
     ),
+    # Called only through ``call_security_poc``.
+    "security_poc": HookSpec(
+        params=("ctx", "phase", "task", "repos"),
+        # A session start, a build and up to three tries at the PoC.
+        budget_seconds=3600.0,
+        summary=(
+            "Experimental: can change without a new API version. In security "
+            "mode only, where no other hook runs. Tries the ticket's proof of "
+            "concept on the repositories. phase is before, without the change, "
+            "or after, with it. task is the task's text, and repos a tuple of "
+            "PocRepo. Returns exploited or refused; anything else is a failure."
+        ),
+    ),
 }
 
 
@@ -152,6 +166,20 @@ class TaskInfo:
     task_key: str
     inbox_id: str
     run_id: str
+
+
+@dataclass(frozen=True)
+class PocRepo:
+    """One repository the security_poc hook tries the proof of concept on.
+
+    ``base_sha`` is the commit without the change. ``tree`` is the git tree
+    with the whole change, or ``None`` in the ``before`` phase.
+    """
+
+    name: str
+    path: Path
+    base_sha: str
+    tree: str | None = None
 
 
 @dataclass(frozen=True)

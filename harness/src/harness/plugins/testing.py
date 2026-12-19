@@ -17,6 +17,11 @@ that stands in for the model:
         return {"suites": ["unit"]}
 
     registry = registry_for([MyPlugin], root=tmp_path, agents=answer)
+
+The ``security_poc`` hook is tested with ``call_security_poc``, the harness's
+own call, which returns the verdict, or None for every failure. It calls the
+hook only with ``HARNESS_EXP_SECURITY=true`` in ``os.environ``; ``env`` above
+does not set it.
 """
 
 from __future__ import annotations
@@ -35,8 +40,9 @@ from harness.plugins._registry import (
     name_error,
     settings_overlaps,
 )
+from harness.plugins._security_poc import call_security_poc
 
-__all__ = ["AgentRequest", "registry_for"]
+__all__ = ["AgentRequest", "call_security_poc", "registry_for"]
 
 
 def _no_agents(request: AgentRequest) -> Any:

@@ -184,8 +184,8 @@ class PluginContext:
     log: logging.Logger
     # The assignment a stage hook runs for. None in daemon_start.
     task: TaskInfo | None = None
-    # Where ``say`` posts. None outside a round, and for a task whose source
-    # shows no progress messages.
+    # Where ``say`` posts. None outside a round, in security_poc, and for a
+    # task whose source shows no progress messages.
     _events: RoundEvents | None = field(default=None, repr=False)
     # What runs a ``run_agent`` call. None is the harness's own runner; a
     # test gives one that answers without a model.
@@ -233,7 +233,7 @@ class PluginContext:
         settings, retries and logs. It gets ``prompt`` as its task and
         ``system_prompt`` as its instructions. It works until it answers, and
         the harness waits for it: the time an agent takes does not count
-        against the hook's budget.
+        against the hook's budget, except in ``security_poc``.
 
         ``name`` names the agent within the plugin: a plain file name, and a
         different one for each agent the plugin runs in one round.
@@ -328,9 +328,10 @@ class PluginContext:
     def say(self, text: str) -> None:
         """Post a short progress line where the task's person follows it.
 
-        Best-effort: it does nothing in daemon_start or when the task's source
-        shows no progress, and it never raises. Write it as the agent would,
-        in the first person, about the work and not about how it is run.
+        Best-effort: it does nothing in daemon_start, in security_poc or when
+        the task's source shows no progress, and it never raises. Write it as
+        the agent would, in the first person, about the work and not about how
+        it is run.
         """
         if self._events is None or not text.strip():
             return

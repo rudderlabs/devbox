@@ -28,6 +28,7 @@ from harness.plugins import (
     PrSection,
     RoundPlugins,
     TaskInfo,
+    call_security_poc,
     hook,
     round_plugins,
 )
@@ -683,6 +684,14 @@ class TestSecurityMode(StageTestCase):
         plugins.before_planning("Do the thing")
         plugins.before_implementation(_plan())
         plugins.followup_start("comment")
+        # _plugin_with_every_hook returns no verdict, so this is always None.
+        call_security_poc(
+            self.registry,
+            phase="before",
+            task="Do the thing",
+            repos=[],
+            info=plugins.task,
+        )
         return [
             plugins.after_planning(_plan()),
             plugins.after_implementation(_plan(), _impl()),
@@ -691,23 +700,23 @@ class TestSecurityMode(StageTestCase):
             plugins.preview_wake("resume", None),
         ]
 
-    def test_no_hook_is_called_and_no_saved_result_is_used(self) -> None:
+    def test_only_security_poc_is_called_and_no_saved_result_is_used(self) -> None:
         calls: list[str] = []
         self.registry = registry_for([_plugin_with_every_hook(calls)], root=self.root)
         nothing_added = [_plan(), _impl(), _impl(), None, 0]
 
-        # Without the flag each hook runs, and the results are saved. A new
-        # hook fails here until it is called above.
+        # Without the flag each other hook runs, and the results are saved. A
+        # new hook fails here until it is called above.
         for result, unchanged in zip(
             self._call_every_hook(), nothing_added, strict=True
         ):
             self.assertNotEqual(result, unchanged)
-        self.assertCountEqual(calls, HOOKS)
+        self.assertCountEqual(calls, HOOKS.keys() - {"security_poc"})
 
         calls.clear()
         with patch.dict(os.environ, {"HARNESS_EXP_SECURITY": "true"}):
             self.assertEqual(self._call_every_hook(), nothing_added)
-        self.assertEqual(calls, [])
+        self.assertEqual(calls, ["security_poc"])
 
 
 class TestAssignmentWiring(StageTestCase):
