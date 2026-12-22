@@ -820,7 +820,7 @@ These are the `HARNESS_*` variables worth knowing. The control plane forwards th
 | `HARNESS_REVIEW_ENABLED` | `true` | `false` skips the agent's review of its own change. |
 | `HARNESS_DISTILLATION_ENABLED` | `true` | Non-empty values other than `1`, `true`, `yes`, or `on` skip assignment and follow-up knowledge distillation. Empty counts as unset and keeps the default. |
 | `HARNESS_REPO_KNOWLEDGE_DIR` | `.agents/knowledge` | Repository-relative directory used to read, write, and publish knowledge at repo and component scope. It must be non-empty and below the scope root; absolute paths, `.`, `..` segments, and backslashes fail the task when the first agent that reads repository knowledge starts. The directory may be a symlink to another directory inside the repository; one that resolves outside the repository, or to the repo or component root itself, is ignored with a log line. |
-| `HARNESS_REVIEW_MAX_ITERATIONS` | `2` | The most review-then-fix passes. `1` reviews without fixing. |
+| `HARNESS_REVIEW_MAX_ITERATIONS` | `2` | The most review passes. A fix pass follows each one. After the last review it takes only critical and high findings, and no review checks its fixes. `1` reviews without fixing. |
 | `HARNESS_REVIEW_MAX_PARALLEL_LENSES` | `6` | The most review agents that run at once. |
 | `HARNESS_SYNC_REPOS_BEFORE_PLANNING` | `true` | `false` skips fetching the latest commits before planning. |
 | `HARNESS_POLL_INTERVAL_SECONDS` | `1.0` | How often the harness checks its inbox. |
