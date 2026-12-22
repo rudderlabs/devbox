@@ -792,9 +792,13 @@ def _format_completion_body(
     """Build the user-facing completion message for an completed event.
 
     A headline for `status`, then whichever of these are not empty: a "Planned /
-    Done" recap of the repos with an opened PR (the plan.json repo `goal` and
-    the implementation.json repo `summary`, matched by repo name), the failed
-    repos, the repos a dry-run publish left unpushed, and the opened PRs.
+    Done" recap of the repos with an opened PR and of the repos left without a
+    change (the plan.json repo `goal` and the implementation.json repo
+    `summary`, matched by repo name), the failed repos, the repos a dry-run
+    publish left unpushed, the repos with nothing to commit, and the opened
+    PRs. A repo left without a change opens no PR, so its recap is the one
+    place the person can read why. When the run named no repo at all, a line
+    says so.
     In security mode the recap covers every repo, and lists each one's
     unresolved review findings, which its PR body leaves out. The notes about
     the review run follow it.
@@ -813,12 +817,16 @@ def _format_completion_body(
         if isinstance(r, dict) and isinstance(r.get("name"), str)
     }
     opened = [r for r in summary_repos if r.get("pr_status") == "opened"]
+    unchanged = [r for r in summary_repos if r.get("pr_status") == "no_changes"]
+    recapped = [
+        r for r in summary_repos if r.get("pr_status") in ("opened", "no_changes")
+    ]
 
     security_mode = security_mode_enabled()
     findings = review_data["unresolved_findings"] if security_mode else []
 
     blocks: list[str] = []
-    for repo in summary_repos if security_mode else opened:
+    for repo in summary_repos if security_mode else recapped:
         name = repo.get("name")
         lines: list[str] = []
         # plan.json repos carry `goal` (the planned intent); implementation.json
@@ -848,6 +856,7 @@ def _format_completion_body(
     pr_list = "\n".join(f"- [{r['name']}]({r['pr_url']})" for r in opened)
     not_pushed = [r for r in summary_repos if r.get("pr_status") == "not_pushed"]
     not_pushed_list = "\n".join(f"- {r.get('name')}" for r in not_pushed)
+    unchanged_list = "\n".join(f"- {r.get('name')}" for r in unchanged)
     failed_list = "\n".join(
         f"- {r.get('name')} ({str(r.get('pr_status', '')).replace('_', ' ')})"
         for r in summary_repos
@@ -872,6 +881,10 @@ def _format_completion_body(
         parts.append(f"Failed:\n\n{failed_list}")
     if not_pushed_list:
         parts.append(f"Not pushed:\n\n{not_pushed_list}")
+    if unchanged_list:
+        parts.append(f"No changes to commit:\n\n{unchanged_list}")
+    if not summary_repos:
+        parts.append("The run named no repository to change.")
     if pr_list:
         parts.append(f"**Pull requests:**\n\n{pr_list}")
     return "\n\n".join(parts)
