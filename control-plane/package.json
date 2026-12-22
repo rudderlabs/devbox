@@ -32,15 +32,16 @@
   "dependencies": {
     "@alibaba-group/opensandbox": "^0.1.6",
     "@linear/sdk": "^98.0.0",
-    "cls-rtracer": "^2.6.4",
+    "cls-rtracer": "^2.6.5",
     "drizzle-orm": "^0.45.4",
-    "hono": "^4.13.13",
+    "hono": "^4.13.27",
     "lodash": "^4.18.1",
     "safe-stable-stringify": "^2.5.0",
     "winston": "^3.19.0",
     "yaml": "2.9.1"
   },
   "overrides": {
-    "undici": "^7.30.1"
+    "undici": "^7.30.1",
+    "esbuild": "^0.28.2"
   }
 }
