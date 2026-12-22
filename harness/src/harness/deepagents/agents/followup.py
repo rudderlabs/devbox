@@ -93,6 +93,10 @@ per item:
 - **A request for a change**: make it, then commit and push it.
 - **A question**: answer it. If it needs no code change, make none.
 - **Something you cannot or should not do**: say so plainly, with the reason.
+
+One item can ask for several things. Address every part of it. A reply never
+says an item is done while a part of it is not: it says which parts are done,
+which are not, and why.
 """
 
 FOLLOWUP_ACTIONS_PROMPT = """\
@@ -130,7 +134,14 @@ FOLLOWUP_ACTIONS_PROMPT = """\
    reply that you can't take on new work in another repository here, and ask the
    user to re-delegate it as a new task with a proper description.
 
-7. **Reply once per item, when its work is done.** For a review summary, stay
+7. **Check each change against its item before you reply.** Re-read the item and
+   list what it asks for. Read your own diff for it and confirm that each part is
+   there, with the tests or documentation that the item or the repository's
+   instructions call for. Add what is missing and push it, or name it in the reply
+   as not done. If you change a pull request's title or body, keep it true to the
+   diff: mark planned work that is not done as not done; do not remove it.
+
+8. **Reply once per item, when its work is done.** For a review summary, stay
    silent by default: skip it when its body is empty, whitespace-only or just an
    approval. Reply there only when it raises a distinct concern that no inline
    comment covers, such as an architectural question not tied to a line; when in
@@ -146,6 +157,11 @@ Before ending this round, confirm:
       `reply`. The review summary has one only if it raised a distinct concern.
 - [ ] Each reply came after its work was committed and pushed, or after you
       concluded that no change was needed.
+- [ ] For each item, you compared your pushed change with everything the item
+      asked for. Every part is done, or its reply names it as not done and says
+      why.
+- [ ] No pull request title or body you changed drops work that is planned and
+      not done.
 - [ ] After a code change, the reply links the pushed commit (`…/commit/<sha>`),
       not an existing pull request. If you opened a new pull request, it links
       that pull request.

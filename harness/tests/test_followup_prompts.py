@@ -73,6 +73,24 @@ class TestFollowUpPrompts(unittest.TestCase):
         self.assertIn("`reply`", fa.FOLLOWUP_CHECKLIST_PROMPT)
         self.assertIn("`reply`", fa.CI_CHECKLIST_PROMPT)
 
+    def test_followup_round_checks_its_change_against_the_request(self) -> None:
+        # A reply that says "done" for a half-done item is the failure this
+        # guards against, so the rule is in all three parts of the prompt.
+        self.assertIn(
+            "A reply never\nsays an item is done while a part of it is not",
+            fa.FOLLOWUP_OBJECTIVE_PROMPT,
+        )
+        self.assertIn(
+            "**Check each change against its item before you reply.**",
+            fa.FOLLOWUP_ACTIONS_PROMPT,
+        )
+        self.assertIn("its reply names it as not done", fa.FOLLOWUP_CHECKLIST_PROMPT)
+        # The reply stays the last step.
+        self.assertLess(
+            fa.FOLLOWUP_ACTIONS_PROMPT.index("Check each change against its item"),
+            fa.FOLLOWUP_ACTIONS_PROMPT.index("**Reply once per item"),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
