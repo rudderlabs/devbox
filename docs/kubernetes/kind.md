@@ -9,7 +9,7 @@ your machine only: the storage driver keeps volumes on the one node.
 - Docker, running.
 - kind v0.24 or newer. Its default network, kindnet, enforces NetworkPolicy
   from v0.24.
-- `kubectl`, Helm 3.14 or newer, Bun 1.4.4 or newer, `git` and `make`.
+- `kubectl`, Helm 3.14 or newer, Bun 1.4.5 or newer, `git` and `make`.
 - A `devbox.config.json` with `repos` and `llm`
   ([configuration.md](../configuration.md#devboxconfigjson)).
 - `GITHUB_TOKEN` (or `gh` logged in) and a non-empty `LLM_API_KEY`, as for

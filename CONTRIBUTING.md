@@ -46,7 +46,7 @@ make lint
 
 ### `control-plane/` (Bun)
 
-Needs Bun 1.4.4 or newer. Some tests need a Postgres 18 database. They read its
+Needs Bun 1.4.5 or newer. Some tests need a Postgres 18 database. They read its
 URL from `TEST_DATABASE_URL`, and default to
 `postgres://devbox:devbox@localhost:5432/devbox`.
 

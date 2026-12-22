@@ -64,7 +64,7 @@ About 15 minutes, most of it the first image build. The steps assume macOS; see 
 
 **You need:** [Docker Desktop](https://www.docker.com/products/docker-desktop/)
 with 8 GB of memory for Docker (Compose 2.13 or newer),
-[Bun](https://bun.sh) 1.4.4 or newer, `make`, `openssl`, a GitHub token or
+[Bun](https://bun.sh) 1.4.5 or newer, `make`, `openssl`, a GitHub token or
 `gh` logged in, and an OpenAI or Anthropic API key.
 
 > [!TIP]

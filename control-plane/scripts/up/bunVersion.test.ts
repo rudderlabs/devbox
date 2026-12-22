@@ -8,8 +8,8 @@ describe("bunVersionError", () => {
   });
 
   test("refuses an older version and names the minimum", () => {
-    expect(bunVersionError("1.4.3")).toBe(
-      `Bun 1.4.3 is too old: devbox needs ${MIN_BUN} or newer (bun upgrade, or brew upgrade bun)`,
+    expect(bunVersionError("1.4.4")).toBe(
+      `Bun 1.4.4 is too old: devbox needs ${MIN_BUN} or newer (bun upgrade, or brew upgrade bun)`,
     );
   });
 });
