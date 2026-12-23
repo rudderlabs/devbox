@@ -6,7 +6,7 @@ runs on Docker Compose or on a local kind cluster.
 ## 1. Check what the user has
 
 - Docker running, with about 8 GB of memory for it; Docker Compose 2.13 or
-  newer; Bun 1.4.4 or newer; `make` and `openssl`.
+  newer; Bun 1.4.5 or newer; `make` and `openssl`.
 - For kind as well: kind 0.24 or newer, `kubectl`, Helm 3.14 or newer, `git`,
   and about 30 GB of free disk.
 - A GitHub token that can push to the repos and open pull requests in them:

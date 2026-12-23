@@ -13,7 +13,7 @@ Stack: Bun, [Hono](https://hono.dev), Drizzle with Postgres 18, Biome.
 
 ## Build and test
 
-Needs Bun 1.4.4 or newer. Run from this directory:
+Needs Bun 1.4.5 or newer. Run from this directory:
 
 ```bash
 bun install

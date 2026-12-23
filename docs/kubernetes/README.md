@@ -76,7 +76,7 @@ On your machine you need:
 
 - `kubectl`, with a context for the cluster.
 - Helm 3.14 or newer. Helm 4 is supported.
-- Bun 1.4.4 or newer.
+- Bun 1.4.5 or newer.
 - A clone of this repo. The installer and the CLI run from it.
 
 ## Install with the installer
