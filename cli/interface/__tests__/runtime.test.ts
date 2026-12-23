@@ -6,15 +6,15 @@ import { bunVersionWarning, MIN_BUN_VERSION } from "../runtime";
 describe("bunVersionWarning", () => {
   it("warns below the minimum, with the versions", () => {
     expect(bunVersionWarning("1.2.20")).toBe(
-      "devbox: Bun 1.2.20 is older than 1.4.4, the version devbox is built and tested with; upgrade with `bun upgrade`.",
+      "devbox: Bun 1.2.20 is older than 1.4.5, the version devbox is built and tested with; upgrade with `bun upgrade`.",
     );
   });
 
-  it.each(["1.3.14", "1.4.3"])("warns on %s, which lacks the 1.4.4 fixes", (version) => {
-    expect(bunVersionWarning(version)).toContain(`Bun ${version} is older than 1.4.4`);
+  it.each(["1.3.14", "1.4.4"])("warns on %s, which lacks the 1.4.5 fixes", (version) => {
+    expect(bunVersionWarning(version)).toContain(`Bun ${version} is older than 1.4.5`);
   });
 
-  it.each(["1.4.4", "1.4.5", "1.5.0"])("is silent on %s", (version) => {
+  it.each(["1.4.5", "1.4.6", "1.5.0"])("is silent on %s", (version) => {
     expect(bunVersionWarning(version)).toBeUndefined();
   });
 

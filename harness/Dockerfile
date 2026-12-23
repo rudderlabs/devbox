@@ -102,14 +102,14 @@ RUN ARCH="$(dpkg --print-architecture)" \
     && corepack prepare pnpm@10 --activate \
     && npm cache clean --force
 
-# Bun v1.4.4 (pinned, checksum-verified against the release's signed SHASUMS256.txt).
+# Bun v1.4.5 (pinned, checksum-verified against the release's signed SHASUMS256.txt).
 RUN ARCH="$(dpkg --print-architecture)" \
     && case "${ARCH}" in \
-        amd64) BUN_ARCH="x64"; BUN_SHA="bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c" ;; \
-        arm64) BUN_ARCH="aarch64"; BUN_SHA="baa6bb36f51d6e58561e02bbea825038a9df454f673d6d776e8bbf86f8c7850e" ;; \
+        amd64) BUN_ARCH="x64"; BUN_SHA="94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb" ;; \
+        arm64) BUN_ARCH="aarch64"; BUN_SHA="18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84" ;; \
         *) echo "Unsupported architecture: ${ARCH}" >&2; exit 1 ;; \
     esac \
-    && BUN_VERSION="1.4.4" \
+    && BUN_VERSION="1.4.5" \
     && BUN_ZIP="bun-linux-${BUN_ARCH}.zip" \
     && curl -fsSL "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/${BUN_ZIP}" \
         -o "/tmp/${BUN_ZIP}" \
