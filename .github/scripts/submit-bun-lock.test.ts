@@ -91,18 +91,35 @@ describe("resolvePackages", () => {
     expect(resolved["pkg:npm/lost@1.0.0"]?.scope).toBe("runtime");
   });
 
-  test("allows an absent optional or peer dependency", () => {
-    const info = { optionalDependencies: { mac: "1" }, peerDependencies: { peer: "1" } };
+  test("allows an absent optional dependency or optional peer", () => {
+    const info = {
+      optionalDependencies: { mac: "1" },
+      peerDependencies: { peer: "1" },
+      optionalPeers: ["peer"],
+    };
     const resolved = resolvePackages(
       lock({ "": { dependencies: { app: "1" } } }, { app: ["app@1.0.0", "", info, ""] }),
     );
     expect(resolved["pkg:npm/app@1.0.0"]?.dependencies).toEqual([]);
   });
 
-  test("fails on a missing required dependency", () => {
-    expect(() => resolvePackages(lock({ "": { dependencies: { gone: "1" } } }, {}))).toThrow(
-      'no package for "gone"',
-    );
+  test.each([
+    { kind: "dependency", info: { dependencies: { gone: "1" } } },
+    { kind: "peer", info: { peerDependencies: { gone: "1" } } },
+    {
+      kind: "dependency that is also an optional peer",
+      info: {
+        dependencies: { gone: "1" },
+        peerDependencies: { gone: "1" },
+        optionalPeers: ["gone"],
+      },
+    },
+  ])("fails on a missing required $kind", ({ info }) => {
+    expect(() =>
+      resolvePackages(
+        lock({ "": { dependencies: { app: "1" } } }, { app: ["app@1.0.0", "", info, ""] }),
+      ),
+    ).toThrow('no package for "gone"');
   });
 
   test("reads lockfile version 2", () => {

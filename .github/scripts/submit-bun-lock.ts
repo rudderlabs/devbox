@@ -61,13 +61,20 @@ export function resolvePackages(text: string): Record<string, ResolvedPackage> {
 
   const resolveAll = (from: string, info: DependencyInfo, includeDev = false): string[] => {
     const required = { ...info.dependencies, ...(includeDev ? info.devDependencies : {}) };
-    const peers = Object.keys(info.peerDependencies ?? {});
-    const mayBeAbsent = [...Object.keys(info.optionalDependencies ?? {}), ...peers];
+    const optional = [
+      ...Object.keys(info.optionalDependencies ?? {}),
+      ...(info.optionalPeers ?? []).filter((name) => !Object.hasOwn(required, name)),
+    ];
+    const names = [
+      ...Object.keys(required),
+      ...Object.keys(info.peerDependencies ?? {}),
+      ...optional,
+    ];
     const keys: string[] = [];
-    for (const name of new Set([...Object.keys(required), ...mayBeAbsent])) {
+    for (const name of new Set(names)) {
       const key = resolve(from, name);
       if (key !== undefined) keys.push(key);
-      else if (!mayBeAbsent.includes(name)) {
+      else if (!optional.includes(name)) {
         throw new Error(`bun.lock has no package for "${name}", required by "${from || "root"}"`);
       }
     }
