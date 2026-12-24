@@ -6,7 +6,7 @@ built on top of the harness image. It names a ``Plugin`` subclass in the
 startup and calls its hooks at fixed points.
 
 This module is the whole public interface: ``Plugin``, ``hook``,
-``PluginContext``, ``HookResult``, ``PrSection``, ``TaskInfo``,
+``PluginContext``, ``HookResult``, ``PrSection``, ``PocRepo``, ``TaskInfo``,
 ``AgentOutput``, ``API_VERSION`` and, for tests, ``harness.plugins.testing``.
 Everything else under ``harness`` is private and may change in any release.
 See ``docs/plugins.md``.
@@ -24,6 +24,7 @@ from harness.plugins._api import (
     HookResult,
     HookSpec,
     Plugin,
+    PocRepo,
     PrSection,
     TaskInfo,
     hook,
@@ -35,6 +36,7 @@ from harness.plugins._registry import (
     PluginRegistry,
     load_plugins,
 )
+from harness.plugins._security_poc import call_security_poc
 from harness.plugins._stages import EXTENSIONS_KEY, RoundPlugins, round_plugins
 
 __all__ = [
@@ -53,9 +55,11 @@ __all__ = [
     "PluginPreview",
     "PluginProblem",
     "PluginRegistry",
+    "PocRepo",
     "PrSection",
     "RoundPlugins",
     "TaskInfo",
+    "call_security_poc",
     "hook",
     "load_plugins",
     "round_plugins",

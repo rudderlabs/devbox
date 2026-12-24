@@ -8,11 +8,12 @@ Plugins are the supported way to extend the harness. `harness.plugins` is the
 only part of the harness with a stable interface; the rest can change in any
 release ([Extending devbox](extending.md)).
 
-There are eight hooks: one when the daemon starts, four around the planning
+There are ten hooks: one when the daemon starts, four around the planning
 and implementation stages of an assignment, one just before the change is
 committed, one at the start of each follow-up round (a comment, a review or a
-CI result), and one that adds text to an agent's system prompt. Inside a hook, a plugin can
-[run an agent of its own](#run-an-agent-of-your-own).
+CI result), one that brings a preview back, one that adds text to an agent's
+system prompt, and one that tries a proof of concept in security mode. Inside
+a hook, a plugin can [run an agent of its own](#run-an-agent-of-your-own).
 
 ## Write a plugin
 
@@ -72,8 +73,10 @@ plugin as a complete package.
 | `followup_start` | `ctx`, `kind` | 30 seconds | Each time the daemon is about to run or resume a follow-up round, before its agent runs. `kind` is the round's inbox kind: `comment`, `review` or `ci_result`. It does not run for a round whose agent has already finished. |
 | `preview_wake` | `ctx`, `mode`, `target_service` | 30 seconds | Each time someone opens the task's preview link while its services are not running ([below](#bring-a-preview-back)). No agent runs. |
 | `prompt_fragments` | `ctx`, `stage` | 10 seconds | Each time the daemon is about to start the agents of a stage. Returns text for their system prompt ([below](#add-text-to-an-agents-system-prompt)). |
+| `security_poc` | `ctx`, `phase`, `task`, `repos` | 60 minutes | Experimental. In security mode only ([below](#try-a-proof-of-concept)). Tries the ticket's proof of concept on the repositories and returns `exploited` or `refused`. It fails closed: anything else is a failure. |
 
-Every hook follows the same rules:
+Every hook follows the same rules, except that `security_poc`
+[fails closed and has a budget that includes its agents' time](#try-a-proof-of-concept):
 
 - **A plugin cannot fail a task or stop the daemon.** A hook that raises is
   logged, and the next plugin runs. A hook that calls `sys.exit()` is treated
@@ -94,9 +97,10 @@ Every hook follows the same rules:
   longer sandbox lifetime.
 - **Plugins run one after another**, in `HARNESS_PLUGINS` order, or by name
   when it is unset.
-- **No hook runs for a task in security mode**, `daemon_start` included
-  ([`HARNESS_EXP_SECURITY`](configuration.md#settings-for-the-agent)). Plugins
-  are still loaded. An opened preview link does not bring the preview back.
+- **No hook but `security_poc` runs for a task in security mode**
+  ([`HARNESS_EXP_SECURITY`](configuration.md#settings-for-the-agent)), not
+  even `daemon_start`. Plugins are still loaded. An opened preview link does
+  not bring the preview back.
 
 In a follow-up round the agent makes its change, commits and pushes within one
 session, so there is no hook between the change and the push. `before_commit`
@@ -427,7 +431,9 @@ The harness waits for your agent as it waits for the agents of its own
 stages. The time a hook spends inside `ctx.run_agent` does not count against
 the hook's budget, and the next stage does not start until the agent has
 answered or failed. The budget is for your own code: what the hook does
-before, between and after its agents.
+before, between and after its agents. In
+[`security_poc`](#try-a-proof-of-concept) an agent's time does count, and the
+harness waits for no agent past the budget.
 
 - An agent has no time limit of its own. What bounds it is the sandbox's
   lifetime (`SANDBOX_TIMEOUT_SECONDS`, 30 minutes by default), as for the
@@ -625,6 +631,69 @@ calls `preview_wake`, and the plugin starts its services again:
   nothing starts, and the link's page reports after 20 minutes that the
   preview did not come up.
 
+### Try a proof of concept
+
+`security_poc` runs the ticket's proof of concept (PoC) against the
+repositories and says whether it still works. It runs in
+[security mode](configuration.md#settings-for-the-agent) and nowhere else. No
+stage of an assignment calls it.
+
+**This hook is experimental.** Its arguments, its answers and when it is called
+can change in any release, and it can be removed, without a new
+[plugin API version](#versions).
+
+```python
+from harness.plugins import Plugin, PluginContext, PocRepo, hook
+
+
+class Poc(Plugin):
+    name = "acme.poc"
+    requires_api = 1
+
+    @hook("security_poc")
+    def run(self, ctx: PluginContext, phase: str, task: str, repos: tuple[PocRepo, ...]) -> str:
+        worked = try_poc(ctx, task, repos)  # your own code
+        return "exploited" if worked else "refused"
+```
+
+| Argument | What it is |
+|---|---|
+| `phase` | `before`: the repositories are without the change. `after`: they have it. |
+| `task` | The task's text. |
+| `repos` | A `PocRepo` for each repository of the plan: `name`, `path` (its checkout), `base_sha` (the commit without the change) and `tree` (the git tree with the whole change, `None` in `before`). |
+
+- **Return exactly `exploited` or `refused`**, as a plain string. Return
+  `refused` only when the PoC ran and did not work. When it could not run, for
+  example because the build failed, raise.
+- **The hook fails closed.** It is a failure, and never a verdict, when no
+  plugin provides the hook, when more than one does, when the hook raises,
+  when it overruns its budget, and when it returns anything else. The harness
+  logs which one it was, with the type of an exception and not its text.
+- **Exactly one plugin may provide it.** With two, neither is called: choose
+  one [with `HARNESS_PLUGINS`](#choose-which-plugins-run). A plugin that could
+  not be loaded does not count.
+- **The budget is 60 minutes of wall-clock time**, and the time of an agent
+  counts. An agent that still runs when the hook returns is part of the call:
+  the harness waits for it for the rest of the budget. A hook over its budget
+  is abandoned, not stopped, and so is an agent it has running.
+- **The sandbox's lifetime is shorter than the budget** unless you raise it:
+  `SANDBOX_TIMEOUT_SECONDS` is 30 minutes by default. A call ends with its
+  sandbox. A hook that takes longer than the lifetime never finishes.
+- **The result is not saved.** Try the PoC anew on every call, and do not run
+  an agent with `resume=True`: `before` and `after` are two calls of one hook,
+  and the second would
+  [continue the first one's conversation](#an-agent-and-a-restart).
+- **Leave the repositories as they were**, and commit nothing in them: build in
+  a copy. What a call leaves there would become part of the change, or make it
+  differ from the one that was tested. Stop what you start too: a server left
+  from `before` would answer the PoC of `after`.
+- **Keep the ticket's text out of the log.** The harness's log gets what the
+  hook prints or writes to `ctx.log`. The output of `ctx.spawn` stays on the
+  task's volume. `ctx.say` does nothing here, and an agent posts no progress.
+  Do not call `ctx.preview.ready`: it publishes a link to the sandbox.
+- **Do the set-up in the hook.** `daemon_start` and the other hooks do not run
+  in security mode.
+
 ### Restarts
 
 The harness restarts an assignment where it stopped. For the three hooks that
@@ -674,7 +743,7 @@ Each hook gets a `PluginContext`, built for that call:
 | `ctx.task` | The round the hook runs for, an assignment or a follow-up: `task_key`, `inbox_id` and `run_id`. `None` in `daemon_start`. |
 | `ctx.run_agent(prompt, name=...)` | Runs an agent of the plugin's own and returns its answer ([above](#run-an-agent-of-your-own)). |
 | `ctx.preview` | Reports what the sandbox serves, as the task's preview: `config` and `ready(manifest)` ([above](#report-a-preview)). |
-| `ctx.say(text)` | Posts a short progress line where the task's person follows the task. It does nothing in `daemon_start`, or for a task whose source shows no progress messages, and never raises. Write it in the first person, about the work. |
+| `ctx.say(text)` | Posts a short progress line where the task's person follows the task. It does nothing in `daemon_start` and `security_poc`, or for a task whose source shows no progress messages, and never raises. Write it in the first person, about the work. |
 | `ctx.spawn(argv, log=..., once=...)` | Starts a detached process and returns its pid without waiting. Its output is appended to `state_dir/<log>`. With `once`, a second call under the same name starts nothing while the first process is alive, and returns `None`. A daemon that restarts in the same sandbox still finds that process, and tells it from an unrelated one that has since been given its pid. Use `once` for anything that must not run twice, such as a server on a fixed port. |
 
 ## Settings
@@ -747,7 +816,9 @@ The daemon never fails because of a plugin. A plugin that cannot be loaded is
 logged (`daemon: plugin not loaded: …`) and left out, and the others run.
 That includes a plugin that takes more than 30 seconds to import and create:
 the daemon goes on without it. The
-build-time check is what keeps a broken plugin out.
+build-time check is what keeps a broken plugin out. It matters most for
+[`security_poc`](#try-a-proof-of-concept), which fails when its only plugin is
+left out.
 
 ## Test a plugin
 
@@ -798,6 +869,33 @@ as attributes, and returns the agent's answer: text, or for a call with
 `output` a mapping or an instance that fits it. What it raises, the call
 raises. Without `agents`, a `ctx.run_agent` call raises.
 
+Test `security_poc` with `call_security_poc`, the harness's own call. It
+returns the verdict, or `None` for every failure, and calls the hook only when
+the test's own environment has `HARNESS_EXP_SECURITY=true`:
+
+```python
+import os
+from unittest.mock import patch
+
+from harness.plugins import PocRepo, TaskInfo
+from harness.plugins.testing import call_security_poc, registry_for
+
+
+def verdict(*plugins):
+    with patch.dict(os.environ, {"HARNESS_EXP_SECURITY": "true"}):
+        return call_security_poc(
+            registry_for(plugins, root=tmp_path),
+            phase="before",
+            task="Fix the bug",
+            repos=[PocRepo(name="api", path=tmp_path / "workspace/api", base_sha="4f2a91c")],
+            info=TaskInfo(task_key="ABC-1", inbox_id="inbox-1", run_id="run-1"),
+        )
+
+
+assert verdict(Poc) == "exploited"
+assert verdict() is None  # no plugin provides the hook
+```
+
 ## Versions
 
 `harness.plugins.API_VERSION` is the plugin API version.
@@ -805,5 +903,7 @@ raises. Without `agents`, a `ctx.run_agent` call raises.
 - A new hook or a new context member does not change it.
 - Removing a hook or a context member, or changing what one means, raises it.
   The harness then supports the previous version for one more release.
+- An experimental hook is outside these rules. Today that is only
+  [`security_poc`](#try-a-proof-of-concept).
 - Pin the harness image your image builds on, and run `harness plugins check`
   and your plugin's tests when you move to a new one.

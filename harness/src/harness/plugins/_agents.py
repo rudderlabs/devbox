@@ -104,6 +104,9 @@ class HookAgentClock:
     When a hook call ends, the registry closes the clock, whether the hook
     returned or was given up on. A thread the hook left running can then
     start no agent, so none works in the workspace while a later stage does.
+
+    The budget of ``security_poc`` does not stop for an agent. Its call uses
+    only ``close``.
     """
 
     def __init__(self) -> None:
@@ -159,6 +162,18 @@ class HookAgentClock:
                 return False
             self._closed = True
             return True
+
+    def close(self, timeout: float) -> bool:
+        """Close the clock once no agent is running, or after ``timeout``
+        seconds in any case. Returns whether no agent was left running."""
+        deadline = time.monotonic() + timeout
+        while self._idle.wait(deadline - time.monotonic()):
+            # Another agent can start between the wait and this.
+            if self.close_if_idle():
+                return True
+        with self._lock:
+            self._closed = True
+        return False
 
 
 def _final_text(messages: Any) -> str:
