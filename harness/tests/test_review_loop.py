@@ -926,14 +926,181 @@ class TestReviewLoop(unittest.TestCase):
         self.assertEqual(review_data["final_verdict"], "loop_exhausted")
         self.assertEqual(review_data["termination_reason"], "max_iterations")
         self.assertEqual(review_data["iterations_run"], 3)
-        unresolved = review_data["unresolved_findings"]
-        self.assertEqual(len(unresolved), 1)
-        self.assertEqual(unresolved[0]["disposition"], "not_attempted")
+        # The last review's critical finding gets a fix pass too, which no
+        # review follows: nothing is left unresolved, and the PR says that
+        # the fix was not reviewed.
+        self.assertEqual(len(self.fix_calls), 3)
+        self.assertEqual(
+            [fx["iteration"] for fx in review_data["fix_iterations"]], [1, 2, 3]
+        )
+        self.assertEqual(review_data["unresolved_findings"], [])
         body = impl["repos"][0]["pr_body"]
         self.assertIn("Auto-review unresolved", body)
-        self.assertIn("not auto-fixed (iteration budget exhausted)", body)
+        self.assertIn(
+            "1 finding(s) of the last review pass were fixed after it. "
+            "No review pass checked those fixes.",
+            body,
+        )
+        self.assertNotIn("iteration budget exhausted", body)
         on_disk = json.loads(self.paths.IMPLEMENTATION_JSON.read_text(encoding="utf-8"))
         self.assertIn("Auto-review unresolved", on_disk["repos"][0]["pr_body"])
+
+    def test_last_pass_fixes_blocking_findings_and_leaves_the_rest(self) -> None:
+        os.environ["HARNESS_REVIEW_MAX_ITERATIONS"] = "2"
+        bodies: list[str] = []
+        review_data, impl = self._run(
+            [
+                [_crit_finding()],
+                [
+                    _crit_finding(title="still broken"),
+                    _medium_finding(),
+                    _crit_finding(title="declined one", severity="high"),
+                ],
+            ],
+            fix_scripts=[
+                {"*": {}},
+                {
+                    "*": {
+                        "decisions": [
+                            {
+                                "finding_id": "iter2-f1",
+                                "decision": "fixed",
+                                "reason": "fixed it",
+                            },
+                            {
+                                "finding_id": "iter2-f2",
+                                "decision": "declined",
+                                "reason": "by design",
+                            },
+                        ]
+                    }
+                },
+            ],
+            events=_recording_events(bodies),
+        )
+        by_title = {
+            f["title"]: f["id"] for f in review_data["iterations"][1]["findings"]
+        }
+        medium_id = by_title["small thing"]
+        self.assertEqual(
+            {by_title["still broken"], by_title["declined one"]},
+            {"iter2-f1", "iter2-f2"},
+        )
+        # Only the critical and the high finding reach the fix agent.
+        last_brief = self.fix_calls[-1][2]
+        self.assertIn('"id": "iter2-f1"', last_brief)
+        self.assertIn('"id": "iter2-f2"', last_brief)
+        self.assertNotIn(f'"id": "{medium_id}"', last_brief)
+        self.assertEqual(review_data["termination_reason"], "max_iterations")
+        self.assertEqual(review_data["final_verdict"], "loop_exhausted")
+        self.assertEqual(
+            {f["id"]: f["disposition"] for f in review_data["unresolved_findings"]},
+            {"iter2-f2": "declined", medium_id: "not_attempted"},
+        )
+        declined = next(
+            f for f in review_data["unresolved_findings"] if f["id"] == "iter2-f2"
+        )
+        self.assertEqual(declined["decline_reason"], "by design")
+        # The artifact still has one decision for every finding of the pass.
+        fix_artifact = json.loads(
+            self.review.review_fix_iter_path(2).read_text(encoding="utf-8")
+        )
+        left = next(
+            d for d in fix_artifact["decisions"] if d["finding_id"] == medium_id
+        )
+        self.assertTrue(left["harness_synthesized"])
+        self.assertEqual(len(fix_artifact["decisions"]), 3)
+        body = impl["repos"][0]["pr_body"]
+        self.assertIn("not auto-fixed (iteration budget exhausted)", body)
+        self.assertIn("implementer declined:* by design", body)
+        self.assertIn("1 finding(s) of the last review pass were fixed after it.", body)
+        self.assertIn(
+            "Review pass 2: 3 finding(s) (1 critical, 1 high, 1 medium) — iteration "
+            "budget reached; sending the 2 critical or high finding(s) to a last fix "
+            "pass that no review follows, leaving 1 for human review.",
+            bodies,
+        )
+        self.assertIn(
+            "Fix pass 2: 1 fixed, 1 declined; 1 finding(s) left for human review.",
+            bodies,
+        )
+
+    def test_last_pass_without_blocking_findings_runs_no_fix(self) -> None:
+        os.environ["HARNESS_REVIEW_MAX_ITERATIONS"] = "2"
+        bodies: list[str] = []
+        review_data, impl = self._run(
+            [[_crit_finding()], [_medium_finding()]],
+            fix_scripts=[{"*": {}}],
+            events=_recording_events(bodies),
+        )
+        self.assertEqual(len(self.fix_calls), 1)
+        self.assertEqual([fx["iteration"] for fx in review_data["fix_iterations"]], [1])
+        self.assertEqual(review_data["termination_reason"], "max_iterations")
+        self.assertEqual(
+            [f["disposition"] for f in review_data["unresolved_findings"]],
+            ["not_attempted"],
+        )
+        self.assertNotIn("were fixed after it", impl["repos"][0]["pr_body"])
+        self.assertIn(
+            "Review pass 2: 1 finding(s) (1 medium) — iteration budget reached; "
+            "leaving them for human review.",
+            bodies,
+        )
+
+    def test_last_pass_decline_with_nothing_left_is_declined_all(self) -> None:
+        os.environ["HARNESS_REVIEW_MAX_ITERATIONS"] = "2"
+        decline = {
+            "decisions": [
+                {"finding_id": "iter2-f1", "decision": "declined", "reason": "no"}
+            ],
+            "tree_change": False,
+        }
+        review_data, _impl = self._run(
+            [[_crit_finding()], [_crit_finding()]],
+            fix_scripts=[{"*": {}}, {"*": decline}],
+        )
+        self.assertEqual(review_data["termination_reason"], "declined_all")
+        self.assertEqual(review_data["final_verdict"], "approved_with_warnings")
+        self.assertEqual(
+            [
+                (f["disposition"], f["decline_reason"])
+                for f in review_data["unresolved_findings"]
+            ],
+            [("declined", "no")],
+        )
+
+    def test_last_pass_decline_with_a_finding_left_ends_on_the_budget(self) -> None:
+        os.environ["HARNESS_REVIEW_MAX_ITERATIONS"] = "2"
+        decline = {
+            "decisions": [
+                {"finding_id": "iter2-f1", "decision": "declined", "reason": "no"}
+            ],
+            "tree_change": False,
+        }
+        review_data, _impl = self._run(
+            [[_crit_finding()], [_crit_finding(), _medium_finding()]],
+            fix_scripts=[{"*": {}}, {"*": decline}],
+        )
+        # Nobody declined the medium finding: the budget ended the loop.
+        self.assertEqual(review_data["termination_reason"], "max_iterations")
+        self.assertEqual(
+            sorted(f["disposition"] for f in review_data["unresolved_findings"]),
+            ["declined", "not_attempted"],
+        )
+
+    def test_budget_of_one_reviews_and_fixes_nothing(self) -> None:
+        os.environ["HARNESS_REVIEW_MAX_ITERATIONS"] = "1"
+        review_data, impl = self._run([[_crit_finding()]])
+        self.assertEqual(self.fix_calls, [])
+        self.assertEqual(review_data["fix_iterations"], [])
+        self.assertEqual(review_data["termination_reason"], "max_iterations")
+        self.assertEqual(
+            [f["disposition"] for f in review_data["unresolved_findings"]],
+            ["not_attempted"],
+        )
+        self.assertIn(
+            "not auto-fixed (iteration budget exhausted)", impl["repos"][0]["pr_body"]
+        )
 
     def test_fix_fold_invalid_impl_keeps_pre_fix_record(self) -> None:
         """If folding fix outputs produces an invalid implementation.json, the
@@ -1144,11 +1311,13 @@ class TestReviewLoop(unittest.TestCase):
             fix_scripts=[
                 {"config-backend": {RAISE_FIX: True}},
                 {"config-backend": {RAISE_FIX: True}},
+                {"*": {RAISE_FIX: True}},
             ],
         )
         self.assertEqual(review_data["termination_reason"], "max_iterations")
         self.assertEqual(review_data["final_verdict"], "loop_exhausted")
-        self.assertEqual(len(self.fix_calls), 2)
+        # The pass after the last review crashes too.
+        self.assertEqual(len(self.fix_calls), 3)
         fix_iter = review_data["fix_iterations"][0]
         self.assertTrue(fix_iter["synthesized"])
         self.assertFalse(fix_iter["tree_changed"])
@@ -1857,7 +2026,10 @@ class TestReviewLoop(unittest.TestCase):
             lens_outputs={
                 (1, "repo-a", "code-review"): {"findings": [a_bug], "summary": "a"},
                 (1, "repo-b", "code-review"): {"findings": [b_bug], "summary": "b"},
-                (2, "repo-a", "code-review"): {"findings": [a_bug], "summary": "a"},
+                (2, "repo-a", "code-review"): {
+                    "findings": [_medium_finding(title="a nit")],
+                    "summary": "a",
+                },
                 (2, "repo-b", "code-review"): {
                     "findings": [b_reraise],
                     "summary": "b",
@@ -1869,11 +2041,49 @@ class TestReviewLoop(unittest.TestCase):
             impl_data=impl,
             plan_data=plan,
         )
+        # repo-b settled, so the pass after the last review has no agent to
+        # dispatch for its critical finding; repo-a's is not one it takes.
+        self.assertEqual(len(self.fix_calls), 2)
         self.assertEqual(review_data["termination_reason"], "max_iterations")
         by_repo = {f["repo"]: f for f in review_data["unresolved_findings"]}
         self.assertEqual(by_repo["repo-a"]["disposition"], "not_attempted")
         self.assertEqual(by_repo["repo-b"]["disposition"], "declined")
         self.assertIn("carried forward", by_repo["repo-b"]["decline_reason"])
+
+    def test_last_pass_does_not_call_an_untriaged_finding_declined(self) -> None:
+        """A new critical finding in a settled repo gets no fix agent after
+        the last review either. Nobody declined it, so it is recorded as never
+        attempted and the loop ends on its budget."""
+        os.environ["HARNESS_REVIEW_MAX_ITERATIONS"] = "2"
+        impl, plan = self._two_repo_fixture()
+        review_data, _impl = self._run(
+            [],
+            lens_outputs={
+                (1, "repo-a", "code-review"): {
+                    "findings": [_crit_finding(title="a bug", file="a.ts")],
+                    "summary": "a",
+                },
+                (1, "repo-b", "code-review"): {
+                    "findings": [_crit_finding(title="b bug", file="b.ts")],
+                    "summary": "b",
+                },
+                (2, "repo-b", "code-review"): {
+                    "findings": [_crit_finding(title="new b bug", file="b2.ts")],
+                    "summary": "b",
+                },
+            },
+            fix_scripts=[
+                {"repo-a": {"tree_change": True}, "repo-b": {"tree_change": False}}
+            ],
+            impl_data=impl,
+            plan_data=plan,
+        )
+        self.assertEqual(len(self.fix_calls), 2)
+        self.assertEqual(review_data["termination_reason"], "max_iterations")
+        self.assertEqual(
+            [(f["repo"], f["disposition"]) for f in review_data["unresolved_findings"]],
+            [("repo-b", "not_attempted")],
+        )
 
     def test_scope_lost_keeps_previous_declines(self) -> None:
         f1 = _medium_finding(title="fix me", confidence=0.9)
@@ -2646,28 +2856,86 @@ class TestReviewLoop(unittest.TestCase):
         # The assignment's scratch root is swept once the stage completes.
         self.assertFalse(old_root.exists())
 
-    def test_resume_rejects_fix_checkpoint_at_new_terminal_iteration(self) -> None:
-        """A `fixing` checkpoint at iteration N cannot resume once N is the
-        budget: the loop never runs a fix pass at the terminal iteration and
-        would silently abandon the in-flight one."""
+    def test_resume_finishes_fix_checkpoint_at_new_terminal_iteration(self) -> None:
+        """A `fixing` checkpoint at iteration N resumes when a lowered budget
+        makes N the last iteration: the pass keeps every finding it was
+        dispatched with, and the loop ends after it."""
+        os.environ["HARNESS_REVIEW_MAX_ITERATIONS"] = "3"
+        tree: dict[str, int] = {}
+        with self.assertRaises(_PodDeath):
+            self._run(
+                [[_crit_finding()], [_crit_finding(), _medium_finding()]],
+                fix_scripts=[{"*": {}}, {"*": {DIE_FIX: True}}],
+                inbox_id="inbox-1",
+                tree_versions=tree,
+            )
+        state = self._state()
+        self.assertEqual((state["iteration"], state["phase"]), (2, "fixing"))
+        self.assertFalse(state["fix"]["last_pass"])
+        os.environ["HARNESS_REVIEW_MAX_ITERATIONS"] = "2"
+        review_data, _impl = self._run(
+            [[]],
+            inbox_id="inbox-1",
+            impl_data=self.review.load_json_file(self.paths.IMPLEMENTATION_JSON),
+            tree_versions=tree,
+        )
+        self.assertEqual(self.lens_calls, [])
+        self.assertEqual(len(self.fix_calls), 1)
+        # Dispatched before the budget changed, so not narrowed.
+        self.assertIn('"id": "iter2-f1"', self.fix_calls[0][2])
+        self.assertIn('"id": "iter2-f2"', self.fix_calls[0][2])
+        self.assertEqual(review_data["iterations_run"], 2)
+        self.assertEqual(review_data["termination_reason"], "max_iterations")
+        self.assertEqual(review_data["unresolved_findings"], [])
+
+    def test_resume_inside_the_pass_after_the_last_review(self) -> None:
+        os.environ["HARNESS_REVIEW_MAX_ITERATIONS"] = "2"
+        tree: dict[str, int] = {}
+        with self.assertRaises(_PodDeath):
+            self._run(
+                [[_crit_finding()], [_crit_finding(), _medium_finding()]],
+                fix_scripts=[{"*": {}}, {"*": {DIE_FIX: True}}],
+                inbox_id="inbox-1",
+                tree_versions=tree,
+            )
+        state = self._state()
+        self.assertEqual((state["iteration"], state["phase"]), (2, "fixing"))
+        self.assertTrue(state["fix"]["last_pass"])
+        review_data, _impl = self._run(
+            [[]],
+            inbox_id="inbox-1",
+            impl_data=self.review.load_json_file(self.paths.IMPLEMENTATION_JSON),
+            tree_versions=tree,
+        )
+        self.assertEqual(self.lens_calls, [])
+        self.assertEqual(len(self.fix_calls), 1)
+        # Still narrowed to the critical finding.
+        self.assertIn('"id": "iter2-f1"', self.fix_calls[0][2])
+        self.assertNotIn('"id": "iter2-f2"', self.fix_calls[0][2])
+        self.assertEqual(review_data["termination_reason"], "max_iterations")
+        self.assertEqual(
+            [(f["id"], f["disposition"]) for f in review_data["unresolved_findings"]],
+            [("iter2-f2", "not_attempted")],
+        )
+
+    def test_resume_rejects_fix_checkpoint_when_the_budget_is_one(self) -> None:
+        """A budget of 1 reviews and never fixes, so a `fixing` checkpoint at
+        iteration 1 cannot resume: the in-flight pass would be abandoned."""
         os.environ["HARNESS_REVIEW_MAX_ITERATIONS"] = "3"
         with self.assertRaises(_PodDeath):
             self._run(
-                [[_crit_finding()], [_crit_finding()]],
-                fix_scripts=[
-                    {"config-backend": {}},
-                    {"config-backend": {DIE_FIX: True}},
-                ],
+                [[_crit_finding()]],
+                fix_scripts=[{"*": {DIE_FIX: True}}],
                 inbox_id="inbox-1",
             )
         self.assertEqual(
-            (self._state()["iteration"], self._state()["phase"]), (2, "fixing")
+            (self._state()["iteration"], self._state()["phase"]), (1, "fixing")
         )
-        os.environ["HARNESS_REVIEW_MAX_ITERATIONS"] = "2"
+        os.environ["HARNESS_REVIEW_MAX_ITERATIONS"] = "1"
         stdout = io.StringIO()
         with contextlib.redirect_stdout(stdout):
             review_data, _impl = self._run([[]], inbox_id="inbox-1")
-        self.assertIn("fix checkpoint at iteration 2 cannot resume", stdout.getvalue())
+        self.assertIn("fix checkpoint at iteration 1 cannot resume", stdout.getvalue())
         self.assertEqual([c[0] for c in self.lens_calls], [1])
         self.assertEqual(review_data["iterations_run"], 1)
 
@@ -3195,13 +3463,14 @@ class TestReviewLoop(unittest.TestCase):
 
     def test_resume_review_checkpoint_at_terminal_iteration(self) -> None:
         """A `reviewing` checkpoint at the budget's last iteration resumes: the
-        terminal review pass runs (no fix pass follows it) and its findings
-        are recorded as never attempted."""
+        terminal review pass runs and, as it finds nothing critical or high,
+        no fix pass follows it and its findings are recorded as never
+        attempted."""
         os.environ["HARNESS_REVIEW_MAX_ITERATIONS"] = "2"
         tree: dict[str, int] = {}
         with self.assertRaises(_PodDeath):
             self._run(
-                [[_crit_finding()], [_crit_finding()]],
+                [[_crit_finding()], [_medium_finding()]],
                 fix_scripts=[{"config-backend": {}}],
                 lens_outputs={(2, "config-backend", "code-review"): DIE_FIX},
                 inbox_id="inbox-1",
@@ -3210,7 +3479,7 @@ class TestReviewLoop(unittest.TestCase):
         state = self._state()
         self.assertEqual((state["iteration"], state["phase"]), (2, "reviewing"))
         review_data, _impl = self._run(
-            [[_crit_finding()], [_crit_finding()]],
+            [[_crit_finding()], [_medium_finding()]],
             inbox_id="inbox-1",
             impl_data=self.review.load_json_file(self.paths.IMPLEMENTATION_JSON),
             tree_versions=tree,

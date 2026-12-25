@@ -116,7 +116,7 @@ An `assignment` runs these stages (`harness/src/harness/handlers/assignment.py`)
 | Planning | One agent per repo drafts that repo's part of the plan, in parallel. |
 | Plan review | An adversarial agent checks the plan. If it finds issues, the planners of the affected repos revise once (the revision is not reviewed again), and a repo it says is missing gets a planner. Final plan: `.harness/plan.json` and `.harness/plan.md`. No repo to change: round ends `no_action`. |
 | Implementation | One agent per planned repo makes the change (`.harness/implementation.json`). |
-| Review | Review agents check the diff and a fix agent fixes or declines each finding, up to `HARNESS_REVIEW_MAX_ITERATIONS` passes (`.harness/review.json`). Off with `HARNESS_REVIEW_ENABLED`. |
+| Review | Review agents check the diff and a fix agent fixes or declines each finding, up to `HARNESS_REVIEW_MAX_ITERATIONS` passes (`.harness/review.json`). After the last review only critical and high findings get a fix pass. Off with `HARNESS_REVIEW_ENABLED`. |
 | Distillation | Turns the agents' notes into knowledge files in the repo's knowledge directory (`.agents/knowledge/` by default). Off with `HARNESS_DISTILLATION_ENABLED`. |
 | Commit | Per changed repo: branch, commit, push, draft pull request. |
 

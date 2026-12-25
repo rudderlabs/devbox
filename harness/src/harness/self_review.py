@@ -47,6 +47,12 @@ agent's own report — a repo that declines with no tree change is "settled"
 and gets no further fix agents), or after `HARNESS_REVIEW_MAX_ITERATIONS`
 iterations. Gated by `HARNESS_REVIEW_ENABLED` (default on).
 
+The last iteration's review has no review after it, so its fix pass is
+narrower: only the findings a reviewer would block on (critical, high) are
+handed to fix agents, and the rest are recorded as never attempted. Nothing
+re-reviews that pass, which the pull request says (`review_run_notes`). With
+a budget of 1 the loop reviews and fixes nothing, as before.
+
 Failure policy: a lens worker failure degrades to an empty result for that
 lens — unless every dispatched pair failed, which raises (zero adversarial
 coverage must not read as approval — checked per repo; in security mode a repo
@@ -1309,6 +1315,60 @@ def _disabled_review_data(
     )
 
 
+def _unreviewed_fix_count(review_data: Mapping[str, Any]) -> int:
+    """How many findings the fix pass after the last review reported fixed.
+
+    A fix pass numbered like the last review iteration is that pass: every
+    other fix pass is followed by a review.
+    """
+    if review_data.get("termination_reason") != "max_iterations":
+        return 0
+    return sum(
+        1
+        for fx in review_data.get("fix_iterations") or []
+        if fx.get("iteration") == review_data.get("iterations_run")
+        and fx.get("tree_changed")
+        for d in fx.get("decisions") or []
+        if d.get("decision") == "fixed"
+    )
+
+
+def _last_pass_unresolved(
+    to_triage: Sequence[Mapping[str, Any]],
+    decisions: Sequence[Mapping[str, Any]],
+    left_ids: set[str],
+    untriaged_repos: set[str],
+    settled_declines: Mapping[str, list[dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    """What a fix pass that ends the loop leaves unresolved.
+
+    A finding left out of the pass (`left_ids`), or in a repo where no agent
+    triaged it (`untriaged_repos`: no agent was dispatched, or its worker
+    crashed without touching the tree), was never attempted, unless it
+    re-raises a decline its repo already settled. Of the rest, everything not
+    reported fixed is a decline.
+    """
+    decision_by_id = {d["finding_id"]: d for d in decisions}
+    unresolved: list[dict[str, Any]] = []
+    for f in to_triage:
+        if f["id"] in left_ids or f.get("repo") in untriaged_repos:
+            unresolved.append(
+                _settled_disposition(f, settled_declines)
+                or _with_disposition(f, "not_attempted")
+            )
+            continue
+        decision = decision_by_id.get(f["id"]) or {}
+        if decision.get("decision") != "fixed":
+            unresolved.append(
+                _with_disposition(
+                    f,
+                    "declined",
+                    decision.get("reason") or "(no reason recorded)",
+                )
+            )
+    return unresolved
+
+
 def review_run_notes(review_data: Mapping[str, Any]) -> list[str]:
     """Warnings about the review run itself. Fixed text and iteration numbers:
     nothing from a finding goes in."""
@@ -1322,6 +1382,12 @@ def review_run_notes(review_data: Mapping[str, Any]) -> list[str]:
         notes.append(
             "Review lens agents modified the working tree in iteration(s) "
             f"{', '.join(mutated)} — inspect the diff for reviewer-introduced changes."
+        )
+    unreviewed = _unreviewed_fix_count(review_data)
+    if unreviewed:
+        notes.append(
+            f"{unreviewed} finding(s) of the last review pass were fixed after "
+            "it. No review pass checked those fixes."
         )
     if review_data["termination_reason"] == "scope_lost":
         # Security mode opens no PR.
@@ -1768,9 +1834,9 @@ def _load_review_resume(inbox_id: str, max_iters: int) -> dict[str, Any] | None:
                 f"resume iteration {start} exceeds "
                 f"HARNESS_REVIEW_MAX_ITERATIONS={max_iters}"
             )
-        if phase == "fixing" and n >= max_iters:
-            # The loop never runs a fix pass at the terminal iteration; the
-            # in-flight one would be silently abandoned.
+        if phase == "fixing" and n >= max_iters and max_iters == 1:
+            # A budget of 1 reviews and never fixes; the in-flight fix pass
+            # would be silently abandoned.
             raise ValueError(
                 f"fix checkpoint at iteration {n} cannot resume: no fix pass "
                 f"runs at HARNESS_REVIEW_MAX_ITERATIONS={max_iters}"
@@ -2397,6 +2463,20 @@ def _run_review_iterations(
             if lens_failures
             else ""
         )
+        # No review follows the terminal iteration, so its fix pass takes only
+        # the findings a reviewer would block on. A fix pass an interrupted
+        # attempt already dispatched keeps the set it was dispatched with,
+        # whatever the budget is now.
+        resumed_fix = iteration_already_reviewed and resume["phase"] == "fixing"
+        narrowed = (
+            bool(resume["fix"].get("last_pass")) if resumed_fix else i == max_iters
+        )
+        to_fix = (
+            [f for f in to_triage if f.get("severity") in _GROUNDING_SEVERITIES]
+            if narrowed
+            else to_triage
+        )
+        left_ids = {f["id"] for f in to_triage} - {f["id"] for f in to_fix}
 
         if not iteration_already_reviewed:
             if not to_triage:
@@ -2404,13 +2484,26 @@ def _run_review_iterations(
                     f"Review pass {i}: no findings{failed_note} — approved."
                 )
             else:
+                if i < max_iters:
+                    next_step = " — sending to the fix pass."
+                elif not to_fix or max_iters == 1:
+                    next_step = (
+                        " — iteration budget reached; leaving them for human review."
+                    )
+                else:
+                    next_step = (
+                        " — iteration budget reached; sending the "
+                        f"{len(to_fix)} critical or high finding(s) to a last "
+                        "fix pass that no review follows"
+                        + (
+                            f", leaving {len(left_ids)} for human review."
+                            if left_ids
+                            else "."
+                        )
+                    )
                 review_thought = (
                     f"Review pass {i}: {_describe_findings(to_triage)}{failed_note}"
-                    + (
-                        " — iteration budget reached; leaving them for human review."
-                        if i == max_iters
-                        else " — sending to the fix pass."
-                    )
+                    + next_step
                 )
             if events is not None:
                 events.thought(review_thought)
@@ -2426,9 +2519,10 @@ def _run_review_iterations(
             termination = "approved"
             break
 
-        if i == max_iters:
-            # Stop after the terminal review iteration; remaining findings are
-            # recorded as never-attempted instead of running the fix pass.
+        if i == max_iters and not resumed_fix and (not to_fix or max_iters == 1):
+            # Stop after the terminal review iteration: it found nothing a
+            # reviewer would block on (or the budget is 1, which never
+            # fixes), so the findings are recorded as never attempted.
             termination = "max_iterations"
             unresolved = [
                 _settled_disposition(f, settled_declines)
@@ -2443,13 +2537,12 @@ def _run_review_iterations(
         # the ground truth on whether each fix agent actually acted.
         # ------------------------------------------------------------------
         by_repo: dict[str, list[dict[str, Any]]] = {}
-        for f in to_triage:
+        for f in to_fix:
             by_repo.setdefault(f["repo"], []).append(f)
 
         # Only repos in scope that have not already settled get fix agents;
         # findings against settled or unknown repos are declined below.
         fix_outputs: dict[str, Mapping[str, Any] | None] = {}
-        resumed_fix = iteration_already_reviewed and resume["phase"] == "fixing"
         cached_fix = resume["fix"] if resumed_fix else None
         if cached_fix is not None:
             out_of_scope = sorted(set(cached_fix["fix_repos"]) - set(scope_by_name))
@@ -2515,6 +2608,7 @@ def _run_review_iterations(
                 "pre_fix_fps": pre_fix_fps,
                 "outputs": dict(fix_outputs),
                 "thought_posted": bool(cached_fix and cached_fix.get("thought_posted")),
+                "last_pass": narrowed,
             },
         )
         pending = [name for name in fix_repos if name not in fix_outputs]
@@ -2675,6 +2769,23 @@ def _run_review_iterations(
                 })
             synthesized_any = True
 
+        # Findings the narrowed pass after the last review left out. They get
+        # a decision too, so the artifact still covers the iteration exactly;
+        # their disposition is "not attempted", never this text.
+        decisions.extend(
+            {
+                "finding_id": f["id"],
+                "decision": "declined",
+                "reason": (
+                    "not handed to a fix agent: after the last review pass only "
+                    "critical and high findings get a fix pass"
+                ),
+                "harness_synthesized": True,
+            }
+            for f in to_triage
+            if f["id"] in left_ids
+        )
+
         all_expected = {f["id"] for f in to_triage}
         fix_artifact = {
             "stage": "review-fix",
@@ -2688,10 +2799,16 @@ def _run_review_iterations(
         # a re-dispatched repo changes the counts, so that is news.
         if pending or not state["fix"]["thought_posted"]:
             if events is not None:
+                triaged = [d for d in decisions if d["finding_id"] not in left_ids]
                 events.thought(
-                    f"Fix pass {i}: {_describe_decisions(decisions, fix_outputs)}."
+                    f"Fix pass {i}: {_describe_decisions(triaged, fix_outputs)}"
+                    + (
+                        f"; {len(left_ids)} finding(s) left for human review."
+                        if left_ids
+                        else "."
+                    )
                     if fix_repos
-                    else f"Fix pass {i}: no repository left to fix; {len(decisions)} "
+                    else f"Fix pass {i}: no repository left to fix; {len(triaged)} "
                     "finding(s) carried forward as declined."
                 )
             state["fix"]["thought_posted"] = True
@@ -2717,23 +2834,34 @@ def _run_review_iterations(
                 "tree_changed": False,
                 "synthesized": synthesized_any,
             })
-            termination = "declined_all"
-            reason_by_id = {d["finding_id"]: d.get("reason", "") for d in decisions}
-            unresolved = [
-                _with_disposition(
-                    f,
-                    "declined",
-                    reason_by_id.get(f["id"]) or "(no reason recorded)",
-                )
-                for f in to_triage
-            ]
+            # After the last review, a finding nobody triaged (left out of
+            # the narrowed pass, or in a repo that got no agent) was not
+            # declined: there the budget ended the loop, not the implementer.
+            unresolved = _last_pass_unresolved(
+                to_triage,
+                decisions,
+                left_ids,
+                set(by_repo) - set(fix_repos) if i == max_iters else set(),
+                settled_declines,
+            )
+            termination = (
+                "declined_all"
+                if all(f["disposition"] == "declined" for f in unresolved)
+                else "max_iterations"
+            )
             break
 
         if not tree_changed_any:
             print(
                 f"warning: review-fix worker(s) for {crashed_repos} crashed on "
-                f"iteration {i} with no working-tree change; re-dispatching on "
-                f"the next iteration instead of recording a decline"
+                f"iteration {i} with no working-tree change; "
+                + (
+                    "re-dispatching on the next iteration instead of recording "
+                    "a decline"
+                    if i < max_iters
+                    else "no iteration is left to re-dispatch them, so their "
+                    "findings are recorded as never attempted"
+                )
             )
 
         # Fold fix outputs back into implementation.json — only for repos
@@ -2766,7 +2894,9 @@ def _run_review_iterations(
             termination = "fix_invalid_implementation"
             unresolved = [
                 _settled_disposition(f, settled_declines)
-                or _with_disposition(f, "fix_failed")
+                or _with_disposition(
+                    f, "not_attempted" if f["id"] in left_ids else "fix_failed"
+                )
                 for f in to_triage
             ]
             fix_iterations.append({
@@ -2786,6 +2916,20 @@ def _run_review_iterations(
             "tree_changed": tree_changed_any,
             "synthesized": synthesized_any,
         })
+        if i == max_iters:
+            # The fix pass after the last review ends the loop. A repo that
+            # got no agent, or whose worker crashed without touching the
+            # tree, triaged nothing.
+            termination = "max_iterations"
+            unresolved = _last_pass_unresolved(
+                to_triage,
+                decisions,
+                left_ids,
+                (set(by_repo) - set(fix_repos))
+                | {n for n in crashed_repos if not repo_tree_changed.get(n)},
+                settled_declines,
+            )
+            break
         # Declined findings + rationale feed the next review iteration so the
         # lens agents can concur (drop) or escalate (re-raise with evidence)
         # instead of blindly re-flagging.
