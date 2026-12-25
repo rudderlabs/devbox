@@ -2840,7 +2840,66 @@ class TestFormatCompletionBody(unittest.TestCase):
 
     def test_completed_no_opened_repos(self) -> None:
         body = self._format([], {"repos": []}, {"repos": []}, "completed")
-        self.assertIn("No pull requests were opened.", body)
+        self.assertEqual(
+            body,
+            "✅ **Task completed.** No pull requests were opened.\n\n"
+            "The run named no repository to change.",
+        )
+
+    def test_repo_without_changes_says_what_the_implementer_reported(self) -> None:
+        # No pull request is opened for it, so this is where the person reads why.
+        body = self._format(
+            [{"name": "repo-a", "pr_url": None, "pr_status": "no_changes"}],
+            {"repos": [{"name": "repo-a", "goal": "bump the lockfile"}]},
+            {"repos": [{"name": "repo-a", "summary": "the build tool is missing"}]},
+            "completed",
+        )
+        self.assertEqual(
+            body,
+            "✅ **Task completed.** No pull requests were opened.\n\n"
+            "**repo-a**\n- _Planned:_ bump the lockfile\n"
+            "- _Done:_ the build tool is missing\n\n"
+            "No changes to commit:\n\n- repo-a",
+        )
+
+    def test_repo_without_changes_is_listed_beside_an_opened_one(self) -> None:
+        body = self._format(
+            [
+                {
+                    "name": "repo-a",
+                    "pr_url": "https://github.com/o/repo-a/pull/1",
+                    "pr_status": "opened",
+                },
+                {"name": "repo-b", "pr_url": None, "pr_status": "no_changes"},
+            ],
+            {"repos": []},
+            {
+                "repos": [
+                    {"name": "repo-a", "summary": "did a"},
+                    {"name": "repo-b", "summary": "nothing to do in b"},
+                ]
+            },
+            "completed",
+        )
+        self.assertEqual(
+            body,
+            "✅ **Task completed.**\n\n"
+            "**repo-a**\n- _Done:_ did a\n\n"
+            "**repo-b**\n- _Done:_ nothing to do in b\n\n"
+            "No changes to commit:\n\n- repo-b\n\n"
+            "**Pull requests:**\n\n- [repo-a](https://github.com/o/repo-a/pull/1)",
+        )
+
+    def test_failed_repo_gets_no_recap(self) -> None:
+        # Its summary would read as done, and nothing of it was published.
+        body = self._format(
+            [{"name": "repo-a", "pr_url": None, "pr_status": "push_failed"}],
+            {"repos": [{"name": "repo-a", "goal": "g"}]},
+            {"repos": [{"name": "repo-a", "summary": "did a"}]},
+            "failed",
+        )
+        self.assertNotIn("_Done:_", body)
+        self.assertNotIn("No changes to commit", body)
 
     def test_failed_renders_failure_not_success(self) -> None:
         # status='failed' (every repo failed to open a PR) must NOT render the
@@ -2948,7 +3007,8 @@ class TestFormatCompletionBody(unittest.TestCase):
             self._format_in_security_mode([]),
             "✅ **Task completed.** No pull requests were opened.\n\n"
             "**repo-a**\n- _Planned:_ plan a\n- _Done:_ did a\n\n"
-            "**repo-b**\n- _Done:_ did b\n\nNot pushed:\n\n- repo-a",
+            "**repo-b**\n- _Done:_ did b\n\nNot pushed:\n\n- repo-a\n\n"
+            "No changes to commit:\n\n- repo-b",
         )
 
     def test_security_mode_keeps_a_repo_without_a_summary(self) -> None:
