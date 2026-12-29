@@ -1205,6 +1205,57 @@ describe("TaskProcessorService", () => {
       expect(failTaskInbox).not.toHaveBeenCalled();
     });
 
+    // A sandbox that is still starting answers the first delivery with a 404.
+    describe("first sweep gets a 404", () => {
+      beforeEach(() => {
+        const bound = makeTask({ sandboxId: "sbx-recreated", pvcName: "pvc-1" });
+        claimNext
+          .mockResolvedValueOnce(makeTask({ sandboxId: null, pvcName: "pvc-1" }))
+          .mockResolvedValue(null);
+        listInFlightOwnedBy.mockResolvedValueOnce([]).mockResolvedValue([bound]);
+        getByIdOwnedBy.mockResolvedValue(bound);
+      });
+
+      it("leaves the task to reconcile, which delivers once the pod is up", async () => {
+        const notUp = new SandboxApiException({ statusCode: 404 });
+        sweepUndelivered.mockRejectedValueOnce(notUp).mockRejectedValueOnce(notUp);
+        getSandboxPodStatus.mockResolvedValue({ exists: true, phase: "Pending", oomKilled: false });
+
+        service.start();
+        await waitFor(() => readEvents.mock.calls.length > 0);
+        await service.stop();
+
+        // Two refused sweeps, then one that delivers to the same sandbox.
+        expect(sweepUndelivered.mock.calls.length).toBeGreaterThanOrEqual(3);
+        expect(sweepUndelivered.mock.calls[2]?.[0]).toMatchObject({ sandboxId: "sbx-recreated" });
+        expect(failTaskInbox).not.toHaveBeenCalled();
+        expect(killSandbox).not.toHaveBeenCalled();
+        expect(releaseLease).not.toHaveBeenCalled();
+        expect(requeueForRetry).not.toHaveBeenCalled();
+      });
+
+      it("spends one retry, and does not fail the task, when the pod is gone", async () => {
+        sweepUndelivered.mockRejectedValue(new SandboxApiException({ statusCode: 404 }));
+        getSandboxPodStatus.mockResolvedValue({ exists: false, oomKilled: false });
+        requeueForRetry.mockImplementation(async () => {
+          listInFlightOwnedBy.mockResolvedValue([]);
+          return true;
+        });
+
+        service.start();
+        await waitFor(() => requeueForRetry.mock.calls.length > 0);
+        await service.stop();
+
+        expect(requeueForRetry).toHaveBeenCalledTimes(1);
+        expect(requeueForRetry).toHaveBeenCalledWith({
+          taskId: "task-1",
+          ownerId: "pod-test",
+          retryCount: 1,
+        });
+        expect(failTaskInbox).not.toHaveBeenCalled();
+      });
+    });
+
     it("dead-letters and releases the lease when the PVC has been pruned", async () => {
       const task = makeTask({ sandboxId: null, pvcName: "pvc-1" });
       claimNext.mockResolvedValueOnce(task).mockResolvedValue(null);
@@ -1243,7 +1294,7 @@ describe("TaskProcessorService", () => {
       // (still null), which would otherwise orphan the live sandbox.
       const task = makeTask({ sandboxId: null, pvcName: "pvc-1" });
       claimNext.mockResolvedValueOnce(task).mockResolvedValue(null);
-      sweepUndelivered.mockRejectedValue(new Error("write boom (non-transient)"));
+      sweepUndelivered.mockRejectedValue(new SandboxApiException({ statusCode: 403 }));
       getByIdOwnedBy.mockResolvedValue(makeTask({ id: "task-1", sandboxId: "sbx-recreated" }));
 
       service.start();
