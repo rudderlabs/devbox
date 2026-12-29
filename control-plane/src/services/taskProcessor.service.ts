@@ -260,11 +260,9 @@ export class TaskProcessorService {
       return;
     }
 
-    // Provisioning — recreate-from-PVC (resume) OR fresh. This is pure WORK: it
-    // RAISES on any failure and the dispatch `.catch` → handleTaskError is the
-    // single place that classifies it (pruned PVC → dead-letter, transient →
-    // defer, else → fail). The only `try`s below are resource-teardown that needs
-    // create-call locals, and they re-throw so handleTaskError still runs.
+    // Provisioning — recreate-from-PVC (resume) OR fresh. A failure raised here
+    // reaches the dispatch `.catch` → handleTaskError, the single place that
+    // classifies it.
     if (task.pvcName) {
       // Recreate-from-PVC: the sandbox is gone (idle reaper, PR-closed, or a
       // failed sandbox being retried) but the PVC is preserved. A claimed task
@@ -299,7 +297,16 @@ export class TaskProcessorService {
       // no-ops since the sandbox is present, next tick re-sweeps); non-transient →
       // failTask, which kills the persisted sandbox (it reads sandbox_id from the
       // DB, not this stale closure) — no leak, no local teardown needed.
-      await this.inboxService.sweepUndelivered({ ...task, sandboxId });
+      //
+      // A 404 is the exception: the sandbox may still be starting (an adopted
+      // one can sit on a Pending pod). As with attach above, leave it to the
+      // next reconcile tick, which reads the pod and sweeps again.
+      try {
+        await this.inboxService.sweepUndelivered({ ...task, sandboxId });
+      } catch (err) {
+        if (!SandboxManager.isNotFoundError(err)) throw err;
+        logErr(`first sweep of ${sandboxId} got a 404; reconcile will assess`, err);
+      }
       return;
     }
 
