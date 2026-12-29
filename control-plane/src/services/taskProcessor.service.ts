@@ -260,13 +260,9 @@ export class TaskProcessorService {
       return;
     }
 
-    // Provisioning — recreate-from-PVC (resume) OR fresh. This is pure WORK: it
-    // RAISES on any failure and the dispatch `.catch` → handleTaskError is the
-    // single place that classifies it (pruned PVC → dead-letter, transient →
-    // defer, else → fail). The only `try`s below are resource-teardown that needs
-    // create-call locals, and they re-throw so handleTaskError still runs.
-    // The one failure handled here is a 404 from the first sweep after a
-    // recreate, which is left to reconcile.
+    // Provisioning — recreate-from-PVC (resume) OR fresh. A failure raised here
+    // reaches the dispatch `.catch` → handleTaskError, the single place that
+    // classifies it.
     if (task.pvcName) {
       // Recreate-from-PVC: the sandbox is gone (idle reaper, PR-closed, or a
       // failed sandbox being retried) but the PVC is preserved. A claimed task
